@@ -11,6 +11,8 @@ import xyz.junproject.backend.content.usecase.DocRevision
 import xyz.junproject.backend.content.usecase.NoteSourcePort
 
 import xyz.junproject.backend.sync.usecase.ShaUnresolvableException
+import xyz.junproject.backend.practice.usecase.PracticeSourcePort
+import xyz.junproject.backend.practice.usecase.TreeEntry
 
 import xyz.junproject.backend.sync.usecase.HistoryState
 import xyz.junproject.backend.sync.usecase.SourceControlPort
@@ -39,7 +41,12 @@ class GitRepository(
     private val terminationGrace: Duration = TERMINATION_GRACE,
     /** 요청 때 띄우는 글 하나의 이력 읽기를 함께 몇 개까지 — 넘는 요청은 기다리지 않고 장애(IllegalStateException) */
     private val historyReadConcurrency: Int = HISTORY_READ_CONCURRENCY,
-) : SourceControlPort, NoteSourcePort, DocumentReader {
+) : SourceControlPort, NoteSourcePort, DocumentReader, PracticeSourcePort {
+    // ── 실습용 읽기(명세 ⑭ §19 · §20) — 뼈대(계약 = TESTING-practice.md) ──
+    override fun currentCommit(): String = TODO("P3")
+    override fun listTree(commit: String, folder: String): List<TreeEntry> = TODO("P3")
+    override fun readBlob(objectId: String): ByteArray = TODO("P3")
+
     @Autowired
     constructor() : this(File(System.getenv("REPO_DIR") ?: "/data/study-note/repo"), deepenTimeout = deepenTimeoutFromEnvironment())
 

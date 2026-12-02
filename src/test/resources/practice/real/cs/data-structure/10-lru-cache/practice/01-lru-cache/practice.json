@@ -1,0 +1,6 @@
+{
+  "language": "python",
+  "kind": "code",
+  "title": "LRU 캐시 — 맵과 줄을 겹쳐 엮기",
+  "time_limit_seconds": 120
+}
