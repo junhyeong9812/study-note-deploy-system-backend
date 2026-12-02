@@ -159,6 +159,16 @@ bash scripts/engine-test.sh --tests 'xyz.junproject.backend.practice.*'   # 실�
 - `practice_baseline`: 적어도 `problem_path` · `content_sha` · `expected_tests`(jsonb) · `created_at` + epoch 칸(권하는 이름 `baseline_epoch`) — 열쇠 셋. 같은 열쇠를 다시 저장해도 실패하지 않는다.
 - 같은 시각의 두 줄의 차례는 테스트가 보지 않는다.
 
+### §22(리뷰 2차 · 재점검의 낮은 지적)의 테스트 — 12-02 더함
+
+| 클래스 · 테스트 | 지키는 줄(§22) |
+|---|---|
+| `api/PracticeProblemShapeReviewTest` 의 `python 의 test_ 파일은 tests 아래 어느 깊이에 있어도 되고 어디에도 없으면 틀린 꼴이다` | python 의 `test_*.py` 는 `tests/` 아래 어느 깊이든(`tests/unit/test_a.py` · `tests/a/b/c/test_deep.py` 만 있어도 맞는 꼴) · 어디에도 없으면(`tests/unit/check_a.py`) 틀린 꼴 |
+| `PracticeNoStoreWiringTest` 의 둘 | `GET /api/practice` · `GET /api//practice/nothing` → 404 + no-store / 대조군: `GET /api/nothing` · `PUT /api/doc` 은 지금의 응답 그대로(12-02 에 본 상태 · 오류 코드) · no-store 없음 |
+| `engine/PracticeNginxConfigTest` 의 `…Cache-Control 을 숨겨…` | 그 location 에 `proxy_hide_header Cache-Control;` |
+| `api/PracticeRunnerAnswerMoreTest` | baseline 의 `passed` 인데 이름에 NUL → 503 · 저장 안 함 · judge 안 부름 / judge 의 `passed` 인데 이름에 NUL → 503 / 응답 몸 2MiB + 1 바이트 → 503 · 2MiB 정확히 → 판정 — 한 덩이(길이 있음) · 여러 덩이(chunked) 둘 다 |
+| `infra/PracticeSourceReadFailureTest` 의 `git 을 시작하지 못하면…` | 없는 실행 파일 · 없는 저장소 폴더 → `currentCommit` · `listTree` · `readBlob` 이 IllegalStateException · 길(문제 · 목록)은 503 `content_unavailable` |
+
 ### §21 에서 정한 것 (12-02 — 명세 §21 이 정하지 않은 세부 · 테스트가 이 꼴로 본다)
 
 - **NUL**: 기록하기 전에 `\u0000` → U+FFFD(`�`) — `output` · 테스트의 `name` · `message` · 제출 파일의 `content`. **응답도 기록한 값**(§19 제출 5 "응답 = 기록한 것")이라 U+FFFD 다. 러너에 보내는 제출 파일은 **낸 바이트 그대로**(바꾸는 것은 기록뿐). 어느 층에서 바꾸든 테스트는 길(HTTP)로 본다 — 엔진 테스트도 실제 `PracticeStore` 위의 길 전체로.
@@ -169,10 +179,17 @@ bash scripts/engine-test.sh --tests 'xyz.junproject.backend.practice.*'   # 실�
 - **러너를 부르다 나는 예외**: 요청을 만들거나 보내다 난 예외(`IllegalArgumentException` 등) → `Refused(UNAVAILABLE)`. `PracticeRunnerClient` 를 **만들 때는 예외를 내지 않는다**(설정이 비었을 때처럼 부를 때 값으로 거절 — 앱이 틀린 `RUNNER_URL` 로도 뜬다).
 - **받은 때** = 컨트롤러가 요청의 **몸을 읽기 전**의 시계. 마감 = 받은 때 + `time_limit_seconds` + 45초. 몸을 스프링의 인자(`@RequestBody`)로 받으면 몸은 컨트롤러 전에 읽히므로 받은 때를 그보다 앞에서 잡아야 한다(§20 지적 1 의 "몸을 날것으로 받아 주인 판정 뒤에 푼다"와 함께).
 - **실습용 읽기의 실패**: git 이 0 이 아닌 값으로 끝남(일부를 썼어도) · 출력을 다 읽지 못한 채 기한이 지남(git 은 끝났어도 출력을 쥔 자식이 남음) → IllegalStateException. 테스트의 기한은 10초(구현의 기한 5초보다 넉넉히). 길에서는 503 `content_unavailable`.
-- **문제의 꼴**: `language: python` 이면 `tests/` 바로 아래에 `test_*.py`(이름이 `test_` 로 시작하고 `.py` 로 끝남) 파일이 하나 이상 — 하위 폴더 안의 것을 셀지는 정하지 않았다(테스트가 보지 않는다). python 이 아니면 이 규칙이 없다. `practice.json` 은 값 하나 뒤에 공백(스페이스 · 탭 · 줄바꿈)만 — 둘째 값 · 다른 글자는 틀림.
+- **문제의 꼴**: `language: python` 이면 `tests/` 아래에 `test_*.py`(이름이 `test_` 로 시작하고 `.py` 로 끝남) 파일이 하나 이상 — **§22: 하위 폴더 안의 것도 센다(어느 깊이든 — 검사기 `check_notes.py` 와 같은 눈).** python 이 아니면 이 규칙이 없다. `practice.json` 은 값 하나 뒤에 공백(스페이스 · 탭 · 줄바꿈)만 — 둘째 값 · 다른 글자는 틀림.
 - **로그**: 러너가 준 `reason` · 테스트의 `message` 를 로그에 싣지 않는다 — baseline 실패의 로그는 경로와 상태의 낱말(`failed` 등)만. 러너의 오류 답(503 · 422 `invalid_input`)의 `reason` 도 싣지 않는다.
 - **no-store 의 빈 곳**: `/api/practice/**` 의 스프링이 내는 405(지원하지 않는 메서드) · 404(없는 길)도 그 상태 그대로(500 이 아니다)에 `Cache-Control: no-store`.
 - **nginx**: `location ^~ /api/practice/submissions` 하나(`location =` 은 지운다) · 그 안에 `client_max_body_size 4m;` · `add_header Cache-Control "no-store" always;` · 그리고 **server 의 `add_header X-Deploy-Slot $deploy_slot always;` · `add_header X-Request-Id $protocol_request_id always;` 를 다시 적는다** — nginx(1.27)는 location 에 `add_header` 가 하나라도 있으면 server 의 것을 물려받지 않는다(배포 agent 가 `X-Deploy-Slot` 으로 전환을 판정한다). 이 테스트는 `@Tag("engine")` 이다 — Docker 빌드의 test 단계에는 `src` 만 들어가 `deploy/` 가 없고, `scripts/engine-test.sh` 는 저장소 전체를 올린다(파일이 없으면 건너뛰지 않고 실패).
+
+### §22 에서 정한 것 (12-02)
+
+- 테스트 이름에 NUL 이 든 `passed` 는 계약 밖(baseline · judge 모두 503 `runner_unavailable` · baseline 은 저장하지 않는다). `passed` 가 아닌 판정의 이름의 NUL 은 §21 대로 기록할 때 U+FFFD.
+- 응답 몸의 상한은 **2,097,152바이트까지 받고 2,097,153바이트부터 503** — 길이가 있는 몸 · chunked 몸이 같다.
+- 실습 밖의 길(`/api/nothing` · `PUT /api/doc`)의 응답은 이 작업이 바꾸지 않는다(대조군이 12-02 의 값을 적어 둔다 — 그 길을 고치는 작업이 생기면 그 대조군을 함께 고친다).
+- 가짜 러너(`FakeRunnerServer.Reply`)에 `chunked`(기본 거짓)를 더했다 — 지금의 테스트의 동작은 그대로.
 
 ## 명세가 모호했던 곳과 이 테스트의 해석
 
@@ -199,3 +216,4 @@ bash scripts/engine-test.sh --tests 'xyz.junproject.backend.practice.*'   # 실�
 - 앱이 뜰 때 DB 가 없어 표가 아직 없을 때 `PracticeStore` 의 첫 쓰기 — `ProgressStore` 는 첫 사용에 표를 만들지만 `PracticeStore` 가 그 길을 타는지는 보지 않았다(구현이 정한다 — 권함: `PracticeStore` 도 처음 닿을 때 `ProgressStore` 의 표 만들기를 거치게).
 - ~~러너의 출력에 NUL 이 있을 때~~ → 12-02 `PracticeNulRecordTest` · `engine/PracticeNulEngineTest`(§21).
 - git 호출의 5초 기한(실습용 읽기) — 12-02 `PracticeSourceReadFailureTest` 가 "기한 안에 실패"를 10초로 본다(정확히 5초인지는 보지 않는다).
+- 러너의 답을 기다리다(읽다) 스레드가 인터럽트될 때의 정리(연결 · 자리 · 인터럽트 상태) — 블랙박스로 만들기 어려워 테스트하지 않았다(§22).

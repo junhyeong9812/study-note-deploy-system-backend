@@ -137,4 +137,31 @@ class PracticeSourceReadFailureTest {
         val tree = failsWithin(10, "ls-tree") { git.listTree(sha, good) }
         assertTrue(tree is IllegalStateException, "ls-tree: $tree")
     }
+
+    // ── git 을 시작하지 못함(§22) ──
+
+    // 지키는 줄: §22 "git 을 시작하지 못하면 503 — 없는 실행 파일 · 없는 저장소 폴더로 실습용 읽기를 부르면 IllegalStateException(길에서는 503 content_unavailable — 500 이 아니다)"
+    @Test
+    fun `git 을 시작하지 못하면 실습용 읽기는 IllegalStateException 이고 길은 503 content_unavailable 이다`() {
+        val existingDir = File(temp.toFile(), "exists").also { File(it, ".git").mkdirs() }
+        val repositories = linkedMapOf(
+            "없는 실행 파일" to GitRepository(existingDir, File(temp.toFile(), "no-such-git").absolutePath, requestTimeout = Duration.ofSeconds(2)),
+            "없는 저장소 폴더" to GitRepository(File(temp.toFile(), "no-such-repo"), "git", requestTimeout = Duration.ofSeconds(2)),
+        )
+        repositories.forEach { (what, git) ->
+            listOf<Pair<String, () -> Any>>(
+                "currentCommit" to { git.currentCommit() },
+                "listTree" to { git.listTree(sha, good) },
+                "readBlob" to { git.readBlob(missingId) },
+            ).forEach { (call, block) ->
+                val failure = failsWithin(10, "$what $call") { block() }
+                assertTrue(failure is IllegalStateException, "$what $call: $failure")
+            }
+            val bed = PracticeTestBed(sourcePort = git).also { beds += it }
+            listOf(bed.problem(good), bed.problems("cs/algorithm/01-sample"), bed.problem(good, owner = true)).forEach { response ->
+                assertEquals(503, response.status, "$what: ${response.contentAsString}")
+                assertEquals("content_unavailable", bed.errorCode(response), what)
+            }
+        }
+    }
 }

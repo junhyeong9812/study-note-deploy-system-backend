@@ -70,4 +70,12 @@ class PracticeNginxConfigTest {
         assertTrue(directive(body!!, """add_header\s+X-Deploy-Slot\s+\${'$'}deploy_slot\s+always"""), "X-Deploy-Slot 을 다시 적지 않았다: $body")
         assertTrue(directive(body, """add_header\s+X-Request-Id\s+\${'$'}protocol_request_id\s+always"""), "X-Request-Id 를 다시 적지 않았다: $body")
     }
+
+    // 지키는 줄: §22 "nginx — 그 location 에 proxy_hide_header Cache-Control; 이 있다(앱이 붙인 것과 겹쳐 두 줄이 되지 않게)"
+    @Test
+    fun `실습 제출 길의 location 은 앱의 Cache-Control 을 숨겨 no-store 가 두 줄이 되지 않게 한다`() {
+        val body = locationBody(config(), prefixHead)
+        assertNotNull(body, "location ^~ /api/practice/submissions 가 없다")
+        assertTrue(directive(body!!, """proxy_hide_header\s+Cache-Control"""), "proxy_hide_header Cache-Control 이 없다: $body")
+    }
 }

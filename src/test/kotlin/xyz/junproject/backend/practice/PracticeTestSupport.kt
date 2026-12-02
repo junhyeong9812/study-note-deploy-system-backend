@@ -219,7 +219,8 @@ class FakeRunnerServer : AutoCloseable {
         val expectedTests: List<String>? get() = json["expected_tests"] as List<String>?
     }
 
-    class Reply(val status: Int, val body: String, val location: String? = null)
+    /** [chunked] 가 참이면 길이 없이(chunked) 64KiB 씩 여러 덩이로 보낸다 — 응답 몸의 상한을 덩이마다 보는지(§22) */
+    class Reply(val status: Int, val body: String, val location: String? = null, val chunked: Boolean = false)
 
     val calls: MutableList<Call> = Collections.synchronizedList(mutableListOf())
     @Volatile var reply: (Call) -> Reply = ::defaultReply
@@ -235,8 +236,13 @@ class FakeRunnerServer : AutoCloseable {
                 answer.location?.let { exchange.responseHeaders.add("Location", it) }
                 val bytes = answer.body.toByteArray(Charsets.UTF_8)
                 exchange.responseHeaders.add("Content-Type", "application/json")
-                exchange.sendResponseHeaders(answer.status, if (bytes.isEmpty()) -1 else bytes.size.toLong())
-                if (bytes.isNotEmpty()) exchange.responseBody.write(bytes)
+                if (answer.chunked) {
+                    exchange.sendResponseHeaders(answer.status, 0)
+                    for (offset in bytes.indices step 64 * 1024) { exchange.responseBody.write(bytes, offset, minOf(64 * 1024, bytes.size - offset)); exchange.responseBody.flush() }
+                } else {
+                    exchange.sendResponseHeaders(answer.status, if (bytes.isEmpty()) -1 else bytes.size.toLong())
+                    if (bytes.isNotEmpty()) exchange.responseBody.write(bytes)
+                }
             } catch (_: Throwable) {
             } finally {
                 runCatching { exchange.close() }
