@@ -162,6 +162,8 @@ class PracticeController(
         request: HttpServletRequest,
         @RequestHeader("X-Request-Id", required = false) incomingId: String?,
     ): ResponseEntity<Map<String, Any?>> {
+        // 받은 때 — 몸을 읽기 전에 잰다(몸을 읽고 푸는 시간도 제출의 마감 안에 든다 · §21)
+        val receivedAt = practiceService.receivedNow()
         val requestId = requestLog.acceptOrIssue(incomingId)
         ownerOnly(requestId, request)?.let { return it }
         if (request.contentLengthLong > MAX_SUBMISSION_BODY_BYTES) return fail(PracticeRejection.BODY_TOO_LARGE)
@@ -177,7 +179,7 @@ class PracticeController(
             is SubmissionBody.Parsed -> body.path to body.files
             is SubmissionBody.Invalid -> return fail(PracticeRejection.INVALID_SUBMISSION, body.detail)
         }
-        return respond(practiceService.submit(requestId, path, files)) { result -> submissionJson(result.submission, result.recorded) }
+        return respond(practiceService.submit(requestId, receivedAt, path, files)) { result -> submissionJson(result.submission, result.recorded) }
     }
 
     @GetMapping("/submissions")

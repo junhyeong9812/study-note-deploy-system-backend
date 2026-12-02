@@ -39,6 +39,9 @@ class PracticeService(
         private val COMMIT_SHA = Regex("[0-9a-f]{40}")
     }
 
+    /** 제출을 받은 때 — 컨트롤러가 몸을 읽기 전에 잰다(몸을 읽고 푸는 시간이 마감 안에 든다 — §21) */
+    fun receivedNow(): Instant = clock.instant()
+
     /** 제출의 자리 하나 — 서비스 하나에 하나(러너가 하나만 돌린다). 읽기 길은 쓰지 않는다 */
     private val submissionSlot = Semaphore(1)
 
@@ -153,10 +156,9 @@ class PracticeService(
 
     /**
      * 제출(주인 · 몸의 칸은 컨트롤러가 보았다) — 경로 → 숨김 · 문제 읽기 → 언어 → 모범 답안 있음 → 제출 파일 검사 → 한 번에 하나 → baseline → judge → 기록.
-     * 마감은 하나: 받은 때 + `time_limit_seconds` + 45초 — baseline 과 judge 가 같은 마감을 받는다.
+     * 마감은 하나: [receivedAt](컨트롤러가 몸을 읽기 전에 [receivedNow] 로 잰 때) + `time_limit_seconds` + 45초 — baseline 과 judge 가 같은 마감을 받는다.
      */
-    fun submit(requestId: String, path: String?, files: List<SubmittedFile>): PracticeOutcome<SubmissionResult> {
-        val receivedAt = clock.instant()
+    fun submit(requestId: String, receivedAt: Instant, path: String?, files: List<SubmittedFile>): PracticeOutcome<SubmissionResult> {
         val problem = when (val read = readProblem(requestId, "submit", path, owner = true)) {
             is PracticeOutcome.Done -> read.value
             is PracticeOutcome.Rejected -> return read
@@ -168,19 +170,24 @@ class PracticeService(
             return rejected(requestId, "submit", PracticeRejection.PROBLEM_INVALID, "path=${problem.path} reason=no_solution",
                 "모범 답안(solution/)이 없어 기대 목록을 만들 수 없다")
         }
-        val runFiles = when (val checked = SubmissionFiles.check(files, problem.tests)) {
+        val checkedFiles = when (val checked = SubmissionFiles.check(files, problem.tests)) {
             is SubmissionFiles.Checked.Accepted -> checked.files
             is SubmissionFiles.Checked.Rejected -> return rejected(requestId, "submit", PracticeRejection.INVALID_SUBMISSION, "path=${problem.path}", checked.detail)
         }
+        // 문제의 tests/ 와 같은 경로의 제출 파일은 빼고 보낸다(어차피 덮인다 — 러너는 제출 쪽의 conftest.py 를 경로가 같아도 거절한다 · §21)
+        val testPaths = problem.tests.map { it.path }.toSet()
+        val (overwritten, runFiles) = checkedFiles.partition { it.path in testPaths }
         if (!submissionSlot.tryAcquire()) return rejected(requestId, "submit", PracticeRejection.RUNNER_BUSY, "path=${problem.path} reason=one_at_a_time")
         try {
-            return judge(requestId, problem, runFiles, files, receivedAt)
+            return judge(requestId, problem, runFiles, overwritten.map { it.path }, files, receivedAt)
         } finally {
             submissionSlot.release()
         }
     }
 
-    private fun judge(requestId: String, problem: PracticeProblem, runFiles: List<RunFile>, files: List<SubmittedFile>, receivedAt: Instant): PracticeOutcome<SubmissionResult> {
+    private fun judge(
+        requestId: String, problem: PracticeProblem, runFiles: List<RunFile>, withheldPaths: List<String>, files: List<SubmittedFile>, receivedAt: Instant,
+    ): PracticeOutcome<SubmissionResult> {
         val limit = Duration.ofSeconds(problem.meta.timeLimitSeconds.toLong())
         val deadline = receivedAt.plus(limit).plus(SUBMISSION_ALLOWANCE)
         val tests = problem.tests.map(::runFileOf)
@@ -196,9 +203,16 @@ class PracticeService(
             is RunResult.Verdict -> result
             is RunResult.Refused -> return rejected(requestId, "submit", rejectionOf(result.reason), "path=${problem.path} mode=judge runner=${result.reason.name.lowercase()}")
         }
+        if (!isTrustworthy(verdict, expectedTests)) return untrustworthy(requestId, problem, RunMode.JUDGE, verdict)
+        // 기록 = 응답(§19 제출 5). NUL 은 PostgreSQL 의 TEXT · jsonb 가 받지 않는다 — 기록하기 전에 U+FFFD 로(러너에는 낸 바이트 그대로 갔다 · §21)
         val submission = PracticeSubmission(
-            UUID.randomUUID(), problem.path, problem.contentSha, verdict.status, verdict.reason, verdict.tests, verdict.output, verdict.outputTruncated,
-            verdict.overwrittenPaths, verdict.rejectedPaths, files, (verdict.durationSeconds * 1000).roundToLong(), verdict.runtime,
+            UUID.randomUUID(), problem.path, problem.contentSha, verdict.status, verdict.reason?.let(::withoutNul),
+            verdict.tests.map { test -> TestOutcome(withoutNul(test.name), withoutNul(test.outcome), test.message?.let(::withoutNul), test.durationSeconds) },
+            withoutNul(verdict.output), verdict.outputTruncated,
+            (withheldPaths + verdict.overwrittenPaths).map(::withoutNul).distinct().sorted(), verdict.rejectedPaths.map(::withoutNul),
+            // 낸 그대로(빼고 보낸 테스트 경로의 파일 포함) — 다시 열어 이어 쓸 수 있게
+            files.map { file -> SubmittedFile(file.path, withoutNul(file.content)) },
+            (verdict.durationSeconds * 1000).roundToLong(), verdict.runtime?.let(::withoutNul),
             receivedAt.truncatedTo(ChronoUnit.MICROS),   // 기록(TIMESTAMPTZ)의 정밀도와 같게 — 응답과 다시 연 한 건의 시각이 같다
         )
         val recorded = try {
@@ -230,8 +244,10 @@ class PracticeService(
             is RunResult.Verdict -> result
             is RunResult.Refused -> return rejected(requestId, "submit", rejectionOf(result.reason), "path=${problem.path} mode=baseline runner=${result.reason.name.lowercase()}")
         }
+        if (!isTrustworthy(verdict, expectedTests = null)) return untrustworthy(requestId, problem, RunMode.BASELINE, verdict)
         if (verdict.status != RunStatus.PASSED) {
-            requestLog.log(requestId, "practice problem broken path=${problem.path} baseline=${verdict.status.wire} reason=${verdict.reason.orEmpty().take(80)}", "warning")
+            // 러너가 준 reason · 메시지는 싣지 않는다(상태의 낱말만 · §21)
+            requestLog.log(requestId, "practice problem broken path=${problem.path} baseline=${verdict.status.wire}", "warning")
             return PracticeOutcome.Rejected(PracticeRejection.PROBLEM_BROKEN, "모범 답안이 테스트를 통과하지 못했다: ${verdict.status.wire}")
         }
         val names = verdict.tests.map { it.name }
@@ -244,6 +260,25 @@ class PracticeService(
     }
 
     private fun runFileOf(file: ProblemFile) = RunFile(file.path, file.bytes)
+
+    /**
+     * 러너의 `passed` 를 판정으로 받는가(§21) — 테스트가 하나 이상 · 전부 `passed` · 이름이 겹치지 않음, judge 면 이름의 집합이 보낸 [expectedTests] 와 같음.
+     * `passed` 가 아닌 판정의 이름은 보지 않는다
+     */
+    private fun isTrustworthy(verdict: RunResult.Verdict, expectedTests: List<String>?): Boolean {
+        if (verdict.status != RunStatus.PASSED) return true
+        val names = verdict.tests.map { it.name }
+        if (names.isEmpty() || verdict.tests.any { it.outcome != RunStatus.PASSED.wire } || names.toSet().size != names.size) return false
+        return expectedTests == null || names.toSet() == expectedTests.toSet()
+    }
+
+    /** 계약 밖의 `passed` — 판정으로 받지 않는다(기록 · 저장하지 않고 503 · 조용히 통과로 적지 않는다) */
+    private fun untrustworthy(requestId: String, problem: PracticeProblem, mode: RunMode, verdict: RunResult.Verdict): PracticeOutcome.Rejected {
+        requestLog.log(requestId, "practice runner answer rejected path=${problem.path} mode=${mode.name.lowercase()} status=${verdict.status.wire} tests=${verdict.tests.size}", "warning")
+        return PracticeOutcome.Rejected(PracticeRejection.RUNNER_UNAVAILABLE)
+    }
+
+    private fun withoutNul(text: String): String = text.replace('\u0000', '\uFFFD')
 
     private fun rejectionOf(refusal: RunRefusal): PracticeRejection = when (refusal) {
         RunRefusal.UNAVAILABLE -> PracticeRejection.RUNNER_UNAVAILABLE

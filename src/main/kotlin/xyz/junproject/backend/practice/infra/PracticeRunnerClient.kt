@@ -1,5 +1,6 @@
 package xyz.junproject.backend.practice.infra
 
+import tools.jackson.core.StreamReadFeature
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.ObjectMapper
 import xyz.junproject.backend.practice.usecase.PracticeRunnerPort
@@ -11,6 +12,7 @@ import xyz.junproject.backend.practice.usecase.RunResult
 import xyz.junproject.backend.practice.usecase.RunStatus
 import xyz.junproject.backend.practice.usecase.TestOutcome
 import xyz.junproject.backend.shared.infra.RequestLog
+import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpConnectTimeoutException
@@ -20,7 +22,11 @@ import java.net.http.HttpTimeoutException
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.nio.ByteBuffer
 import java.util.Base64
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.Flow
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -46,6 +52,8 @@ class PracticeRunnerClient(
     companion object {
         const val SECRET_HEADER = "X-Runner-Secret"
         /** 러너가 200 으로 내는 판정 — `rejected` 는 422 로만 온다(200 의 `rejected` 는 계약 밖) */
+        /** 러너의 응답 몸의 상한 — 2 MiB(출력 64KiB · 테스트마다의 메시지 4KiB 를 넉넉히 넘는다) */
+        const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
         private val VERDICTS_OF_200 = setOf(RunStatus.PASSED, RunStatus.FAILED, RunStatus.INCOMPLETE, RunStatus.TIMEOUT, RunStatus.MEMORY_EXCEEDED)
     }
 
@@ -73,19 +81,24 @@ class PracticeRunnerClient(
         if (!available) return RunResult.Refused(RunRefusal.UNAVAILABLE)
         val remaining = Duration.between(clock.instant(), deadline)
         if (remaining.isNegative || remaining.isZero) return RunResult.Refused(RunRefusal.TIMEOUT)
-        // 바이트 배열 = Content-Length(chunked 가 아니다)
-        val httpRequest = HttpRequest.newBuilder(URI.create("$baseUrl/runs"))
-            .timeout(remaining)
-            .header("Content-Type", "application/json")
-            .header(SECRET_HEADER, secret)
-            .header(RequestLog.REQUEST_ID_HEADER, requestId)
-            .header(RequestLog.CALLER_SERVICE_HEADER, RequestLog.CALLER_SERVICE)
-            .POST(HttpRequest.BodyPublishers.ofByteArray(bodyOf(request)))
-            .build()
         val client = newClient()
         var abandoned = false
         try {
-            val call = client.sendAsync(httpRequest, HttpResponse.BodyHandlers.ofByteArray())
+            // 요청을 만들거나 보내다 난 예외(주소의 꼴이 틀린 RUNNER_URL 등)는 못 씀 — 500 으로 새지 않는다
+            val call = try {
+                // 바이트 배열 = Content-Length(chunked 가 아니다)
+                val httpRequest = HttpRequest.newBuilder(URI.create("$baseUrl/runs"))
+                    .timeout(remaining)
+                    .header("Content-Type", "application/json")
+                    .header(SECRET_HEADER, secret)
+                    .header(RequestLog.REQUEST_ID_HEADER, requestId)
+                    .header(RequestLog.CALLER_SERVICE_HEADER, RequestLog.CALLER_SERVICE)
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(bodyOf(request)))
+                    .build()
+                client.sendAsync(httpRequest, HttpResponse.BodyHandler<ByteArray?> { LimitedBody(MAX_RESPONSE_BYTES) })
+            } catch (_: Exception) {
+                return RunResult.Refused(RunRefusal.UNAVAILABLE)
+            }
             // 남은 시간은 기다리기 직전에 다시 잰다 — 몸을 만드는 데 든 시간만큼 마감을 넘기지 않게
             val waiting = Duration.between(clock.instant(), deadline)
             val response = try {
@@ -103,16 +116,50 @@ class PracticeRunnerClient(
                 val cause = failure.cause
                 return RunResult.Refused(if (cause is HttpTimeoutException && cause !is HttpConnectTimeoutException) RunRefusal.TIMEOUT else RunRefusal.UNAVAILABLE)
             }
-            return resultOf(response.statusCode(), response.body())
+            // 몸이 상한을 넘었으면 null — 다 받지 않고 끊었다
+            val body = response.body() ?: return RunResult.Refused(RunRefusal.UNAVAILABLE)
+            return resultOf(response.statusCode(), body)
         } finally {
             if (abandoned) client.shutdownNow() else client.close()
         }
     }
 
+    /** 응답 몸을 [limit] 바이트까지만 모은다 — 넘으면 구독을 끊고 null(못 씀) */
+    private class LimitedBody(private val limit: Int) : HttpResponse.BodySubscriber<ByteArray?> {
+        private val result = CompletableFuture<ByteArray?>()
+        private val collected = ByteArrayOutputStream()
+        private var subscription: Flow.Subscription? = null
+
+        override fun getBody(): CompletionStage<ByteArray?> = result
+
+        override fun onSubscribe(subscription: Flow.Subscription) {
+            this.subscription = subscription
+            subscription.request(Long.MAX_VALUE)
+        }
+
+        override fun onNext(items: List<ByteBuffer>) {
+            if (result.isDone) return
+            for (item in items) {
+                val bytes = ByteArray(item.remaining())
+                item.get(bytes)
+                collected.write(bytes)
+            }
+            if (collected.size() > limit) {
+                result.complete(null)
+                subscription?.cancel()
+            }
+        }
+
+        override fun onError(throwable: Throwable) { result.completeExceptionally(throwable) }
+
+        override fun onComplete() { result.complete(collected.toByteArray()) }
+    }
+
     /** 러너의 답 → 결과(TESTING-practice.md "답의 표") */
     private fun resultOf(status: Int, body: ByteArray): RunResult {
         val unavailable = RunResult.Refused(RunRefusal.UNAVAILABLE)
-        val parsed: JsonNode? = try { objectMapper.readTree(body) } catch (_: Exception) { null }
+        // 같은 칸이 두 번인 답은 계약 밖(어느 값을 믿을지 고르지 않는다)
+        val parsed: JsonNode? = try { objectMapper.reader().with(StreamReadFeature.STRICT_DUPLICATE_DETECTION).readTree(body) } catch (_: Exception) { null }
         val root = parsed?.takeIf { it.isObject } ?: return unavailable
         val word = root.get("status")?.takeIf { it.isString }?.stringValue()
         return when (status) {

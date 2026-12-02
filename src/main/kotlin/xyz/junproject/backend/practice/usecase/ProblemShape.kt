@@ -2,6 +2,7 @@ package xyz.junproject.backend.practice.usecase
 
 import tools.jackson.core.JacksonException
 import tools.jackson.core.StreamReadFeature
+import tools.jackson.databind.DeserializationFeature
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.json.JsonMapper
 import xyz.junproject.backend.practice.domain.PracticePath
@@ -38,8 +39,13 @@ object ProblemShape {
     private val KINDS = setOf("code", "design")
     private val META_FIELDS = setOf("language", "kind", "title", "time_limit_seconds")
 
-    /** 같은 칸 두 번은 틀림(뒤의 값으로 조용히 통과하지 않는다) */
-    private val strictJson: JsonMapper = JsonMapper.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build()
+    /** 같은 칸 두 번 · 값 뒤의 다른 글자(둘째 값 · 낱말)는 틀림(조용히 통과하지 않는다) — 값 뒤의 공백 · 줄바꿈만 받는다 */
+    private val strictJson: JsonMapper = JsonMapper.builder()
+        .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+        .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+        .build()
+    /** python 문제의 테스트 파일 — `tests/` 바로 아래의 `test_*.py`(§10 "Python 의 기본") */
+    private val PYTHON_TEST_FILE = Regex("test_[^/]*\\.py")
 
     private fun defect(word: String, detail: String) = ProblemReading.Defective(word, detail)
 
@@ -89,6 +95,10 @@ object ProblemShape {
             return defect("bad_practice_json", "practice.json: ${invalid.message}")
         }
         if (meta.kind == "design" && solution.isEmpty()) return defect("design_without_solution", "설계 문제(kind design)에는 solution/ 이 있어야 한다")
+        // 단순화: 하위 폴더 안의 test_*.py 는 세지 않는다(pytest 의 기본 수집보다 좁다) — 지금의 문제들과 §10 의 글이 tests/ 바로 아래에 둔다. 하위 폴더에만 테스트를 두는 문제가 생기면 넓힌다
+        if (meta.language == "python" && tests.none { PYTHON_TEST_FILE.matches(it.path) }) {
+            return defect("no_python_test_file", "python 문제의 tests/ 바로 아래에 test_*.py 가 없다")
+        }
 
         fun files(group: List<TreeEntry>, prefix: String) =
             group.sortedBy { it.path }.map { ProblemFile(it.path, bytesOf.getValue("$prefix/${it.path}")) }

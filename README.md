@@ -58,7 +58,7 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 
 ## 실습 경로
 
-`/api/practice/…` — 문제를 읽고, 주인의 풀이를 러너(`study-note-deploy-system-runner`)에 돌려 기록한다(명세 ⑭ §19 · §20). 응답은 봉투(`Envelope`)이고 **모든 응답(오류 포함)에 `Cache-Control: no-store`** — 같은 주소가 주인에게만 테스트 코드를 싣는다.
+`/api/practice/…` — 문제를 읽고, 주인의 풀이를 러너(`study-note-deploy-system-runner`)에 돌려 기록한다(명세 ⑭ §19 · §20 · §21). 응답은 봉투(`Envelope`)이고 **모든 응답(오류 포함 · 이 아래의 지원하지 않는 메서드 405 · 없는 길 404 · nginx 가 내는 413 까지)에 `Cache-Control: no-store`** — 같은 주소가 주인에게만 테스트 코드를 싣는다.
 
 | 길 | 누구 | 성공의 `data` |
 |---|---|---|
@@ -71,18 +71,21 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 
 - **주인 판정이 먼저**: 주인의 길은 몸 · 경로 · 번호를 보기 전에 `OwnerJudge` — 아니면 같은 몸의 403 `owner_only`(문제가 있는지조차 알려 주지 않는다). 그래서 제출의 몸은 날것으로 받아 판정 뒤에 푼다. nginx 의 413(4 MiB 초과)만 그보다 앞설 수 있다.
 - **경로**: 문제 = `<주제 조각…>/practice/<두 자리 번호>-<소문자 · 숫자 · 하이픈>` · 조각은 `[A-Za-z0-9._-]` 이고 `.` 으로 시작하지 않는다 · `practice` 조각은 정확히 하나(끝에서 둘째) · 400자까지. 주제도 같은 조각 규칙(`practice` 조각 없음). 틀리면 글 저장소를 읽기 전에 422 `invalid_path`. 첫 조각이 `docs` · `templates` 면 404. **문제 폴더 밖은 어떤 길로도 읽지 않는다.**
-- **판**: 요청마다 지금 판의 전체 커밋 SHA 를 한 번 굳히고 그 판으로만 읽는다(`ls-tree` 로 항목 · 항목의 객체 ID 로 `cat-file blob` — 바이트 그대로 · git 호출마다 5초).
-- **문제의 꼴**(§10 — 검사기를 믿지 않는다): 일반 파일만(링크 · 서브모듈 없음) · 200개 · 하나 256KB · 합 2MB · 이름 규칙 · 맨 위에는 `problem.md` · `practice.json` · `starter/` · `tests/` · `solution/` 만(앞의 넷은 필수) · `tests/` 와 `starter/` · `solution/` 의 경로가 겹치지 않음(대소문자만 다름 · 폴더 포함) · `solution/` 이 있으면 `starter/` 의 경로를 다 가짐 · 엄격한 UTF-8 · `practice.json`(모르는 칸 · 같은 칸 두 번 없음 · `time_limit_seconds` 정수 1~45 — 없으면 60 이라 틀림). 틀리면 주인에게 422 `problem_invalid` 와 까닭, 방문자에게는 없는 문제와 같은 404.
+- **판**: 요청마다 지금 받아 온 판(`HEAD` — 동기화가 받아 온 판, 퀴즈와 같은 꼴)의 전체 커밋 SHA 를 한 번 굳히고 그 판으로만 읽는다(`ls-tree` 로 항목 · 항목의 객체 ID 로 `cat-file blob` — 바이트 그대로). git 호출마다 프로세스와 출력 읽기가 5초 하나를 나눠 쓴다 — 기한 안에 다 읽지 못하거나 읽기가 예외로 끝나거나 git 이 실패로 끝나면(일부를 썼어도) 빈 파일이 아니라 503 `content_unavailable`.
+- **문제의 꼴**(§10 — 검사기를 믿지 않는다): 일반 파일만(링크 · 서브모듈 없음) · 200개 · 하나 256KB · 합 2MB · 이름 규칙 · 맨 위에는 `problem.md` · `practice.json` · `starter/` · `tests/` · `solution/` 만(앞의 넷은 필수) · `tests/` 와 `starter/` · `solution/` 의 경로가 겹치지 않음(대소문자만 다름 · 폴더 포함) · `solution/` 이 있으면 `starter/` 의 경로를 다 가짐 · 엄격한 UTF-8 · `language: python` 이면 `tests/` 바로 아래에 `test_*.py` 가 하나 이상(하위 폴더의 것은 세지 않는다 — pytest 의 기본 수집보다 좁다) · `practice.json`(모르는 칸 · 같은 칸 두 번 · 값 뒤의 다른 글자 없음 · `time_limit_seconds` 정수 1~45 — 없으면 60 이라 틀림). 틀리면 주인에게 422 `problem_invalid` 와 까닭, 방문자에게는 없는 문제와 같은 404.
 - **제출의 차례**: 주인 → 몸 4 MiB(413 `body_too_large`) → JSON(400 `invalid_body`) → 몸의 칸(422 `invalid_submission` — `tests` · `expected_tests` · `mode` 등 모르는 칸 포함) → 경로 → 문제 읽기 → 언어(`python` 만 — 422 `language_not_supported`) → 모범 답안 있음(422 `problem_invalid`) → 제출 파일 검사(러너와 같은 수 · 크기 · 경로 — 422 `invalid_submission`) → 한 번에 하나(429 `runner_busy` — 기다리지 않는다) → baseline → judge → 기록.
+- **테스트와 같은 경로의 제출 파일**: 문제의 `tests/` 와 글자가 같은 경로의 제출 파일은 **빼고** 러너에 보낸다(어차피 덮인다 — 러너는 제출 쪽의 `conftest.py` 를 경로가 같아도 거절한다). 뺀 경로는 러너의 `overwritten_paths` 와 합쳐(겹치지 않게 · 경로 순) 응답 · 기록의 `overwritten_paths` 에 싣는다. 기록의 `files` 에는 낸 그대로(뺀 파일 포함) 남겨 다시 열어 이어 쓸 수 있다. 대소문자만 다른 경로는 지금처럼 422.
 - **테스트와 기대 목록은 요청에서 오지 않는다**: (문제 · 판 · `RUNNER_BASELINE_EPOCH`)의 기대 목록이 없으면 그 판의 `solution/` + `tests/` 로 러너의 `baseline` 을 돌려 `passed` 일 때만 저장한다. 판정을 냈는데 `passed` 가 아니면 502 `problem_broken`(채점하지 않는다 · 로그에 러너의 상태). 채점(`judge`)은 그 판의 `tests/` 와 저장된 이름으로.
-- **마감**: 받은 때 + `time_limit_seconds` + 45초 하나를 baseline · judge 가 나눠 쓴다. baseline 뒤 남은 시간이 `time_limit_seconds` + 10초(러너의 벽시계 상한)보다 적으면 judge 를 부르지 않고 504 `runner_timeout`(baseline 은 남아 다음 제출이 바로 채점한다).
+- **마감**: 받은 때(컨트롤러가 몸을 읽기 전 — 몸을 읽고 푸는 시간도 마감 안에 든다) + `time_limit_seconds` + 45초 하나를 baseline · judge 가 나눠 쓴다. baseline 뒤 남은 시간이 `time_limit_seconds` + 10초(러너의 벽시계 상한)보다 적으면 judge 를 부르지 않고 504 `runner_timeout`(baseline 은 남아 다음 제출이 바로 채점한다).
 - **모름과 실패를 가른다**: 러너가 판정을 낸 실행(`passed` · `failed` · `incomplete` · `timeout` · `memory_exceeded` · `rejected`)만 기록하고 200 으로 답한다. 판정이 없으면 기록하지 않고 503 `runner_unavailable`(설정 없음 · 연결 실패 · 러너의 오류 · 계약 밖의 답 — 401 · 413 · 422 `invalid_input` 도) · 429 `runner_busy` · 429 `runner_limit_reached` · 504 `runner_timeout`(기다리다 포기 — 러너에서 끝났는지는 모른다).
+- **러너의 답을 의심한다**: 같은 칸이 두 번인 JSON · 2 MiB 를 넘는 응답 몸(다 받지 않고 끊는다) · 요청을 만들거나 보내다 난 예외(꼴이 틀린 `RUNNER_URL` 등)는 503 `runner_unavailable`. `passed` 는 테스트가 하나 이상이고 전부 `passed` 이며 이름이 겹치지 않을 때만, judge 의 `passed` 는 이름의 집합이 보낸 기대 목록과 같을 때만 판정으로 받는다 — 아니면 503(기록 · baseline 저장 없음 · 조용히 통과로 적지 않는다).
 - 그 밖의 오류: 404 `problem_not_found` · `submission_not_found` · 422 `invalid_submission_id` · 503 `content_unavailable`(글 저장소의 장애) · `storage_unavailable`(기록의 장애).
 - **러너를 부르는 꼴**: `POST <RUNNER_URL>/runs` · `X-Runner-Secret` · `X-Request-Id` · `X-Caller-Service: backend` · 길이가 있는 JSON 몸(파일은 표준 base64) · 리다이렉트를 따르지 않는다 · 다시 보내지 않는다.
-- **기록**: 진행 기록 DB 의 표 `practice_submission`(문제마다 최근 50개 — 넣기와 오래된 것 지우기가 한 트랜잭션) · `practice_baseline`(열쇠 = 문제 경로 · 판 · epoch). 표는 `ProgressStore` 가 다른 표와 함께 만든다(`IF NOT EXISTS`). 러너를 기다리는 동안 DB 연결을 쥐지 않는다.
-- **설정**: `RUNNER_URL` · `RUNNER_SECRET`(러너의 `RUNNER_SECRET` 과 같은 값 — 둘 중 하나라도 비면 제출은 부르지 않고 503) · `RUNNER_BASELINE_EPOCH`(기본 `1` — 러너의 이미지나 테스트 도구의 판을 바꾸면 올린다: 문제마다 baseline 을 다시 돈다). nginx 는 실습 제출 길에만 몸 4 MiB(`deploy/nginx/nginx.conf`).
-- 로그에는 문제 경로 · 상태의 낱말만 싣는다(제출의 내용 · 테스트 코드 · 비밀값은 싣지 않는다).
+- **기록**: 진행 기록 DB 의 표 `practice_submission`(문제마다 최근 50개 — 넣기와 오래된 것 지우기가 한 트랜잭션) · `practice_baseline`(열쇠 = 문제 경로 · 판 · epoch). 표는 `ProgressStore` 가 다른 표와 함께 만든다(`IF NOT EXISTS`). 러너를 기다리는 동안 DB 연결을 쥐지 않는다. baseline 의 읽기 · 저장에 실패하면 WARN 한 줄 뒤 채점을 계속한다(같은 판에서 baseline 은 결정적이라 다음에 다시 돌려도 같은 목록). **NUL**: PostgreSQL 의 TEXT · jsonb 는 `\u0000` 을 받지 않아 기록하기 전에 U+FFFD 로 바꾼다(출력 · 테스트의 이름 · 메시지 · 제출 파일의 내용 — 응답도 기록한 값이다). 러너에는 낸 바이트 그대로 간다.
+- **설정**: `RUNNER_URL` · `RUNNER_SECRET`(러너의 `RUNNER_SECRET` 과 같은 값 — 둘 중 하나라도 비면 제출은 부르지 않고 503) · `RUNNER_BASELINE_EPOCH`(기본 `1` — 러너의 이미지나 테스트 도구의 판을 바꾸면 올린다: 문제마다 baseline 을 다시 돈다). nginx 는 실습 제출 길에만 몸 4 MiB — `location ^~ /api/practice/submissions`(접두로 묶어 `;x=1` 같은 꼬리로 비켜 가지 못한다 · 앱의 4 MiB 검사가 그대로 받친다) · 그 location 은 `add_header` 를 가지므로 server 의 `X-Deploy-Slot` · `X-Request-Id` 를 다시 적는다(`deploy/nginx/nginx.conf`).
+- 로그에는 문제 경로 · 상태의 낱말만 싣는다(제출의 내용 · 테스트 코드 · 비밀값 · 러너가 준 `reason` · 테스트의 메시지는 싣지 않는다).
 - 받아들인 단순화(§20): ① 판정 뒤 기록에 실패하면 결과를 그대로 답하고 `recorded: false`(`submission_id: null`)로 드러낸다 — 실행 전에 기록을 만들어 두지 않는다. ② 제출은 한 요청으로 기다린다 — 응답이 끊기면 그 실행을 따로 찾는 길은 없다(판정이 backend 에 닿았으면 제출 목록에 있고, 아니면 다시 낸다). 다시 더할 조건: 45초를 넘는 문제 · 접수 후 조회.
+- 한 번에 하나의 자리는 backend 인스턴스마다 따로다 — 무중단 교체의 짧은 동안 두 자리가 함께 뜨면 둘이 동시에 부를 수 있지만, 러너가 스스로 하나만 돌리고 둘째에 `busy`(429 `runner_busy`)를 낸다(§14 · §21).
 
 ## 주인 판정
 

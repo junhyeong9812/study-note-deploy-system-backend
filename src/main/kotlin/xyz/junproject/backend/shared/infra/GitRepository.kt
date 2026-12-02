@@ -25,6 +25,7 @@ import java.io.FileNotFoundException
 import java.time.Duration
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /** study-note clone 볼륨 관리 — shell git (es-index.md D5-1: diff가 색인 입력의 정본). */
 @Component
@@ -47,7 +48,7 @@ class GitRepository(
 
     /** 지금 판의 전체 커밋 SHA — 요청 중의 읽기([requestTimeout] · 기다림 없이 끊음). 꼴은 부르는 쪽이 본다 */
     override fun currentCommit(): String =
-        run("rev-parse", "--verify", "-q", "HEAD^{commit}", timeout = requestTimeout, grace = Duration.ZERO).trim()
+        String(readForPractice("rev-parse", "--verify", "-q", "HEAD^{commit}"), Charsets.UTF_8).trim()
 
     /**
      * [commit] 판에서 [folder] 아래의 항목 전부(재귀 · 폴더 기준 상대 경로). 폴더가 없거나 파일이면 빈 목록 — 경로는 `--` 뒤에 `<폴더>/` 로
@@ -55,8 +56,8 @@ class GitRepository(
      */
     override fun listTree(commit: String, folder: String): List<TreeEntry> {
         require(OBJECT_ID.matches(commit)) { "판의 꼴이 틀렸다" }
-        val output = run("--literal-pathspecs", "-c", "core.quotepath=off", "ls-tree", "-r", "-z", "-l", "--full-tree", commit, "--", "$folder/",
-            timeout = requestTimeout, grace = Duration.ZERO)
+        val output = String(readForPractice("--literal-pathspecs", "-c", "core.quotepath=off", "ls-tree", "-r", "-z", "-l", "--full-tree", commit, "--", "$folder/"),
+            Charsets.UTF_8)
         return output.split('\u0000').map { it.trimStart('\n') }.filter { it.isNotEmpty() }.mapNotNull { line ->
             // <mode> SP <type> SP <object> SP <size> TAB <path>
             val path = line.substringAfter('\t', "")
@@ -77,24 +78,40 @@ class GitRepository(
     /** 객체 ID(40자 16진 — 아니면 IllegalArgumentException)의 blob 바이트 그대로. 실패 · 시간 초과는 IllegalStateException */
     override fun readBlob(objectId: String): ByteArray {
         require(OBJECT_ID.matches(objectId)) { "객체 ID 의 꼴이 틀렸다" }
-        val builder = ProcessBuilder(gitCommand, "cat-file", "blob", objectId).directory(repoDir)
+        return readForPractice("cat-file", "blob", objectId)
+    }
+
+    /**
+     * 실습용 읽기의 git — 표준 출력을 바이트 그대로(줄을 나누지 않는다) · 표준 오류는 따로. 프로세스와 출력 읽기가 [requestTimeout] **하나**를 나눠 쓴다:
+     * git 이 끝났어도 출력을 쥔 아래 프로세스 때문에 읽기가 기한 안에 끝나지 않거나, 읽기가 예외로 끝나거나, 0 이 아닌 값으로 끝나면(일부를 썼어도)
+     * 빈 내용이 아니라 IllegalStateException
+     */
+    private fun readForPractice(vararg arguments: String): ByteArray {
+        val deadline = System.nanoTime() + requestTimeout.toNanos()
+        fun left(): Long = maxOf(0L, (deadline - System.nanoTime()) / 1_000_000)
+        val builder = ProcessBuilder(gitCommand, *arguments).directory(repoDir)
         builder.environment()["LC_ALL"] = "C"
         val process = builder.start()
-        // 표준 출력은 바이트로(줄을 나누지 않는다) · 표준 오류는 따로 — 둘 다 별도 스레드에서(가득 차 멈추지 않게)
-        var content = ByteArray(0)
-        var errorText = ""
-        val reader = Thread { content = process.inputStream.readAllBytes() }.also { it.start() }
-        val errorReader = Thread { errorText = process.errorStream.bufferedReader().readText() }.also { it.start() }
-        if (!process.waitFor(requestTimeout.toMillis(), TimeUnit.MILLISECONDS)) {
-            stop(process, Duration.ZERO)
-            reader.join(2000)
-            errorReader.join(2000)
-            error("git timeout(${requestTimeout.toMillis()}ms): cat-file blob $objectId")
+        val content = AtomicReference<ByteArray?>()
+        val failure = AtomicReference<Throwable?>()
+        val errorText = AtomicReference("")
+        val reader = Thread.ofVirtual().start {
+            try { content.set(process.inputStream.readAllBytes()) } catch (error: Throwable) { failure.set(error) }
         }
-        reader.join(5000)
-        errorReader.join(5000)
-        check(process.exitValue() == 0) { "git 실패(cat-file blob $objectId): ${errorText.take(300)}" }
-        return content
+        val errorReader = Thread.ofVirtual().start {
+            runCatching { errorText.set(process.errorStream.bufferedReader().readText()) }
+        }
+        val exited = process.waitFor(left(), TimeUnit.MILLISECONDS)
+        if (exited) reader.join(Duration.ofMillis(left()))
+        if (!exited || reader.isAlive) {
+            // 아래 프로세스가 출력을 쥐고 있으면 읽기가 풀리지 않는다 — 함께 끝내고, 그래도 남은 읽기는 버린다(실패로 답한다)
+            stop(process, Duration.ZERO)
+            error("git timeout(${requestTimeout.toMillis()}ms): ${arguments.firstOrNull { !it.startsWith("-") } ?: "git"}")
+        }
+        failure.get()?.let { error -> throw IllegalStateException("git 출력을 읽지 못했다(${arguments.joinToString(" ").take(120)}): ${error.javaClass.simpleName}") }
+        errorReader.join(Duration.ofMillis(maxOf(1L, left())))
+        check(process.exitValue() == 0) { "git 실패(${arguments.joinToString(" ").take(120)}): ${errorText.get().take(300)}" }
+        return content.get() ?: error("git 출력이 없다")
     }
 
     @Autowired
