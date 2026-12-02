@@ -138,8 +138,11 @@ class QuizService(
         /** 복습 목록에 싣는 질문 글의 앞부분 — 질문 글의 앞 이만큼(String.take) */
         const val REVIEW_PREVIEW_CHARS = 80
 
-        /** cs 아래의 주제 경로 — 마디마다 영숫자로 시작하고 영숫자 · `.` `_` `-` 만(경로 벗어남 · 빈 마디 · 줄바꿈 · 콜론 · 역슬래시가 들 수 없다) */
-        private val TOPIC_PATH = Regex("cs(/[A-Za-z0-9][A-Za-z0-9._-]{0,99}){1,4}")
+        /**
+         * 퀴즈가 받는 주제 경로 — 첫 마디가 `cs` 또는 `playground` 이고 그 뒤 마디 1~4개.
+         * 마디마다 영숫자로 시작하고 영숫자 · `.` `_` `-` 만(경로 벗어남 · 빈 마디 · 줄바꿈 · 콜론 · 역슬래시가 들 수 없다)
+         */
+        private val TOPIC_PATH = Regex("(cs|playground)(/[A-Za-z0-9][A-Za-z0-9._-]{0,99}){1,4}")
         private val ATTEMPT_ID = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
         /** 커밋 SHA(SHA-1 40자 · SHA-256 64자, 소문자 16진) — 이 꼴을 통과한 값만 git 의 인자로 넘긴다 */
         private val COMMIT_SHA = Regex("[0-9a-f]{40}|[0-9a-f]{64}")
