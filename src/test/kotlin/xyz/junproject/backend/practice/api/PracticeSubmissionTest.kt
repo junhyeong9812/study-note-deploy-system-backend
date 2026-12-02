@@ -85,17 +85,20 @@ class PracticeSubmissionTest {
         assertEquals(0, bed.runner.calls.size, "모르는 칸이 있는데 러너를 불렀다")
     }
 
+    // §21 "테스트와 같은 경로의 제출 파일"이 §19 · §20 의 "그대로 보낸다"를 바꿨다 — 이 테스트는 §21 의 꼴로 고쳤다(12-02 · 테스트 워커).
+    // 합치기 · 겹치지 않음 · 경로 순은 PracticeTestPathSubmissionTest.
     @Test
-    fun `테스트와 같은 경로의 제출 파일도 그대로 보내고 덮는 것은 러너다`() {
+    fun `테스트와 같은 경로의 제출 파일은 러너에 보내지 않고 덮인 경로로 싣는다`() {
         bed.runner.reply = { call ->
             if (call.mode == "baseline") FakeRunnerServer.defaultReply(call)
-            else FakeRunnerServer.Reply(200, verdict(tests = BASE_TESTS.map { it to "passed" }, overwritten = listOf("test_sum.py")))
+            else FakeRunnerServer.Reply(200, verdict(tests = BASE_TESTS.map { it to "passed" }, overwritten = emptyList()))
         }
         val response = bed.submit(files = listOf("sum.py" to answer, "test_sum.py" to "def test_one():\n    assert True\n"))
         assertEquals(200, response.status, response.contentAsString)
         val judge = bed.runner.calls.last()
         assertEquals(String(problemBytes("tests/test_sum.py")), String(judge.decoded("tests").getValue("test_sum.py")), "tests 는 글 저장소의 것")
-        assertEquals("def test_one():\n    assert True\n", String(judge.decoded("files").getValue("test_sum.py")))
+        assertFalse(judge.decoded("files").containsKey("test_sum.py"), "테스트와 같은 경로의 제출 파일을 러너에 보냈다")
+        assertEquals(answer, String(judge.decoded("files").getValue("sum.py")))
         assertEquals(listOf("test_sum.py"), bed.data(response)["overwritten_paths"])
     }
 

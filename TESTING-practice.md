@@ -23,12 +23,28 @@ bash scripts/engine-test.sh --tests 'xyz.junproject.backend.practice.*'   # 실�
 | `api/PracticeReadTest` | 11 | §7 가림 · §19 길의 표 · §20 지적 2 · 6 — 방문자 `GET problem` 에 `tests` 칸이 없고 주인에게만 · `solution/` 은 어떤 응답에도 없음 · 목록의 칸 · 빈 주제는 빈 목록 · `GET solution` 은 제출이 있을 때만(없으면 409 `no_submission` · 다른 문제의 제출은 안 침) · 기록 장애 503 · 방문자에게 꼴이 틀린 문제 = 없는 문제(같은 몸의 404) · 주인에게만 422 `problem_invalid` + 까닭 · 글 저장소 장애 503 `content_unavailable` · 꼴이 틀린 판은 읽지 않음 · **모든 응답에 `Cache-Control: no-store`**(403 · 404 · 409 · 422 · 503 포함) · 실제 문제 둘의 사본 |
 | `api/PracticePathCheckTest` | 8 | §19 "경로의 검사" · §20 지적 3 · 4 · 5 — `..` · 절대 경로 · `%2F` · 역슬래시 · `.git` · `.` 조각 · 빈 조각 · 401자 · 판 지정자(`HEAD:` · `@{` · `^` · `~`) · 글로브 · 콜론 · 널 · 줄바꿈 · 공백 · 한글 · `practice` 가 없음/둘/끝에서 둘째가 아님 · 주제 없이 `practice/…` · 번호 · 이름의 꼴 → 누구에게나 422 `invalid_path` 이고 **글 저장소를 읽지 않음** · 400자는 꼴이 맞음 · 숨긴 주제(`docs/…` · `templates/…`)는 저장소에 있어도 404(제출 · 모범 답안도) · `topic` 도 같은 규칙(+ `practice` 조각 금지) · 숨긴 주제의 목록 = 없는 주제의 목록 · 판은 한 번(`currentCommit` 1회) · 문제 폴더만 읽음 · **요청 중에 HEAD 가 움직여도 한 판** |
 | `api/PracticeProblemShapeTest` | 8 | §10 전부 · §19 "문제의 꼴" · §20 지적 7 — 틀린 꼴 47가지 + 링크 · 서브모듈(아래 표) → 주인 422 · 방문자 404 · 제출 422 · 목록에서 빠지고 맞는 문제는 그대로 · **빠진 것마다 로그에 그 경로** · 폴더 이름의 규칙 · `practice/` 바로 아래 파일 · 경계 안의 값(1초 · 45초 · 80자 · 256KB · 200개 · 모범 답안 없는 code · 모범 답안이 더 가짐 · design + 모범 답안 · kotlin · 빈 파일 · JSON 의 공백)은 맞는 꼴 · 모범 답안 없는 문제의 제출 422 `problem_invalid` · python 아닌 문제는 목록에 보이되 제출 422 `language_not_supported` |
-| `api/PracticeSubmissionTest` | 21 | §19 제출 1~5 · §20 지적 9 · 10 · 11 — 첫 제출 = baseline(몸 = `solution/` + `tests/` · `expected_tests` 칸 없음) + judge(몸 = 제출 + `tests/` + baseline 의 이름) · 몸의 `tests` · `expected_tests` · `mode` · `language` · `time_limit_seconds` · 모르는 칸(파일의 칸 포함) → 422 `invalid_submission` 이고 러너 0회 · 테스트와 같은 경로의 제출도 그대로 보냄 · 제출 파일 검사(수 · 바이트 크기 · 경로 · 깊이 · 겹침 · 대소문자) + 경계 안 · 몸 4MB 초과 413(문제 읽기 전) · 둘째 = judge 뿐 · 판이 바뀌면 다시 · epoch 가 바뀌면 다시 · baseline 판정이 `passed` 아님(다섯) → 502 `problem_broken` · 저장 안 함 · judge 안 부름 · 로그에 러너의 상태 · 다음 제출이 다시 baseline · baseline 의 닿지 못함/바쁨/상한/오류 → judge 와 같은 답 · baseline 기록의 장애에도 채점 · 판정 여섯 → 200 + 기록 한 줄 · 판정 없음 15가지 → 기록 0줄 + 503/429 · 설정 없음 → 부르지 않음 · 응답 = 기록 한 줄(칸 전부) · 내용 · 비밀값이 로그에 없음 · 기록 실패 → `recorded:false` · 목록(그 문제만 · 최근 것부터 · 파일 내용 없이 · 통과/전체 수) · 한 건(전부) · 없는 번호 404 · 기록 장애 503 · 추적 ID 를 러너에 |
+| `api/PracticeSubmissionTest` | 21 | §19 제출 1~5 · §20 지적 9 · 10 · 11 — 첫 제출 = baseline(몸 = `solution/` + `tests/` · `expected_tests` 칸 없음) + judge(몸 = 제출 + `tests/` + baseline 의 이름) · 몸의 `tests` · `expected_tests` · `mode` · `language` · `time_limit_seconds` · 모르는 칸(파일의 칸 포함) → 422 `invalid_submission` 이고 러너 0회 · 테스트와 같은 경로의 제출은 빼고 보내고 덮인 경로로 실음(12-02 §21 로 고침 — 원래는 "그대로 보냄") · 제출 파일 검사(수 · 바이트 크기 · 경로 · 깊이 · 겹침 · 대소문자) + 경계 안 · 몸 4MB 초과 413(문제 읽기 전) · 둘째 = judge 뿐 · 판이 바뀌면 다시 · epoch 가 바뀌면 다시 · baseline 판정이 `passed` 아님(다섯) → 502 `problem_broken` · 저장 안 함 · judge 안 부름 · 로그에 러너의 상태 · 다음 제출이 다시 baseline · baseline 의 닿지 못함/바쁨/상한/오류 → judge 와 같은 답 · baseline 기록의 장애에도 채점 · 판정 여섯 → 200 + 기록 한 줄 · 판정 없음 15가지 → 기록 0줄 + 503/429 · 설정 없음 → 부르지 않음 · 응답 = 기록 한 줄(칸 전부) · 내용 · 비밀값이 로그에 없음 · 기록 실패 → `recorded:false` · 목록(그 문제만 · 최근 것부터 · 파일 내용 없이 · 통과/전체 수) · 한 건(전부) · 없는 번호 404 · 기록 장애 503 · 추적 ID 를 러너에 |
 | `api/PracticeOneAtATimeTest` | 8 | §20 지적 8 · 13 · 14 · 15 — 도는 중의 둘째 제출(같은 문제 · 다른 문제) → 기다리지 않고 429 `runner_busy` · 러너에 가지 않음 · 읽기 길은 열림 · 끝나면 다시 받음 · 예외(500)로 끝나도 · 판정 없이 끝나도 풀림 · 기다리다 포기 → 504 · 기록 0 · **마감 = `time_limit_seconds + 45초` 하나를 baseline · judge 가 같이 받음** · baseline 뒤 남은 시간 < `time_limit + 10초` → judge 를 부르지 않고 504(baseline 은 남음 — 다음 제출은 judge 뿐) · 딱 남으면 부름 · 클라이언트는 기다리기 직전에 남은 시간을 다시 잰다 |
 | `infra/PracticeRunnerClientTest` | 12 | §14 P1 의 계약 · §19 "러너를 부르는 꼴" — `POST /runs` · `X-Runner-Secret` · `X-Request-Id` · `X-Caller-Service: backend` · `Content-Length`(chunked 아님) · 표준 base64(CR · 탭 · NUL · 한글 · 빈 파일) · baseline 에 `expected_tests` 칸 없음 · 답의 표(200 다섯 · 422 `rejected` → 판정 / 429 `busy` · `limit_reached` / 그 밖 18가지 → 못 씀) · 연결 실패 · 설정 없음 → 부르지 않음 · 리다이렉트 안 따름 · 다시 안 보냄 · 마감에서 끊음 · 지난 마감은 부르지 않음 |
 | `infra/PracticeSourceRealGitTest` | 11 | §19 "실습용 읽기" · §20 지적 4 · 5 — **실제 git**: 전체 커밋 SHA · 폴더 기준 상대 경로 · 크기 · 없는 폴더/파일 경로/앞부분만 같은 폴더 → 빈 목록 · 판 · 객체 ID 는 40자 16진만(`HEAD:docs/plan.md` 등 → IllegalArgumentException) · **바이트 그대로**(CRLF · 끝 개행 없음 · 탭 · 한글 · 빈 파일 · 외톨이 CR — 응답 글과 러너에 간 바이트) · 심볼릭 링크(숨김 글을 가리킴) · 서브모듈 → 틀린 꼴 · 상한(256KB 경계 · 201개 · 2MB) · HEAD 가 움직여도 한 판 · `--all/…` · `cs/-c/…` 가 옵션으로 읽히지 않음 · 숨긴 주제 · 파일인 경로 → 404 · 실제 문제 둘(45초로 고친 사본)이 바이트 그대로 baseline 에 |
 | `engine/PracticeStoreEngineTest` | 9 | §19 "기록의 표" · §20 지적 8 · 10 — `@Tag("engine")`(실제 PostgreSQL): 표가 `ProgressStore` 의 표 만들기로 생기고 두 번 만들어도 줄이 남음 · 칸 이름과 jsonb · 지금의 표(`study_visitor` · `quiz_attempt` · `quiz_grade`)의 칸이 그대로 · baseline 의 열쇠 셋 · 같은 열쇠 다시 저장 · jsonb 왕복(CRLF · 한글 · 따옴표 · 제어 문자 · 빈 글) · 목록(그 문제만 · 최근 것부터 · 통과/전체 수) · **50개 보존**(51번째에 가장 오래된 것 · 다른 문제는 그대로) · **넣기와 지우기가 한 트랜잭션**(넣기가 실패하면 지운 것도 되돌림) · DB 에 닿지 못하면 DataAccessException |
 | `PracticeWiringTest` | 1 | §19 — 실제 앱(Spring)에 실습 경로가 붙어 있음(403 · 422 · no-store) · 같은 테스트 안에서 층의 방향(컨트롤러는 기록 · DB 연결을 받지 않고 서비스를 받음 · 서비스는 DB 연결을 받지 않음 — 퀴즈의 `QuizStructureTest` 와 같은 규칙) |
+
+### §21(P3-3 리뷰 1차의 "지금 고친다")의 테스트 — 12-02 더함(구현을 보지 않은 테스트 워커)
+
+| 클래스 | 수 | 지키는 줄(§21) |
+|---|---|---|
+| `api/PracticeNulRecordTest` | 1 | "NUL 이 든 결과는 기록되지 않는다" — 러너의 `output` · 테스트의 `name` · `message` · 제출 파일의 내용에 NUL → `recorded: true` · 번호 · 기록 · 응답 · 다시 읽기에서 NUL 자리가 U+FFFD · 러너에는 낸 바이트 그대로 |
+| `engine/PracticeNulEngineTest` | 1 | 같은 줄 — `@Tag("engine")` 실제 PostgreSQL: 컨트롤러 · 서비스 · 실제 `PracticeStore` 로 내고 저장소 · 길로 다시 읽음 |
+| `api/PracticeTestPathSubmissionTest` | 2 | "테스트와 같은 경로의 제출 파일" — `tests/` 와 같은 경로의 제출 파일은 러너에 가지 않음 · 다른 파일은 그대로 · `overwritten_paths`(응답 · 기록 · 다시 읽기) = 뺀 경로 ∪ 러너의 것, 겹치지 않게 · 경로 순 · 모두 덮이는 제출도 받음 |
+| `api/PracticeSubmissionTest` 의 `테스트와 같은 경로의 제출 파일은 러너에 보내지 않고 덮인 경로로 싣는다` | (1 — 고침) | 같은 줄 — 원래의 "그대로 보낸다"를 §21 로 고쳤다 |
+| `api/PracticeRunnerAnswerTest` | 6 | "러너의 답을 더 의심한다" — 같은 칸 두 번(status 둘 · tests 둘) · `passed` 인데 tests 빈 배열 · 한 테스트 failed · 같은 이름 두 번 · judge 의 이름 집합이 기대 목록과 다름(빠짐 · 남음) → 503 `runner_unavailable` · 기록 0줄 / baseline 의 `passed` 가 빈 배열 · failed 섞임 · 같은 이름 → 503 · 저장 안 함 · judge 안 부름 / 대조군: 차례만 다른 같은 집합은 판정 · "러너의 응답 몸에 상한" 3MiB → 503(대조군 1MiB 의 출력은 판정) · "러너를 부르다 나는 예외" `ht!tp://x` · 공백 든 주소 · `runner:8080` → 503(500 아님 · 클라이언트를 만들 때 예외 없음) |
+| `api/PracticeDeadlineStartTest` | 1 | "마감의 시작은 받은 때" — 요청의 몸을 처음 읽는 순간 주입한 시계를 20초 민다(MockMvc 필터) → baseline · judge 의 마감 = 몸을 읽기 전의 시각 + 10 + 45초 |
+| `infra/PracticeSourceReadFailureTest` | 4 | "실습용 읽기의 실패를 드러낸다" — 실제 git: 없는 객체 ID · 없는 판 → IllegalStateException(빈 것이 아님) · 트리 항목의 객체를 못 읽으면 길은 503 `content_unavailable` / 가짜 git: 일부를 쓰고 exit 128 → IllegalStateException · git 은 끝났는데 출력을 쥔 자식이 남음 → 10초 안에 IllegalStateException |
+| `api/PracticeProblemShapeReviewTest` | 2 | "문제의 꼴" — python 인데 `tests/` 에 `test_*.py` 없음(다른 이름 · `.txt`) · `practice.json` 뒤의 둘째 객체 · 낱말 → 주인 422 · 방문자 404 · 제출 422 · 목록에서 빠짐 / 대조군: kotlin 은 `test_*.py` 없어도 맞음 · python 에 `test_*.py` 하나 · 값 뒤의 공백 · 줄바꿈은 맞음 |
+| `api/PracticeRunnerLogTest` | 2 | "로그" — baseline 실패 · judge 판정 · 러너 503 · 422 `invalid_input` 의 `reason` · 테스트 `message` 의 표지 글자가 로그에 없음(baseline 실패의 로그에 경로 · 상태 낱말은 있음) |
+| `PracticeNoStoreWiringTest` | 1 | "no-store 의 빈 곳" — 실제 앱: `PUT /api/practice/submissions` · `DELETE /api/practice/problem` → 405 · `GET /api/practice/nothing` · `GET /api/practice/submissions/a/b` → 404, 모두 `Cache-Control: no-store` |
+| `engine/PracticeNginxConfigTest` | 2 | "nginx 의 4MB 를 비켜 가는 길" · "nginx 가 내는 413 에도 no-store" · §19 "실습 제출 길에만 몸 4MB" — `deploy/nginx/nginx.conf` 를 글자로: `location ^~ /api/practice/submissions` 안에 `client_max_body_size 4m` · `add_header Cache-Control "no-store" always` · `proxy_pass` · `location =` 은 없음 / 그 location 이 server 의 `X-Deploy-Slot` · `X-Request-Id` 를 다시 적음(아래 "정한 것") · `@Tag("engine")`(아래) |
 
 자료: `src/test/resources/practice/real/**` — 글 저장소 실습 가지의 실제 문제 둘(`cs/algorithm/06-binary-search/practice/01-boundary-search` · `cs/data-structure/10-lru-cache/practice/01-lru-cache`)의 사본(바이트 그대로). 작은 문제들(맞는 꼴 · 틀린 꼴)은 `PracticeTestSupport.kt` 의 `PracticeFixtures` 가 만든다.
 
@@ -113,7 +129,7 @@ bash scripts/engine-test.sh --tests 'xyz.junproject.backend.practice.*'   # 실�
 
 ### 제출 파일의 검사(422 `invalid_submission` · 러너 §14 와 같은 수)
 
-경로: 비지 않음 · 조각 규칙 · 깊이 32 이하 · 같은 경로 둘 · 파일이면서 폴더 · 대소문자만 다름(제출 안에서, 그리고 테스트와 같은 경로가 아닌 제출 경로와 테스트 경로 사이) — 테스트와 **같은 경로**는 겹침이 아니라 러너의 덮어쓰기(그대로 보낸다). 수: 제출 + `tests/` ≤ 200. 크기: 하나 ≤ 262,144바이트(**UTF-8 바이트**) · 제출 + `tests/` 합 ≤ 2,097,152. 빈 목록 · 빈 파일은 받는다.
+경로: 비지 않음 · 조각 규칙 · 깊이 32 이하 · 같은 경로 둘 · 파일이면서 폴더 · 대소문자만 다름(제출 안에서, 그리고 테스트와 같은 경로가 아닌 제출 경로와 테스트 경로 사이) — 테스트와 **같은 경로**는 겹침이 아니라 덮어쓰기다: **§21 부터 backend 가 그 파일을 빼고 러너에 보낸다**(아래 "§21 에서 정한 것"). 수: 제출 + `tests/` ≤ 200. 크기: 하나 ≤ 262,144바이트(**UTF-8 바이트**) · 제출 + `tests/` 합 ≤ 2,097,152. 빈 목록 · 빈 파일은 받는다.
 
 ### baseline · judge · 마감
 
@@ -143,6 +159,21 @@ bash scripts/engine-test.sh --tests 'xyz.junproject.backend.practice.*'   # 실�
 - `practice_baseline`: 적어도 `problem_path` · `content_sha` · `expected_tests`(jsonb) · `created_at` + epoch 칸(권하는 이름 `baseline_epoch`) — 열쇠 셋. 같은 열쇠를 다시 저장해도 실패하지 않는다.
 - 같은 시각의 두 줄의 차례는 테스트가 보지 않는다.
 
+### §21 에서 정한 것 (12-02 — 명세 §21 이 정하지 않은 세부 · 테스트가 이 꼴로 본다)
+
+- **NUL**: 기록하기 전에 `\u0000` → U+FFFD(`�`) — `output` · 테스트의 `name` · `message` · 제출 파일의 `content`. **응답도 기록한 값**(§19 제출 5 "응답 = 기록한 것")이라 U+FFFD 다. 러너에 보내는 제출 파일은 **낸 바이트 그대로**(바꾸는 것은 기록뿐). 어느 층에서 바꾸든 테스트는 길(HTTP)로 본다 — 엔진 테스트도 실제 `PracticeStore` 위의 길 전체로.
+- **테스트와 같은 경로**: "같은 경로" = 문제의 `tests/` 안 상대 경로와 글자가 같은 제출 경로(대소문자만 다른 것은 지금처럼 422 — 바꾸지 않았다). 뺀 경로와 러너의 `overwritten_paths` 를 **합치고 겹치지 않게 · 경로 순(문자열 순)** 으로 응답 · 기록에. 모두 빠져 빈 목록이 되어도 보낸다(빈 제출은 받는다). 기록의 `files` 에 뺀 파일이 남는지는 정하지 않았다(테스트가 보지 않는다).
+- **러너의 답의 의심**(판정이 아니라 `Refused(UNAVAILABLE)` → 503 `runner_unavailable` · 기록 0줄): 같은 칸이 두 번인 JSON(어느 칸이든) · `passed` 인데 `tests` 가 비었음 · `passed` 인데 outcome 이 `passed` 가 아닌 테스트가 있음 · `passed` 인데 이름이 겹침 · judge 의 `passed` 인데 이름의 **집합**이 보낸 `expected_tests` 와 다름(차례는 보지 않는다). baseline 에도 같은 `passed` 의 조건 — 어기면 503 · 저장 안 함 · judge 안 부름(502 `problem_broken` 이 아니다 — 판정으로 받지 않았으므로). `passed` 가 아닌 판정(`failed` 등)의 이름은 보지 않는다.
+  - 층은 정하지 않는다 — 다만 **이름 집합 검사(judge)를 클라이언트에 두면 기존 `PracticeRunnerClientTest` 의 `200 의 판정 다섯과 422 rejected 는 판정이다` 가 깨진다**(그 테스트의 judge 요청은 기대 목록이 하나인데 가짜 러너는 이름 둘로 `passed` 를 답한다). 그 검사는 서비스에 두거나, 클라이언트에 두려면 그 테스트를 바꿀지 메인에게 묻는다.
+- **러너의 응답 몸의 상한** = 2 MiB(2,097,152바이트). 넘으면 `Refused(UNAVAILABLE)`. 다 읽지 않는지는 테스트가 보지 않는다.
+- **러너를 부르다 나는 예외**: 요청을 만들거나 보내다 난 예외(`IllegalArgumentException` 등) → `Refused(UNAVAILABLE)`. `PracticeRunnerClient` 를 **만들 때는 예외를 내지 않는다**(설정이 비었을 때처럼 부를 때 값으로 거절 — 앱이 틀린 `RUNNER_URL` 로도 뜬다).
+- **받은 때** = 컨트롤러가 요청의 **몸을 읽기 전**의 시계. 마감 = 받은 때 + `time_limit_seconds` + 45초. 몸을 스프링의 인자(`@RequestBody`)로 받으면 몸은 컨트롤러 전에 읽히므로 받은 때를 그보다 앞에서 잡아야 한다(§20 지적 1 의 "몸을 날것으로 받아 주인 판정 뒤에 푼다"와 함께).
+- **실습용 읽기의 실패**: git 이 0 이 아닌 값으로 끝남(일부를 썼어도) · 출력을 다 읽지 못한 채 기한이 지남(git 은 끝났어도 출력을 쥔 자식이 남음) → IllegalStateException. 테스트의 기한은 10초(구현의 기한 5초보다 넉넉히). 길에서는 503 `content_unavailable`.
+- **문제의 꼴**: `language: python` 이면 `tests/` 바로 아래에 `test_*.py`(이름이 `test_` 로 시작하고 `.py` 로 끝남) 파일이 하나 이상 — 하위 폴더 안의 것을 셀지는 정하지 않았다(테스트가 보지 않는다). python 이 아니면 이 규칙이 없다. `practice.json` 은 값 하나 뒤에 공백(스페이스 · 탭 · 줄바꿈)만 — 둘째 값 · 다른 글자는 틀림.
+- **로그**: 러너가 준 `reason` · 테스트의 `message` 를 로그에 싣지 않는다 — baseline 실패의 로그는 경로와 상태의 낱말(`failed` 등)만. 러너의 오류 답(503 · 422 `invalid_input`)의 `reason` 도 싣지 않는다.
+- **no-store 의 빈 곳**: `/api/practice/**` 의 스프링이 내는 405(지원하지 않는 메서드) · 404(없는 길)도 그 상태 그대로(500 이 아니다)에 `Cache-Control: no-store`.
+- **nginx**: `location ^~ /api/practice/submissions` 하나(`location =` 은 지운다) · 그 안에 `client_max_body_size 4m;` · `add_header Cache-Control "no-store" always;` · 그리고 **server 의 `add_header X-Deploy-Slot $deploy_slot always;` · `add_header X-Request-Id $protocol_request_id always;` 를 다시 적는다** — nginx(1.27)는 location 에 `add_header` 가 하나라도 있으면 server 의 것을 물려받지 않는다(배포 agent 가 `X-Deploy-Slot` 으로 전환을 판정한다). 이 테스트는 `@Tag("engine")` 이다 — Docker 빌드의 test 단계에는 `src` 만 들어가 `deploy/` 가 없고, `scripts/engine-test.sh` 는 저장소 전체를 올린다(파일이 없으면 건너뛰지 않고 실패).
+
 ## 명세가 모호했던 곳과 이 테스트의 해석
 
 1. **실제 문제 둘의 `time_limit_seconds` 가 60 · 120** 이라 §19("45초까지만 받는다")대로면 둘 다 실습으로 뜨지 않는다 — 테스트는 명세대로 "사본 그대로는 `problem_invalid`"를 보고, 45초로 고친 사본으로 나머지를 본다. P3-4(끝에서 끝) 전에 글 저장소의 두 문제를 45초 이하로 고치거나 명세를 바꿔야 한다. `time_limit_seconds` 가 없으면 기본 60 이라 **없는 문제도 틀린 꼴**이 된다.
@@ -163,8 +194,8 @@ bash scripts/engine-test.sh --tests 'xyz.junproject.backend.practice.*'   # 실�
 
 ## 확인하지 않은 것
 
-- nginx 의 실습 제출 길 4MB(§19 설정) — 이 저장소 밖(테스트 없음).
+- nginx 의 실습 제출 길 4MB(§19 설정) — 이 저장소 밖(테스트 없음). → 12-02: 설정 글을 읽는 `engine/PracticeNginxConfigTest` 를 더했다(nginx 를 실제로 띄워 413 의 머리글을 보지는 않는다).
 - `.env.example` · compose · README 의 `RUNNER_URL` · `RUNNER_SECRET` · `RUNNER_BASELINE_EPOCH` 의 글(테스트 없음).
 - 앱이 뜰 때 DB 가 없어 표가 아직 없을 때 `PracticeStore` 의 첫 쓰기 — `ProgressStore` 는 첫 사용에 표를 만들지만 `PracticeStore` 가 그 길을 타는지는 보지 않았다(구현이 정한다 — 권함: `PracticeStore` 도 처음 닿을 때 `ProgressStore` 의 표 만들기를 거치게).
-- 러너의 출력에 NUL 이 있을 때(PostgreSQL `TEXT` 는 NUL 을 받지 않는다 — 기록 실패 → `recorded:false` 가 될 것).
-- git 호출의 5초 기한(실습용 읽기) — 기존 `GitRepositoryTimeoutTest` 꼴의 테스트를 더하지 않았다.
+- ~~러너의 출력에 NUL 이 있을 때~~ → 12-02 `PracticeNulRecordTest` · `engine/PracticeNulEngineTest`(§21).
+- git 호출의 5초 기한(실습용 읽기) — 12-02 `PracticeSourceReadFailureTest` 가 "기한 안에 실패"를 10초로 본다(정확히 5초인지는 보지 않는다).
