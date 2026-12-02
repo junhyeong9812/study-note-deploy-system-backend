@@ -91,7 +91,12 @@ class GitRepository(
         fun left(): Long = maxOf(0L, (deadline - System.nanoTime()) / 1_000_000)
         val builder = ProcessBuilder(gitCommand, *arguments).directory(repoDir)
         builder.environment()["LC_ALL"] = "C"
-        val process = builder.start()
+        // 시작하지 못함(없는 실행 파일 · 없는 폴더)도 글 저장소의 장애다 — 500 이 아니라 503(§22)
+        val process = try {
+            builder.start()
+        } catch (failure: java.io.IOException) {
+            throw IllegalStateException("git 을 시작하지 못했다: ${failure.javaClass.simpleName}", failure)
+        }
         val content = AtomicReference<ByteArray?>()
         val failure = AtomicReference<Throwable?>()
         val errorText = AtomicReference("")
@@ -101,17 +106,32 @@ class GitRepository(
         val errorReader = Thread.ofVirtual().start {
             runCatching { errorText.set(process.errorStream.bufferedReader().readText()) }
         }
-        val exited = process.waitFor(left(), TimeUnit.MILLISECONDS)
-        if (exited) reader.join(Duration.ofMillis(left()))
-        if (!exited || reader.isAlive) {
-            // 아래 프로세스가 출력을 쥐고 있으면 읽기가 풀리지 않는다 — 함께 끝내고, 그래도 남은 읽기는 버린다(실패로 답한다)
-            stop(process, Duration.ZERO)
-            error("git timeout(${requestTimeout.toMillis()}ms): ${arguments.firstOrNull { !it.startsWith("-") } ?: "git"}")
+        // 끝까지 기다려 다 읽었을 때만 정리를 건너뛴다 — 기한 · 실패 · 기다리다 중단(인터럽트)된 모든 길에서 프로세스와 그 아래를 끝낸다
+        var finished = false
+        try {
+            val exited = process.waitFor(left(), TimeUnit.MILLISECONDS)
+            if (exited) reader.join(Duration.ofMillis(left()))
+            if (!exited || reader.isAlive) {
+                // 아래 프로세스가 출력을 쥐고 있으면 읽기가 풀리지 않는다 — 함께 끝내고, 그래도 남은 읽기는 버린다(실패로 답한다)
+                error("git timeout(${requestTimeout.toMillis()}ms): ${arguments.firstOrNull { !it.startsWith("-") } ?: "git"}")
+            }
+            failure.get()?.let { error -> throw IllegalStateException("git 출력을 읽지 못했다(${arguments.joinToString(" ").take(120)}): ${error.javaClass.simpleName}") }
+            errorReader.join(Duration.ofMillis(maxOf(1L, left())))
+            check(process.exitValue() == 0) { "git 실패(${arguments.joinToString(" ").take(120)}): ${errorText.get().take(300)}" }
+            finished = true
+            return content.get() ?: error("git 출력이 없다")
+        } catch (interrupted: InterruptedException) {
+            // 기다리는 쪽이 떠났다 — 인터럽트를 삼키지 않고 다시 세운 뒤 장애로 답한다(정리는 finally)
+            Thread.currentThread().interrupt()
+            throw IllegalStateException("git 읽기를 기다리다 중단됐다", interrupted)
+        } finally {
+            if (!finished) {
+                stop(process, Duration.ZERO)
+                // 프로세스가 끝나면 읽기는 파이프가 닫혀 풀린다 — 출력을 쥔 아래 프로세스가 남아도 가상 스레드라 요청을 붙잡지 않는다
+                reader.interrupt()
+                errorReader.interrupt()
+            }
         }
-        failure.get()?.let { error -> throw IllegalStateException("git 출력을 읽지 못했다(${arguments.joinToString(" ").take(120)}): ${error.javaClass.simpleName}") }
-        errorReader.join(Duration.ofMillis(maxOf(1L, left())))
-        check(process.exitValue() == 0) { "git 실패(${arguments.joinToString(" ").take(120)}): ${errorText.get().take(300)}" }
-        return content.get() ?: error("git 출력이 없다")
     }
 
     @Autowired

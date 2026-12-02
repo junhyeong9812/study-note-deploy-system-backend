@@ -44,7 +44,7 @@ object ProblemShape {
         .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
         .build()
-    /** python 문제의 테스트 파일 — `tests/` 바로 아래의 `test_*.py`(§10 "Python 의 기본") */
+    /** python 문제의 테스트 파일 — `tests/` 아래 어느 깊이든 이름이 `test_*.py`(§10 "Python 의 기본" · 검사기와 같은 눈 — §22) */
     private val PYTHON_TEST_FILE = Regex("test_[^/]*\\.py")
 
     private fun defect(word: String, detail: String) = ProblemReading.Defective(word, detail)
@@ -95,9 +95,8 @@ object ProblemShape {
             return defect("bad_practice_json", "practice.json: ${invalid.message}")
         }
         if (meta.kind == "design" && solution.isEmpty()) return defect("design_without_solution", "설계 문제(kind design)에는 solution/ 이 있어야 한다")
-        // 단순화: 하위 폴더 안의 test_*.py 는 세지 않는다(pytest 의 기본 수집보다 좁다) — 지금의 문제들과 §10 의 글이 tests/ 바로 아래에 둔다. 하위 폴더에만 테스트를 두는 문제가 생기면 넓힌다
-        if (meta.language == "python" && tests.none { PYTHON_TEST_FILE.matches(it.path) }) {
-            return defect("no_python_test_file", "python 문제의 tests/ 바로 아래에 test_*.py 가 없다")
+        if (meta.language == "python" && tests.none { PYTHON_TEST_FILE.matches(it.path.substringAfterLast('/')) }) {
+            return defect("no_python_test_file", "python 문제의 tests/ 아래에 test_*.py 가 없다")
         }
 
         fun files(group: List<TreeEntry>, prefix: String) =

@@ -262,13 +262,15 @@ class PracticeService(
     private fun runFileOf(file: ProblemFile) = RunFile(file.path, file.bytes)
 
     /**
-     * 러너의 `passed` 를 판정으로 받는가(§21) — 테스트가 하나 이상 · 전부 `passed` · 이름이 겹치지 않음, judge 면 이름의 집합이 보낸 [expectedTests] 와 같음.
+     * 러너의 `passed` 를 판정으로 받는가(§21 · §22) — 테스트가 하나 이상 · 전부 `passed` · 이름이 겹치지 않음 · 이름에 NUL 이 없음(기록 · 기대 목록에 그대로
+     * 남길 수 없다 — baseline 이면 저장에 실패해 제출마다 다시 돌게 된다), judge 면 이름의 집합이 보낸 [expectedTests] 와 같음.
      * `passed` 가 아닌 판정의 이름은 보지 않는다
      */
     private fun isTrustworthy(verdict: RunResult.Verdict, expectedTests: List<String>?): Boolean {
         if (verdict.status != RunStatus.PASSED) return true
         val names = verdict.tests.map { it.name }
         if (names.isEmpty() || verdict.tests.any { it.outcome != RunStatus.PASSED.wire } || names.toSet().size != names.size) return false
+        if (names.any { '\u0000' in it }) return false
         return expectedTests == null || names.toSet() == expectedTests.toSet()
     }
 

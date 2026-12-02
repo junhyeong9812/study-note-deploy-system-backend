@@ -137,16 +137,18 @@ class PracticeRunnerClient(
             subscription.request(Long.MAX_VALUE)
         }
 
+        /** 덩이마다 남은 허용 바이트를 먼저 본다 — 넘을 덩이는 복사하지 않고 끊는다(한 덩이로 큰 몸이 와도 다 모으지 않는다 · §22) */
         override fun onNext(items: List<ByteBuffer>) {
             if (result.isDone) return
             for (item in items) {
+                if (item.remaining() > limit - collected.size()) {
+                    result.complete(null)
+                    subscription?.cancel()
+                    return
+                }
                 val bytes = ByteArray(item.remaining())
                 item.get(bytes)
                 collected.write(bytes)
-            }
-            if (collected.size() > limit) {
-                result.complete(null)
-                subscription?.cancel()
             }
         }
 

@@ -34,7 +34,7 @@ class GlobalErrorHandler(private val requestLog: RequestLog) {
      */
     @ExceptionHandler(HttpRequestMethodNotSupportedException::class, NoResourceFoundException::class, NoHandlerFoundException::class)
     fun noRoute(error: Exception, request: HttpServletRequest): ResponseEntity<Map<String, Any?>> {
-        if (!request.requestURI.startsWith(PRACTICE_PREFIX)) return unhandled(error, request)
+        if (!isPracticePath(request.requestURI)) return unhandled(error, request)
         val methodNotAllowed = error is HttpRequestMethodNotSupportedException
         return ResponseEntity.status(if (methodNotAllowed) HttpStatus.METHOD_NOT_ALLOWED else HttpStatus.NOT_FOUND)
             .cacheControl(CacheControl.noStore())
@@ -55,6 +55,12 @@ class GlobalErrorHandler(private val requestLog: RequestLog) {
     }
 
     private companion object {
-        const val PRACTICE_PREFIX = "/api/practice/"
+        const val PRACTICE_ROOT = "/api/practice"
+
+        /** 실습 경로의 아래인가 — 겹친 빗금을 하나로 줄인 경로로 본다(`/api//practice/…` 도 · 뿌리 `/api/practice` 도) */
+        fun isPracticePath(requestUri: String): Boolean {
+            val normalized = requestUri.replace(Regex("/{2,}"), "/")
+            return normalized == PRACTICE_ROOT || normalized.startsWith("$PRACTICE_ROOT/")
+        }
     }
 }
