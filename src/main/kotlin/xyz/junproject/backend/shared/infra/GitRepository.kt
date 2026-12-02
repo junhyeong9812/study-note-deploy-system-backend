@@ -13,6 +13,7 @@ import xyz.junproject.backend.content.usecase.NoteSourcePort
 import xyz.junproject.backend.sync.usecase.ShaUnresolvableException
 import xyz.junproject.backend.practice.usecase.PracticeSourcePort
 import xyz.junproject.backend.practice.usecase.TreeEntry
+import xyz.junproject.backend.practice.usecase.TreeEntryKind
 
 import xyz.junproject.backend.sync.usecase.HistoryState
 import xyz.junproject.backend.sync.usecase.SourceControlPort
@@ -42,10 +43,59 @@ class GitRepository(
     /** 요청 때 띄우는 글 하나의 이력 읽기를 함께 몇 개까지 — 넘는 요청은 기다리지 않고 장애(IllegalStateException) */
     private val historyReadConcurrency: Int = HISTORY_READ_CONCURRENCY,
 ) : SourceControlPort, NoteSourcePort, DocumentReader, PracticeSourcePort {
-    // ── 실습용 읽기(명세 ⑭ §19 · §20) — 뼈대(계약 = TESTING-practice.md) ──
-    override fun currentCommit(): String = TODO("P3")
-    override fun listTree(commit: String, folder: String): List<TreeEntry> = TODO("P3")
-    override fun readBlob(objectId: String): ByteArray = TODO("P3")
+    // ── 실습용 읽기(명세 ⑭ §19 · §20) — 판은 전체 커밋 SHA 로 굳히고, 파일은 트리 항목의 객체 ID 로만 읽는다(경로 글자를 객체 지정자로 넘기지 않는다) ──
+
+    /** 지금 판의 전체 커밋 SHA — 요청 중의 읽기([requestTimeout] · 기다림 없이 끊음). 꼴은 부르는 쪽이 본다 */
+    override fun currentCommit(): String =
+        run("rev-parse", "--verify", "-q", "HEAD^{commit}", timeout = requestTimeout, grace = Duration.ZERO).trim()
+
+    /**
+     * [commit] 판에서 [folder] 아래의 항목 전부(재귀 · 폴더 기준 상대 경로). 폴더가 없거나 파일이면 빈 목록 — 경로는 `--` 뒤에 `<폴더>/` 로
+     * 넘겨(앞부분만 같은 폴더를 고르지 않는다) 그 폴더 아래만 받는다. 판은 40자 16진만(아니면 IllegalArgumentException)
+     */
+    override fun listTree(commit: String, folder: String): List<TreeEntry> {
+        require(OBJECT_ID.matches(commit)) { "판의 꼴이 틀렸다" }
+        val output = run("--literal-pathspecs", "-c", "core.quotepath=off", "ls-tree", "-r", "-z", "-l", "--full-tree", commit, "--", "$folder/",
+            timeout = requestTimeout, grace = Duration.ZERO)
+        return output.split('\u0000').map { it.trimStart('\n') }.filter { it.isNotEmpty() }.mapNotNull { line ->
+            // <mode> SP <type> SP <object> SP <size> TAB <path>
+            val path = line.substringAfter('\t', "")
+            val (mode, _, objectId, size) = line.substringBefore('\t').trim().split(Regex(" +")).also {
+                check(it.size == 4 && OBJECT_ID.matches(it[2])) { "ls-tree 출력을 읽지 못했다: ${line.take(120)}" }
+            }
+            if (!path.startsWith("$folder/")) return@mapNotNull null
+            val kind = when (mode) {
+                "100644", "100755" -> TreeEntryKind.FILE
+                "120000" -> TreeEntryKind.SYMLINK
+                "160000" -> TreeEntryKind.SUBMODULE
+                else -> error("ls-tree 의 모르는 종류: $mode")
+            }
+            TreeEntry(path.removePrefix("$folder/"), kind, objectId, size.toLongOrNull())
+        }
+    }
+
+    /** 객체 ID(40자 16진 — 아니면 IllegalArgumentException)의 blob 바이트 그대로. 실패 · 시간 초과는 IllegalStateException */
+    override fun readBlob(objectId: String): ByteArray {
+        require(OBJECT_ID.matches(objectId)) { "객체 ID 의 꼴이 틀렸다" }
+        val builder = ProcessBuilder(gitCommand, "cat-file", "blob", objectId).directory(repoDir)
+        builder.environment()["LC_ALL"] = "C"
+        val process = builder.start()
+        // 표준 출력은 바이트로(줄을 나누지 않는다) · 표준 오류는 따로 — 둘 다 별도 스레드에서(가득 차 멈추지 않게)
+        var content = ByteArray(0)
+        var errorText = ""
+        val reader = Thread { content = process.inputStream.readAllBytes() }.also { it.start() }
+        val errorReader = Thread { errorText = process.errorStream.bufferedReader().readText() }.also { it.start() }
+        if (!process.waitFor(requestTimeout.toMillis(), TimeUnit.MILLISECONDS)) {
+            stop(process, Duration.ZERO)
+            reader.join(2000)
+            errorReader.join(2000)
+            error("git timeout(${requestTimeout.toMillis()}ms): cat-file blob $objectId")
+        }
+        reader.join(5000)
+        errorReader.join(5000)
+        check(process.exitValue() == 0) { "git 실패(cat-file blob $objectId): ${errorText.take(300)}" }
+        return content
+    }
 
     @Autowired
     constructor() : this(File(System.getenv("REPO_DIR") ?: "/data/study-note/repo"), deepenTimeout = deepenTimeoutFromEnvironment())
@@ -283,6 +333,9 @@ class GitRepository(
 
     companion object {
         private val logger = org.slf4j.LoggerFactory.getLogger(GitRepository::class.java)
+
+        /** 실습용 읽기가 받는 판 · 객체 ID 의 꼴 — 전체 SHA-1(40자 소문자 16진) */
+        private val OBJECT_ID = Regex("[0-9a-f]{40}")
 
         /** 요청 중의 git 읽기의 기본 시간 제한(명세 23) */
         val REQUEST_TIMEOUT: Duration = Duration.ofSeconds(5)

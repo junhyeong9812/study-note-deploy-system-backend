@@ -21,7 +21,7 @@ import java.time.ZoneOffset
 import java.util.UUID
 
 /**
- * PostgreSQL 저장소 — 표 study_visitor · quiz_attempt · quiz_grade.
+ * PostgreSQL 저장소 — 표 study_visitor · quiz_attempt · quiz_grade(실습의 표 practice_submission · practice_baseline 도 여기서 만든다 — 쓰는 쪽은 PracticeStore).
  * 표는 처음 닿을 때 만든다(만들기에 성공하기 전까지는 호출마다 다시 시도한다) — 뜬 직후의 미리 만들기는 설정이 부른다.
  * DB 에 닿지 못하면([couldNotConnect]) [unavailablePause] 동안은 DB 에 닿아 보지 않고 곧바로 실패한다(명세 15 · 16) — 요청마다 풀 대기(2초)를 치르지 않게.
  * 풀이 바닥나 기다리다 넘은 것 · SQL 오류는 그 요청만 실패한다(쉼을 걸지 않는다). 쉼은 흐른 시간([nanoTime])으로 잰다.
@@ -72,6 +72,36 @@ class ProgressStore(
                 attempt_id UUID PRIMARY KEY REFERENCES quiz_attempt (attempt_id) ON DELETE CASCADE,
                 grade      TEXT NOT NULL CHECK (grade IN ('CORRECT', 'PARTIAL', 'WRONG')),
                 graded_at  TIMESTAMPTZ NOT NULL
+            )
+            """,
+            // 실습의 기록(명세 ⑭ §19 · §20 — 쓰는 쪽은 PracticeStore). 주인은 한 사람이라 방문자 표에 묶지 않는다(쿠키를 지워도 남는다)
+            """
+            CREATE TABLE IF NOT EXISTS practice_submission (
+                submission_id     UUID PRIMARY KEY,
+                problem_path      TEXT NOT NULL,
+                content_sha       TEXT NOT NULL,
+                status            TEXT NOT NULL CHECK (status IN ('passed', 'failed', 'incomplete', 'timeout', 'memory_exceeded', 'rejected')),
+                reason            TEXT,
+                tests             JSONB NOT NULL,
+                output            TEXT NOT NULL,
+                output_truncated  BOOLEAN NOT NULL,
+                overwritten_paths JSONB NOT NULL,
+                rejected_paths    JSONB NOT NULL,
+                files             JSONB NOT NULL,
+                duration_ms       BIGINT NOT NULL,
+                runtime           TEXT,
+                submitted_at      TIMESTAMPTZ NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS practice_submission_problem_submitted ON practice_submission (problem_path, submitted_at)",
+            """
+            CREATE TABLE IF NOT EXISTS practice_baseline (
+                problem_path   TEXT NOT NULL,
+                content_sha    TEXT NOT NULL,
+                baseline_epoch TEXT NOT NULL,
+                expected_tests JSONB NOT NULL,
+                created_at     TIMESTAMPTZ NOT NULL,
+                PRIMARY KEY (problem_path, content_sha, baseline_epoch)
             )
             """,
         )

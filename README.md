@@ -19,9 +19,10 @@ sync/      {api, usecase}            SyncController · SyncService · SourceCont
 indexing/  {usecase, domain}         IndexingService · ports(DocumentReader·TextEncoder·IndexStore) · Chunker · DocClassifier
 search/    {api, usecase, domain}    SearchController · SearchService · ports(QueryRewrite·QueryEncoder·SearchIndex) · SearchHit
 content/   {api, usecase, domain}    ContentController · TreeService · NoteSourcePort · TreeBuilder
+practice/  {api, usecase, domain, infra}  PracticeController · PracticeService · ports(PracticeSourcePort·PracticeRunnerPort·PracticeRecords) · ProblemShape · SubmissionFiles · PracticePath · PracticeRunnerClient · PracticeStore
 
 의존 역전(DIP): 각 usecase가 포트(인터페이스)를 소유하고 shared/infra 구현체가 implements
-  (GitRepository : SourceControlPort, NoteSourcePort, DocumentReader — 다중 구현).
+  (GitRepository : SourceControlPort, NoteSourcePort, DocumentReader, PracticeSourcePort — 다중 구현).
 테스트는 포트를 mock — 구체 인프라 클래스에 결합하지 않는다.
 도메인 간 호출은 usecase 레벨만 (sync → indexing.IndexingService · content.TreeService).
 ```
@@ -53,7 +54,35 @@ content/   {api, usecase, domain}    ContentController · TreeService · NoteSou
 - 숨김 판정(`PathGuard.isHidden`)에 들어 있어, `docs` · `templates` 를 거르는 모든 곳(트리 · 글 목록 · 문서 · 옛 판 · 글 하나의 이력 · 최근 변경 · 동기화의 변경 목록 · 색인 · 채팅)이 함께 거른다 — 문서 · 이력은 숨김 글과 같은 404, 채팅은 422. 퀴즈는 주제 경로 판정이 실습 폴더를 주제로 받지 않는다(422).
 - 까닭: 트리는 하위 폴더가 없는 폴더를 주제로 본다 — 숨기지 않으면 실습 폴더가 생긴 주제가 주제로 뜨지 않아 글 · 퀴즈가 사라진다. 모범 답안 · 테스트가 글로 읽히지 않게 하는 것이기도 하다.
 - 최상위 `practice/`(프로그래머스 풀이 글)는 기존 글이라 숨기지 않는다 — 첫 마디는 보지 않는다.
-- 실습 문제를 사이트에 보이는 경로(문제 읽기 · 제출)는 뒤 조각에서 따로 만든다.
+- 실습 문제를 사이트에 보이는 길은 아래 "실습 경로"뿐이다.
+
+## 실습 경로
+
+`/api/practice/…` — 문제를 읽고, 주인의 풀이를 러너(`study-note-deploy-system-runner`)에 돌려 기록한다(명세 ⑭ §19 · §20). 응답은 봉투(`Envelope`)이고 **모든 응답(오류 포함)에 `Cache-Control: no-store`** — 같은 주소가 주인에게만 테스트 코드를 싣는다.
+
+| 길 | 누구 | 성공의 `data` |
+|---|---|---|
+| `GET /api/practice/problems?topic=<주제>` | 누구나 | `{topic, content_sha, problems:[{path, title, language, kind, time_limit_seconds}]}` — 경로 순 · 꼴이 틀린 문제는 빠진다(로그 `practice problem skipped path=… reason=…`) · 없는 주제 · 숨긴 주제는 빈 목록 |
+| `GET /api/practice/problem?path=<문제>` | 누구나 | `{path, content_sha, title, language, kind, time_limit_seconds, problem_md, starter:[{path, content}]}` + **주인이면** `tests:[{path, content}]`(방문자에게는 칸 자체가 없다). `solution/` 은 싣지 않는다 |
+| `GET /api/practice/solution?path=` | 주인 | `{path, content_sha, files:[{path, content}]}` — 그 문제에 제출이 하나라도 있을 때만(없으면 409 `no_submission`) |
+| `POST /api/practice/submissions` 몸 `{path, files:[{path, content}]}` | 주인 | `{submission_id, problem_path, content_sha, status, reason, tests:[{name, outcome, message, duration_seconds}], output, output_truncated, overwritten_paths, rejected_paths, duration_ms, runtime, submitted_at, recorded}` |
+| `GET /api/practice/submissions?path=` | 주인 | `{problem_path, submissions:[{submission_id, submitted_at, status, passed_count, total_count, duration_ms}]}` — 최근 것부터 · 파일 내용 없이 |
+| `GET /api/practice/submissions/{id}` | 주인 | 제출의 응답과 같은 칸 + `files:[{path, content}]` |
+
+- **주인 판정이 먼저**: 주인의 길은 몸 · 경로 · 번호를 보기 전에 `OwnerJudge` — 아니면 같은 몸의 403 `owner_only`(문제가 있는지조차 알려 주지 않는다). 그래서 제출의 몸은 날것으로 받아 판정 뒤에 푼다. nginx 의 413(4 MiB 초과)만 그보다 앞설 수 있다.
+- **경로**: 문제 = `<주제 조각…>/practice/<두 자리 번호>-<소문자 · 숫자 · 하이픈>` · 조각은 `[A-Za-z0-9._-]` 이고 `.` 으로 시작하지 않는다 · `practice` 조각은 정확히 하나(끝에서 둘째) · 400자까지. 주제도 같은 조각 규칙(`practice` 조각 없음). 틀리면 글 저장소를 읽기 전에 422 `invalid_path`. 첫 조각이 `docs` · `templates` 면 404. **문제 폴더 밖은 어떤 길로도 읽지 않는다.**
+- **판**: 요청마다 지금 판의 전체 커밋 SHA 를 한 번 굳히고 그 판으로만 읽는다(`ls-tree` 로 항목 · 항목의 객체 ID 로 `cat-file blob` — 바이트 그대로 · git 호출마다 5초).
+- **문제의 꼴**(§10 — 검사기를 믿지 않는다): 일반 파일만(링크 · 서브모듈 없음) · 200개 · 하나 256KB · 합 2MB · 이름 규칙 · 맨 위에는 `problem.md` · `practice.json` · `starter/` · `tests/` · `solution/` 만(앞의 넷은 필수) · `tests/` 와 `starter/` · `solution/` 의 경로가 겹치지 않음(대소문자만 다름 · 폴더 포함) · `solution/` 이 있으면 `starter/` 의 경로를 다 가짐 · 엄격한 UTF-8 · `practice.json`(모르는 칸 · 같은 칸 두 번 없음 · `time_limit_seconds` 정수 1~45 — 없으면 60 이라 틀림). 틀리면 주인에게 422 `problem_invalid` 와 까닭, 방문자에게는 없는 문제와 같은 404.
+- **제출의 차례**: 주인 → 몸 4 MiB(413 `body_too_large`) → JSON(400 `invalid_body`) → 몸의 칸(422 `invalid_submission` — `tests` · `expected_tests` · `mode` 등 모르는 칸 포함) → 경로 → 문제 읽기 → 언어(`python` 만 — 422 `language_not_supported`) → 모범 답안 있음(422 `problem_invalid`) → 제출 파일 검사(러너와 같은 수 · 크기 · 경로 — 422 `invalid_submission`) → 한 번에 하나(429 `runner_busy` — 기다리지 않는다) → baseline → judge → 기록.
+- **테스트와 기대 목록은 요청에서 오지 않는다**: (문제 · 판 · `RUNNER_BASELINE_EPOCH`)의 기대 목록이 없으면 그 판의 `solution/` + `tests/` 로 러너의 `baseline` 을 돌려 `passed` 일 때만 저장한다. 판정을 냈는데 `passed` 가 아니면 502 `problem_broken`(채점하지 않는다 · 로그에 러너의 상태). 채점(`judge`)은 그 판의 `tests/` 와 저장된 이름으로.
+- **마감**: 받은 때 + `time_limit_seconds` + 45초 하나를 baseline · judge 가 나눠 쓴다. baseline 뒤 남은 시간이 `time_limit_seconds` + 10초(러너의 벽시계 상한)보다 적으면 judge 를 부르지 않고 504 `runner_timeout`(baseline 은 남아 다음 제출이 바로 채점한다).
+- **모름과 실패를 가른다**: 러너가 판정을 낸 실행(`passed` · `failed` · `incomplete` · `timeout` · `memory_exceeded` · `rejected`)만 기록하고 200 으로 답한다. 판정이 없으면 기록하지 않고 503 `runner_unavailable`(설정 없음 · 연결 실패 · 러너의 오류 · 계약 밖의 답 — 401 · 413 · 422 `invalid_input` 도) · 429 `runner_busy` · 429 `runner_limit_reached` · 504 `runner_timeout`(기다리다 포기 — 러너에서 끝났는지는 모른다).
+- 그 밖의 오류: 404 `problem_not_found` · `submission_not_found` · 422 `invalid_submission_id` · 503 `content_unavailable`(글 저장소의 장애) · `storage_unavailable`(기록의 장애).
+- **러너를 부르는 꼴**: `POST <RUNNER_URL>/runs` · `X-Runner-Secret` · `X-Request-Id` · `X-Caller-Service: backend` · 길이가 있는 JSON 몸(파일은 표준 base64) · 리다이렉트를 따르지 않는다 · 다시 보내지 않는다.
+- **기록**: 진행 기록 DB 의 표 `practice_submission`(문제마다 최근 50개 — 넣기와 오래된 것 지우기가 한 트랜잭션) · `practice_baseline`(열쇠 = 문제 경로 · 판 · epoch). 표는 `ProgressStore` 가 다른 표와 함께 만든다(`IF NOT EXISTS`). 러너를 기다리는 동안 DB 연결을 쥐지 않는다.
+- **설정**: `RUNNER_URL` · `RUNNER_SECRET`(러너의 `RUNNER_SECRET` 과 같은 값 — 둘 중 하나라도 비면 제출은 부르지 않고 503) · `RUNNER_BASELINE_EPOCH`(기본 `1` — 러너의 이미지나 테스트 도구의 판을 바꾸면 올린다: 문제마다 baseline 을 다시 돈다). nginx 는 실습 제출 길에만 몸 4 MiB(`deploy/nginx/nginx.conf`).
+- 로그에는 문제 경로 · 상태의 낱말만 싣는다(제출의 내용 · 테스트 코드 · 비밀값은 싣지 않는다).
+- 받아들인 단순화(§20): ① 판정 뒤 기록에 실패하면 결과를 그대로 답하고 `recorded: false`(`submission_id: null`)로 드러낸다 — 실행 전에 기록을 만들어 두지 않는다. ② 제출은 한 요청으로 기다린다 — 응답이 끊기면 그 실행을 따로 찾는 길은 없다(판정이 backend 에 닿았으면 제출 목록에 있고, 아니면 다시 낸다). 다시 더할 조건: 45초를 넘는 문제 · 접수 후 조회.
 
 ## 주인 판정
 
