@@ -26,7 +26,7 @@ sealed interface ChatEvent {
         override val name = "done"
         override val payload = emptyMap<String, Any>()
     }
-    /** 로컬 모델에 연결되지 못해 주인의 질문을 Claude 가 답한다 — 그 뒤의 token 이 Claude 의 답(명세 §20.3) */
+    /** 로컬 모델에 연결되지 못해 주인 · 한도 안의 방문자의 질문을 Claude 가 답한다 — 그 뒤의 token 이 Claude 의 답(명세 §20.3) */
     data object Escalated : ChatEvent {
         override val name = "escalated"
         override val payload = emptyMap<String, Any>()
