@@ -22,8 +22,14 @@ class ChatService(
     private val objectMapper: ObjectMapper,
     /** 넘김의 마감(요청을 받은 때부터 170초) · 단추의 기한(135초)을 재는 시계 — 테스트가 바꾼다 */
     private val clock: java.time.Clock,
+    /** 방문자 한도의 계수 — 주지 않으면 늘 닫는다(방문자를 넘기지 않는다) */
+    private val visitorQuota: VisitorQuotaPort = VisitorQuotaPort.CLOSED,
 ) {
     @org.springframework.beans.factory.annotation.Autowired
+    constructor(source: NoteSourcePort, chatStream: ChatStreamPort, escalate: EscalatePort, redis: StringRedisTemplate,
+                requestLog: RequestLog, objectMapper: ObjectMapper, visitorQuota: VisitorQuotaPort) :
+        this(source, chatStream, escalate, redis, requestLog, objectMapper, java.time.Clock.systemUTC(), visitorQuota)
+
     constructor(source: NoteSourcePort, chatStream: ChatStreamPort, escalate: EscalatePort, redis: StringRedisTemplate,
                 requestLog: RequestLog, objectMapper: ObjectMapper) :
         this(source, chatStream, escalate, redis, requestLog, objectMapper, java.time.Clock.systemUTC())
@@ -105,6 +111,7 @@ class ChatService(
      */
     fun chat(requestId: String, sessionId: String, docPath: String, question: String,
              owner: Boolean = false, receivedAt: java.time.Instant? = null,
+             visitorAddress: String? = null,   // 뼈대 — 아직 쓰지 않는다(방문자는 넘기지 않는다)
              onEvent: (ChatEvent) -> Unit) {
         val messages = buildMessages(docPath, history(sessionId, docPath), question)
         val answer = StringBuilder()

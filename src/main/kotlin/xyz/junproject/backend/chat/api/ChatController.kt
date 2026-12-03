@@ -125,7 +125,7 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
             streamWorker.set(Thread.currentThread())
             if (clientGone.get()) Thread.currentThread().interrupt()   // 등록 전에 온 이탈 신호를 놓치지 않는다
             try {
-                chatService.chat(requestId, sessionId, docPath, question, owner, receivedAt, ::send)
+                chatService.chat(requestId, sessionId, docPath, question, owner, receivedAt, null, ::send)   // 뼈대 — 방문자 주소를 아직 넘기지 않는다
                 emitter.complete()
             } catch (gone: ClientGone) {
                 // 던져진 예외가 llm 스트림을 닫는다 → llm이 대기 자리·생성 슬롯을 반납
