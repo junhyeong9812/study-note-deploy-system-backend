@@ -21,6 +21,9 @@ import xyz.junproject.backend.chat.usecase.EscalateRefusal
 import xyz.junproject.backend.chat.usecase.EscalateResult
 import xyz.junproject.backend.chat.usecase.FakeEscalate
 import xyz.junproject.backend.chat.usecase.FakeStream
+import xyz.junproject.backend.chat.usecase.FakeVisitorQuota
+import xyz.junproject.backend.chat.usecase.VisitorQuotaPort
+import xyz.junproject.backend.chat.usecase.VisitorQuotaResult
 import xyz.junproject.backend.chat.usecase.LlmUnreachable
 import xyz.junproject.backend.chat.usecase.MovableClock
 import xyz.junproject.backend.owner.api.OwnerCookie
@@ -34,7 +37,8 @@ import java.time.ZoneOffset
 
 /**
  * 채팅 경로에서 Claude 로 가는 두 길(명세 §20.3 · §20.4) — 실제 [ChatService] 에 가짜 로컬 모델 · 가짜 Claude 쪽 · 가짜 Redis, 실제 주인 판정.
- * - 자동 넘김: 컨트롤러가 스트림 전에 주인을 판정해 넘긴다 — 주인이 아니면 Claude 쪽 호출 0 이고 `error{llm_unreachable}` 그대로 ·
+ * - 자동 넘김: 컨트롤러가 스트림 전에 주인을 판정해 넘긴다 — 방문자 주소(`X-Visitor-Address`)가 없는 방문자는 한도가 열려 있어도 Claude 쪽 호출 0 이고
+ *   `error{llm_unreachable}` 그대로(주소가 있는 방문자는 ChatVisitorEscalationControllerTest) ·
  *   주인이면 `escalated` → `token` → `done` 이 SSE 로 나간다 · 로컬이 살아 있으면 지금과 바이트까지 같다.
  * - 단추(`POST /api/chat/escalate`): 주인 판정 → 검증(질문 1~2000자) → 같은 Claude 쪽. 답 200 `{answer, truncated}` · busy 429 `claude_busy` ·
  *   limit_reached 429 `claude_limit` · disabled 429 `claude_disabled` · timeout 504 `claude_timeout` · unavailable · rejected 503 `escalate_failed` ·
@@ -56,8 +60,9 @@ class ChatClaudeControllerTest {
         .setControllerAdvice(GlobalErrorHandler(logs.requestLog)).build()
 
     /** SSE 는 요청을 받은 때를 실제 시각으로 잰다 — 서비스도 실제 시계 */
-    private fun streamingService(stream: FakeStream, escalate: FakeEscalate, redis: EscalateFixtures.FakeRedis = EscalateFixtures.FakeRedis()) =
-        ChatService(EscalateFixtures.source(), stream, escalate, redis.redis, logs.requestLog, EscalateFixtures.objectMapper, Clock.systemUTC())
+    private fun streamingService(stream: FakeStream, escalate: FakeEscalate, redis: EscalateFixtures.FakeRedis = EscalateFixtures.FakeRedis(),
+                                 visitorQuota: VisitorQuotaPort = VisitorQuotaPort.CLOSED) =
+        ChatService(EscalateFixtures.source(), stream, escalate, redis.redis, logs.requestLog, EscalateFixtures.objectMapper, Clock.systemUTC(), visitorQuota)
 
     private fun buttonService(escalate: FakeEscalate, redis: EscalateFixtures.FakeRedis = EscalateFixtures.FakeRedis()) =
         ChatService(EscalateFixtures.source(), FakeStream {}, escalate, redis.redis, logs.requestLog, EscalateFixtures.objectMapper, buttonClock)
@@ -93,12 +98,14 @@ class ChatClaudeControllerTest {
     }
 
     @Test
-    fun `주인이 아닌 요청은 Claude 쪽을 부르지 않고 llm_unreachable 그대로다`() {
+    fun `방문자 주소가 없는 방문자의 요청은 한도가 열려 있어도 Claude 쪽을 부르지 않고 llm_unreachable 그대로다`() {
         listOf(FakeEscalate(), FakeEscalate().also { it.answer = { EscalateResult.Refused(EscalateRefusal.BUSY) } }).forEach { escalate ->
-            val sse = streamed(mockMvc(streamingService(neverConnected, escalate)), owner = false)
+            val openQuota = FakeVisitorQuota { VisitorQuotaResult.ALLOWED }
+            val sse = streamed(mockMvc(streamingService(neverConnected, escalate, visitorQuota = openQuota)), owner = false)
             assertTrue(sse.contains("event:error\ndata:{\"code\":\"llm_unreachable\"}"), sse)
             assertFalse(sse.contains("escalated"), sse)
             assertEquals(0, escalate.calls.get())
+            assertEquals(0, openQuota.calls.get(), "주소 없이 계수를 물었다")
         }
     }
 

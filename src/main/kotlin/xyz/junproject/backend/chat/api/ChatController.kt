@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.*
 import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyEmitter
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter
 import tools.jackson.databind.ObjectMapper
+import xyz.junproject.backend.chat.domain.VisitorAddress
 import xyz.junproject.backend.chat.usecase.ChatEvent
 import xyz.junproject.backend.chat.usecase.ChatService
 import xyz.junproject.backend.chat.usecase.EscalateRefusal
@@ -82,13 +83,23 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
         return if (accept?.contains(MediaType.TEXT_EVENT_STREAM_VALUE) == true) {
             // 주인은 스트림을 시작하기 전에 요청의 쿠키로 판정해 참/거짓만 넘긴다(서비스는 요청을 모른다)
             val owner = ownerJudge.judge(requestId, request).owner
-            chatEvents(requestId, sessionId, docPath, question, response, owner, receivedAt)
+            chatEvents(requestId, sessionId, docPath, question, response, owner, receivedAt, visitorAddressOf(request))
         } else chatPlainText(requestId, sessionId, docPath, question)   // 옛 계약의 글자 흐름은 넘기지 않는다
+    }
+
+    /**
+     * 방문자 주소 — 머리글 `X-Visitor-Address`(front 의 채팅 중계만 싣는다)가 꼭 하나일 때 그 값의 정규화, 아니면 null.
+     * 방문자 한도의 계수에만 쓰인다 — 주인 판정에 닿지 않는다(명세 불변식 9)
+     */
+    private fun visitorAddressOf(request: HttpServletRequest): String? {
+        val values = request.getHeaders(VisitorAddress.HEADER)?.toList().orEmpty()
+        return if (values.size == 1) VisitorAddress.normalize(values.single()) else null
     }
 
     /** SSE — 대기(queued)·시작·토큰·오류·완료를 이벤트로. 오류도 이벤트다(본문에 글자를 섞지 않는다). */
     private fun chatEvents(requestId: String, sessionId: String, docPath: String, question: String,
-                           response: HttpServletResponse, owner: Boolean, receivedAt: java.time.Instant): SseEmitter {
+                           response: HttpServletResponse, owner: Boolean, receivedAt: java.time.Instant,
+                           visitorAddress: String?): SseEmitter {
         response.setHeader("X-Accel-Buffering", "no")     // 엣지 nginx가 이벤트를 모아두지 않게
         response.setHeader("Cache-Control", "no-store")
         response.characterEncoding = "UTF-8"              // 한글 토큰이 응답 기본 문자셋에 깨지지 않게
@@ -125,7 +136,7 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
             streamWorker.set(Thread.currentThread())
             if (clientGone.get()) Thread.currentThread().interrupt()   // 등록 전에 온 이탈 신호를 놓치지 않는다
             try {
-                chatService.chat(requestId, sessionId, docPath, question, owner, receivedAt, ::send)
+                chatService.chat(requestId, sessionId, docPath, question, owner, receivedAt, visitorAddress, ::send)
                 emitter.complete()
             } catch (gone: ClientGone) {
                 // 던져진 예외가 llm 스트림을 닫는다 → llm이 대기 자리·생성 슬롯을 반납

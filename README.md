@@ -89,7 +89,7 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 
 ## 주인 판정
 
-Claude 로 가는 경로(`POST /api/chat/escalate` · `POST /api/chat` 의 자동 넘김)는 주인만 지난다. 주인은 서버가 쿠키 하나로 판정한다 — 머리 · 질의 · 몸의 칸 · 다른 쿠키는 보지 않는다.
+단추(`POST /api/chat/escalate`)는 주인만 지난다. `POST /api/chat` 의 자동 넘김은 주인과, 한도 안의 방문자가 지난다(아래 "Claude 로 넘김"). 주인은 서버가 쿠키 하나로 판정한다 — 머리 · 질의 · 몸의 칸 · 다른 쿠키는 보지 않는다(`X-Visitor-Address` 도 주인 판정에 닿지 않는다).
 
 - 쿠키 `study_owner` = `ow1.<만든 시각 ms>.<서명>`. 서명은 HMAC-SHA256(열쇠 = `OWNER_COOKIE_SECRET` 의 UTF-8 바이트, 줄 = `study-owner` LF `ow1` LF `<만든 시각 ms>`)의 base64url(채움 없음 43글자)이고 글자 그대로 상수 시간에 견준다. 만든 시각에서 30일까지 받고, 지금보다 60초 넘게 앞선 시각은 받지 않는다. 쿠키를 심고 지우는 것은 어드민이다 — backend 는 읽기만 한다.
 - 열쇠 `OWNER_COOKIE_SECRET`: 어드민과 같은 값 · 32바이트 이상. 없거나 짧으면 **누구도 주인이 아니다**(닫힌 쪽 — 뜰 때 그 이름을 말하는 WARN 한 줄).
@@ -108,10 +108,15 @@ Claude 로 가는 경로(`POST /api/chat/escalate` · `POST /api/chat` 의 자�
 
 ## Claude 로 넘김
 
-로컬 모델에 **연결되지 못하면** 주인의 질문을 Claude 실행 자리(`study-note-deploy-system-claude`)가 답한다. 단추(`POST /api/chat/escalate`)도 같은 실행 자리를 부른다.
+로컬 모델에 **연결되지 못하면** 주인의 질문과 한도 안의 방문자의 질문을 Claude 실행 자리(`study-note-deploy-system-claude`)가 답한다. 단추(`POST /api/chat/escalate`)도 같은 실행 자리를 부른다.
 
 - 설정: `CLAUDE_RUNNER_URL` · `CLAUDE_RUNNER_SECRET`(실행 자리의 호출용 비밀값과 같은 값). 둘 다 있으면 실행 자리를, 아니면 옛 통로(`CLAUDE_BRIDGE_URL` · `BRIDGE_SECRET`)를 쓴다 — 옛 통로는 단추에만 쓰고 자동 넘김은 하지 않는다. 고르는 곳은 `EscalateConfiguration` 한 곳.
-- 자동 넘김의 조건(모두): ① 주인(SSE 를 시작하기 전에 쿠키로 판정 — 옛 계약의 글자 흐름은 넘기지 않는다) ② 그 질문의 **첫 시도가 연결 단계에서** 실패(연결 거부 · 연결 시간 초과 3초 · 주소를 풀지 못함 — 헤더 시간 초과 · 연결 직후 끊김 · 줄 밀림 · 도중 끊김 · 교체 중 다시 보낸 요청의 실패는 넘기지 않는다) ③ 실행 자리가 설정돼 있음 ④ 요청을 받은 때부터 170초의 마감까지 20초 이상 남음. 아니면 지금 그대로 `error{code:"llm_unreachable"}`.
+- 자동 넘김의 조건(모두): ① 주인(SSE 를 시작하기 전에 쿠키로 판정 — 옛 계약의 글자 흐름은 넘기지 않는다) 또는 한도 안의 방문자(아래) ② 그 질문의 **첫 시도가 연결 단계에서** 실패(연결 거부 · 연결 시간 초과 3초 · 주소를 풀지 못함 — 헤더 시간 초과 · 연결 직후 끊김 · 줄 밀림 · 도중 끊김 · 교체 중 다시 보낸 요청의 실패는 넘기지 않는다) ③ 실행 자리가 설정돼 있음 ④ 요청을 받은 때부터 170초의 마감까지 20초 이상 남음. 아니면 지금 그대로 `error{code:"llm_unreachable"}`.
+- 방문자의 한도: 방문자는 ①~④에 더해 **주소를 알고 두 한도 안**일 때만 넘긴다 — 하루 전체 `CLAUDE_VISITOR_DAILY_TOTAL`(compose 기본 20) · 한 주소 하루 `CLAUDE_VISITOR_DAILY_PER_ADDRESS`(compose 기본 5) · 코드의 기본 0 = 끔. 하루의 경계는 서울 자정. 주인은 한도와 무관하다.
+  - 주소: 머리글 `X-Visitor-Address` — front 의 채팅 중계(`/api/chat`)만 싣는다. SSE 길에서만 읽고, 꼭 하나일 때 IPv4 는 그대로 · IPv6 는 앞 64비트로 센다. 없거나 둘 이상이거나 꼴이 틀리면 방문자는 넘기지 않는다.
+  - 계수: Redis(`LOG_REDIS_URL`)의 `INCR` — 키 `claude-visitor:<날짜>:address:<주소의 HMAC-SHA256>` · `claude-visitor:<날짜>:total`(TTL 이틀). 한 주소를 먼저 세고 넘으면 전체를 올리지 않는다. 부르기 전에 세고 실패해도 되돌리지 않는다. 해시 열쇠는 `CLAUDE_RUNNER_SECRET` 에서 가른다. Redis 가 답하지 않으면 방문자는 넘기지 않는다.
+  - 로그: 방문자의 결정마다 `visitor escalation: <allowed|per_address_limit|total_limit|no_address|counter_unavailable>` 한 줄(주소 · 해시 없음) — `counter_unavailable` 만 warning, 나머지는 info. 한도라는 것은 방문자에게 알리지 않는다(지금의 `llm_unreachable`).
+  - 뜰 때의 한 줄(INFO): `visitor escalation quota: on (total=<수> per_address=<수>)` 는 방문자가 실제로 넘어갈 수 있을 때만 — 두 한도 > 0 · `CLAUDE_RUNNER_SECRET` 있음 · 실행 자리(자동 넘김)가 골라짐. 아니면 `visitor escalation quota: off (<까닭>)` — `limit_zero`(한도가 없거나 0) → `no_secret`(비밀값 없음) → `no_runner`(실행 자리 없음 — 옛 통로만이거나 부를 곳 없음)의 차례로 먼저 걸리는 하나.
 - 이벤트(지금의 꼴에 더하기만): `escalated{}` → `token{text}`(답 한 번) → `truncated{}`(잘렸을 때만) → `done{}`. 거절이면 `escalated{}` → `error{code}`. 한 질문에 실행 자리 호출은 많아야 한 번(재시도 없음).
 - 실행 자리를 부르는 법: `POST <URL>/runs` · 머리글 `X-Claude-Runner-Secret` · `Content-Length` 가 있는 JSON 몸 · 리다이렉트를 따라가지 않는다 · 연결 3초 · 기한은 호출 전체의 절대 마감(자동 넘김은 남은 시간, 단추는 135초). 호출마다 클라이언트를 만들어 끝나면 닫고, 기한이 지나거나 기다리던 쪽이 떠나면 그 클라이언트를 곧바로 닫아(`shutdownNow`) 실행 자리 쪽 연결도 닫힌다. 프롬프트는 60,000자를 넘지 않는다(문서는 40,000자까지 — 넘으면 자르고 한 줄). 문서를 읽지 못하면 부르지 않는다.
 

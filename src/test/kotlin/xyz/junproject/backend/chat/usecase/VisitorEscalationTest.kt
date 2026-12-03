@@ -1,0 +1,349 @@
+package xyz.junproject.backend.chat.usecase
+
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import org.springframework.data.redis.RedisConnectionFailureException
+import xyz.junproject.backend.chat.usecase.EscalateFixtures.ANSWER
+import xyz.junproject.backend.chat.usecase.EscalateFixtures.DOC_PATH
+import xyz.junproject.backend.chat.usecase.EscalateFixtures.QUESTION
+import xyz.junproject.backend.chat.usecase.EscalateFixtures.SESSION
+import xyz.junproject.backend.chat.usecase.VisitorQuotaFixtures.ADDRESS
+import xyz.junproject.backend.chat.usecase.VisitorQuotaFixtures.HASH_KEY
+import xyz.junproject.backend.progress.LogCapture
+import xyz.junproject.backend.shared.infra.RedisVisitorQuota
+import java.io.IOException
+import java.net.ConnectException
+import java.time.Instant
+
+/**
+ * 방문자의 자동 넘김(명세 2절 불변식 1 · 2 · 3 · 4 · 7 · 11) — `ChatService.chat` 에 가짜 로컬 모델 · 가짜 실행 자리 · 가짜 한도(또는 실제 계수 + 원자 증가를 지키는 가짜 Redis).
+ * - 방문자는 ①첫 시도의 연결 단계 실패 ②실행 자리 ③마감까지 20초 이상 ④주소를 앎 ⑤한도 안 — 다섯이 모두 맞을 때만 넘어간다. 계수는 ①②③④가 맞은 순간에만 묻는다.
+ * - 한도를 묻고(센 뒤) Claude 를 부른다. 한도 밖 · 주소 없음 · 계수 실패(답 · 던짐)는 닫는다 — 호출 0 · `llm_unreachable`.
+ * - 주인은 주소 · 계수 · 설정과 무관하게 지금처럼 넘어가고 계수를 쓰지 않는다.
+ * - 로그는 방문자의 결정마다 `visitor escalation: <낱말>` 한 줄 · 주소도 해시도 어느 로그에도 없다.
+ */
+class VisitorEscalationTest {
+    private val logs = LogCapture()
+    @AfterEach fun closeLogs() = logs.close()
+
+    private val now: Instant = Instant.parse("2026-12-03T03:00:00Z")
+    private val clock = MovableClock(now)
+
+    private fun service(stream: FakeStream, escalate: EscalatePort, quota: VisitorQuotaPort,
+                        history: EscalateFixtures.FakeRedis = EscalateFixtures.FakeRedis()) =
+        ChatService(EscalateFixtures.source(), stream, escalate, history.redis, logs.requestLog, EscalateFixtures.objectMapper, clock, quota)
+
+    private fun runner() = FakeEscalate(available = true, autoEscalation = true)
+    private fun neverConnected() = FakeStream { throw LlmUnreachable(ConnectException("Connection refused"), neverConnected = true) }
+
+    /** 한 요청 — 받은 이벤트와 던진 것 */
+    private fun run(service: ChatService, owner: Boolean, visitorAddress: String?, requestId: String = "req-visitor-1",
+                    receivedAt: Instant = now): Pair<List<ChatEvent>, Throwable?> {
+        val events = mutableListOf<ChatEvent>()
+        val thrown = try {
+            service.chat(requestId, SESSION, DOC_PATH, QUESTION, owner, receivedAt, visitorAddress) { events += it }
+            null
+        } catch (error: Throwable) { error }
+        return events to thrown
+    }
+
+    private fun visitorLines(requestId: String) = logs.lines.filter { it.contains("$requestId:") && it.contains("visitor escalation:") }
+
+    // ---- 넘기는 경우 ----
+
+    @Test
+    fun `한도 안의 방문자는 로컬에 연결되지 못하면 Claude 로 넘어간다`() {
+        val escalate = runner()
+        val quota = FakeVisitorQuota { VisitorQuotaResult.ALLOWED }
+        val (events, thrown) = run(service(neverConnected(), escalate, quota), owner = false, visitorAddress = ADDRESS)
+        assertNull(thrown, "$thrown")
+        assertEquals(listOf(ChatEvent.Escalated, ChatEvent.Token(ANSWER), ChatEvent.Done), events)
+        assertEquals(1, escalate.calls.get())
+        assertEquals(listOf(ADDRESS), quota.addresses, "계수에 주소가 그대로 가지 않았다")
+    }
+
+    @Test
+    fun `방문자의 넘김도 마감은 요청을 받은 때부터 170초다`() {
+        val escalate = runner()
+        val receivedAt = now.minusSeconds(5)
+        run(service(neverConnected(), escalate, FakeVisitorQuota()), owner = false, visitorAddress = ADDRESS, receivedAt = receivedAt)
+        assertEquals(listOf(receivedAt.plusSeconds(170)), escalate.deadlines)
+    }
+
+    // ---- 조건의 표 ----
+
+    private data class Local(val name: String, val connectFailure: Boolean, val behave: (onEvent: (ChatEvent) -> Unit) -> Unit)
+
+    @Test
+    fun `방문자는 다섯 조건이 모두 맞을 때만 넘어가고 계수는 넷이 맞은 순간에만 묻는다`() {
+        val locals = listOf(
+            Local("첫 시도의 연결 거부", true) { throw LlmUnreachable(ConnectException("refused"), neverConnected = true) },
+            Local("연결 직후 끊김", false) { throw LlmUnreachable(IOException("no bytes"), neverConnected = false) },
+            Local("줄이 가득 참", false) { onEvent -> onEvent(ChatEvent.Queued(9)); onEvent(ChatEvent.Error("queue_full")) },
+            Local("로컬의 답", false) { onEvent -> listOf(ChatEvent.Start, ChatEvent.Token("로컬"), ChatEvent.Done).forEach(onEvent) },
+        )
+        val places = listOf("실행 자리", "없음", "옛 통로만")
+        val wrong = mutableListOf<String>()
+        for (local in locals) for (place in places) for (enoughTime in listOf(true, false)) for (address in listOf(ADDRESS, null))
+            for (allowed in listOf(true, false)) {
+                val escalate = when (place) {
+                    "실행 자리" -> FakeEscalate(available = true, autoEscalation = true)
+                    "없음" -> FakeEscalate(available = false, autoEscalation = false)
+                    else -> FakeEscalate(available = true, autoEscalation = false)
+                }
+                val quota = FakeVisitorQuota { if (allowed) VisitorQuotaResult.ALLOWED else VisitorQuotaResult.TOTAL_LIMIT }
+                val receivedAt = if (enoughTime) now else now.minusSeconds(150).minusMillis(1)
+                val (events, thrown) = run(service(FakeStream(local.behave), escalate, quota), owner = false, visitorAddress = address, receivedAt = receivedAt)
+                val decisionMoment = local.connectFailure && place == "실행 자리" && enoughTime && address != null
+                val shouldEscalate = decisionMoment && allowed
+                val cell = "${local.name} · $place · 시간 ${if (enoughTime) "넉넉" else "20초 미만"} · 주소 ${address ?: "없음"} · 한도 ${if (allowed) "안" else "밖"}"
+                if (escalate.calls.get() != (if (shouldEscalate) 1 else 0)) wrong += "$cell: 실행 자리 호출 ${escalate.calls.get()}"
+                if (quota.calls.get() != (if (decisionMoment) 1 else 0)) wrong += "$cell: 계수를 물은 수 ${quota.calls.get()}"
+                if (shouldEscalate) {
+                    if (events != listOf(ChatEvent.Escalated, ChatEvent.Token(ANSWER), ChatEvent.Done)) wrong += "$cell: 이벤트 $events"
+                } else {
+                    if (events.any { it is ChatEvent.Escalated }) wrong += "$cell: 넘기지 않는데 escalated"
+                    if (local.connectFailure && thrown !is LlmUnreachable) wrong += "$cell: llm_unreachable 로 끝나지 않았다 — $thrown"
+                }
+            }
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    // ---- 한도 밖 · 닫는 경우 ----
+
+    @Test
+    fun `한도 밖이거나 계수가 답하지 못하면 방문자는 Claude 를 부르지 않고 llm_unreachable 로 끝난다`() {
+        listOf(VisitorQuotaResult.PER_ADDRESS_LIMIT, VisitorQuotaResult.TOTAL_LIMIT, VisitorQuotaResult.COUNTER_UNAVAILABLE).forEach { result ->
+            val escalate = runner()
+            val (events, thrown) = run(service(neverConnected(), escalate, FakeVisitorQuota { result }), owner = false, visitorAddress = ADDRESS)
+            assertEquals(0, escalate.calls.get(), "$result: 실행 자리를 불렀다")
+            assertTrue(thrown is LlmUnreachable, "$result: llm_unreachable 로 끝나지 않았다 — $thrown")
+            assertEquals(emptyList<ChatEvent>(), events, "$result: 한도라는 것이 이벤트로 나갔다")
+        }
+    }
+
+    @Test
+    fun `주소를 모르면 계수를 묻지 않고 넘기지 않는다`() {
+        val escalate = runner()
+        val quota = FakeVisitorQuota()
+        val (events, thrown) = run(service(neverConnected(), escalate, quota), owner = false, visitorAddress = null)
+        assertEquals(0, escalate.calls.get())
+        assertEquals(0, quota.calls.get())
+        assertTrue(thrown is LlmUnreachable, "$thrown")
+        assertEquals(emptyList<ChatEvent>(), events)
+    }
+
+    @Test
+    fun `계수가 던지면 닫는다 - 실행 자리 호출 0 이고 llm_unreachable 이다`() {
+        listOf(RedisConnectionFailureException("redis down"), IllegalStateException("broken counter")).forEach { failure ->
+            val escalate = runner()
+            val (_, thrown) = run(service(neverConnected(), escalate, FakeVisitorQuota { throw failure }), owner = false, visitorAddress = ADDRESS)
+            assertEquals(0, escalate.calls.get(), "${failure.javaClass.simpleName}: 실행 자리를 불렀다")
+            assertTrue(thrown is LlmUnreachable, "${failure.javaClass.simpleName}: 계수의 예외가 새어 나왔다 — $thrown")
+        }
+    }
+
+    @Test
+    fun `실제 계수로도 저장소가 답하지 않거나 설정이 0 이거나 열쇠가 없으면 방문자를 넘기지 않는다`() {
+        val cases = mapOf(
+            "저장소가 답하지 않음" to { RedisVisitorQuota(AtomicFakeRedis().also { it.failing = true }.redis, 20, 5, HASH_KEY, clock) },
+            "전체 0" to { RedisVisitorQuota(AtomicFakeRedis().redis, 0, 5, HASH_KEY, clock) },
+            "한 주소 0" to { RedisVisitorQuota(AtomicFakeRedis().redis, 20, 0, HASH_KEY, clock) },
+            "열쇠 없음" to { RedisVisitorQuota(AtomicFakeRedis().redis, 20, 5, null, clock) },
+        )
+        cases.forEach { (name, quota) ->
+            val escalate = runner()
+            val (_, thrown) = run(service(neverConnected(), escalate, quota()), owner = false, visitorAddress = ADDRESS)
+            assertEquals(0, escalate.calls.get(), "$name: 방문자를 넘겼다")
+            assertTrue(thrown is LlmUnreachable, "$name: $thrown")
+        }
+    }
+
+    // ---- 주인 ----
+
+    @Test
+    fun `주인은 주소와 계수와 설정에 무관하게 넘어가고 계수를 쓰지 않는다`() {
+        val quotas = mapOf<String, () -> FakeVisitorQuota>(
+            "한 주소 한도 밖" to { FakeVisitorQuota { VisitorQuotaResult.PER_ADDRESS_LIMIT } },
+            "전체 한도 밖" to { FakeVisitorQuota { VisitorQuotaResult.TOTAL_LIMIT } },
+            "계수 못 씀" to { FakeVisitorQuota { VisitorQuotaResult.COUNTER_UNAVAILABLE } },
+            "계수가 던짐" to { FakeVisitorQuota { throw RedisConnectionFailureException("redis down") } },
+            "한도 안" to { FakeVisitorQuota { VisitorQuotaResult.ALLOWED } },
+        )
+        val wrong = mutableListOf<String>()
+        quotas.forEach { (name, makeQuota) ->
+            listOf(ADDRESS, null, "not-an-address").forEach { address ->
+                val escalate = runner()
+                val quota = makeQuota()
+                val (events, thrown) = run(service(neverConnected(), escalate, quota), owner = true, visitorAddress = address)
+                if (escalate.calls.get() != 1) wrong += "$name · 주소 $address: 실행 자리 호출 ${escalate.calls.get()}"
+                if (quota.calls.get() != 0) wrong += "$name · 주소 $address: 주인인데 계수를 썼다"
+                if (thrown != null || events != listOf(ChatEvent.Escalated, ChatEvent.Token(ANSWER), ChatEvent.Done)) wrong += "$name · 주소 $address: $events · $thrown"
+            }
+        }
+        listOf(
+            "저장소가 답하지 않음" to RedisVisitorQuota(AtomicFakeRedis().also { it.failing = true }.redis, 20, 5, HASH_KEY, clock),
+            "설정 0" to RedisVisitorQuota(AtomicFakeRedis().redis, 0, 0, HASH_KEY, clock),
+            "열쇠 없음" to RedisVisitorQuota(AtomicFakeRedis().redis, 20, 5, null, clock),
+        ).forEach { (name, quota) ->
+            val escalate = runner()
+            run(service(neverConnected(), escalate, quota), owner = true, visitorAddress = ADDRESS)
+            if (escalate.calls.get() != 1) wrong += "실제 계수 · $name: 주인인데 넘기지 않았다"
+        }
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    @Test
+    fun `주인의 넘김은 방문자의 계수를 올리지 않는다`() {
+        val counter = AtomicFakeRedis()
+        val quota = RedisVisitorQuota(counter.redis, 20, 5, HASH_KEY, clock)
+        repeat(3) { run(service(neverConnected(), runner(), quota), owner = true, visitorAddress = ADDRESS, requestId = "req-owner-$it") }
+        assertEquals(emptyMap<String, Any>(), counter.counters.toMap(), "주인의 넘김이 계수를 올렸다")
+    }
+
+    // ---- 센 뒤에 부른다 ----
+
+    @Test
+    fun `Claude 를 부르기 전에 센다`() {
+        val escalate = runner()
+        val quota = FakeVisitorQuota { VisitorQuotaResult.ALLOWED }.watch(escalate)
+        run(service(neverConnected(), escalate, quota), owner = false, visitorAddress = ADDRESS)
+        assertEquals(listOf(0), quota.escalateCallsAtAsk, "계수를 물을 때 실행 자리를 이미 불렀다(또는 묻지 않았다)")
+        assertEquals(1, escalate.calls.get())
+    }
+
+    @Test
+    fun `실제 계수로 Claude 를 부르는 순간 이미 두 계수가 올라 있다`() {
+        val counter = AtomicFakeRedis()
+        val seen = mutableListOf<Map<String, Long>>()
+        val escalate = runner().also { fake ->
+            fake.answer = { seen += counter.counters.mapValues { it.value.get() }; EscalateResult.Answered(ANSWER, false) }
+        }
+        run(service(neverConnected(), escalate, RedisVisitorQuota(counter.redis, 20, 5, HASH_KEY, clock)), owner = false, visitorAddress = ADDRESS)
+        assertEquals(1, seen.size, "실행 자리를 부르지 않았다")
+        val addressKey = "claude-visitor:2026-12-03:address:${VisitorQuotaFixtures.hmacHex(HASH_KEY, ADDRESS)}"
+        assertEquals(mapOf("claude-visitor:2026-12-03:total" to 1L, addressKey to 1L), seen.single())
+    }
+
+    @Test
+    fun `한도를 다 쓴 주소는 다음 질문에 실행 자리를 부르지 않는다`() {
+        val counter = AtomicFakeRedis()
+        val quota = RedisVisitorQuota(counter.redis, 20, 5, HASH_KEY, clock)
+        val escalate = runner()
+        val outcomes = (1..7).map { index ->
+            val (_, thrown) = run(service(neverConnected(), escalate, quota), owner = false, visitorAddress = ADDRESS, requestId = "req-visitor-$index")
+            thrown is LlmUnreachable
+        }
+        assertEquals(5, escalate.calls.get(), "한 주소 다섯 번을 넘겨 불렀다")
+        assertEquals(listOf(false, false, false, false, false, true, true), outcomes)
+    }
+
+    // ---- 이력 ----
+
+    @Test
+    fun `방문자가 받은 Claude 의 답은 이력에 출처 claude 로 남고 주소는 없다`() {
+        val history = EscalateFixtures.FakeRedis()
+        run(service(neverConnected(), runner(), FakeVisitorQuota(), history), owner = false, visitorAddress = ADDRESS)
+        val command = history.commands.single()
+        assertEquals("rightPushAll", command.name, "${history.commands}")
+        assertEquals(EscalateFixtures.HISTORY_KEY, command.key)
+        val (question, answer) = command.values.map { EscalateFixtures.objectMapper.readValue(it, Map::class.java) }
+        assertEquals(mapOf("role" to "user", "content" to QUESTION), question)
+        assertEquals(mapOf("role" to "assistant", "content" to ANSWER, "source" to "claude"), answer)
+        assertTrue(command.values.none { it.contains(ADDRESS) }, "이력에 주소가 있다")
+    }
+
+    @Test
+    fun `방문자가 넘어가지 않으면 이력을 쓰지 않는다`() {
+        val history = EscalateFixtures.FakeRedis()
+        run(service(neverConnected(), runner(), FakeVisitorQuota { VisitorQuotaResult.TOTAL_LIMIT }, history), owner = false, visitorAddress = ADDRESS)
+        assertEquals(emptyList<EscalateFixtures.ListCommand>(), history.commands)
+    }
+
+    // ---- 로그 ----
+
+    @Test
+    fun `방문자의 결정마다 visitor escalation 의 낱말 한 줄이 남는다`() {
+        val cases = listOf<Triple<String, String?, () -> VisitorQuotaPort>>(
+            Triple("allowed", ADDRESS) { FakeVisitorQuota { VisitorQuotaResult.ALLOWED } },
+            Triple("per_address_limit", ADDRESS) { FakeVisitorQuota { VisitorQuotaResult.PER_ADDRESS_LIMIT } },
+            Triple("total_limit", ADDRESS) { FakeVisitorQuota { VisitorQuotaResult.TOTAL_LIMIT } },
+            Triple("counter_unavailable", ADDRESS) { FakeVisitorQuota { VisitorQuotaResult.COUNTER_UNAVAILABLE } },
+            Triple("counter_unavailable", ADDRESS) { FakeVisitorQuota { throw RedisConnectionFailureException("redis down") } },
+            Triple("no_address", null) { FakeVisitorQuota { VisitorQuotaResult.ALLOWED } },
+        )
+        cases.forEachIndexed { index, (word, address, quota) ->
+            val requestId = "req-visitor-log-$index"
+            run(service(neverConnected(), runner(), quota()), owner = false, visitorAddress = address, requestId = requestId)
+            val lines = visitorLines(requestId)
+            assertEquals(1, lines.size, "$word: ${logs.lines}")
+            assertTrue(lines.single().endsWith("visitor escalation: $word"), "$word: ${lines.single()}")
+        }
+    }
+
+    @Test
+    fun `계수가 답하지 못한 counter_unavailable 줄은 WARN 이고 다른 낱말은 INFO 그대로다`() {
+        // 리뷰 1차: 계수가 답하지 못해 닫는 일이 info 한 줄이면 운영에서 묻힌다 — 낱말 · 줄의 꼴은 그대로, 수준만 warning
+        val cases = listOf<Triple<String, String?, () -> VisitorQuotaPort>>(
+            Triple("INFO", ADDRESS) { FakeVisitorQuota { VisitorQuotaResult.ALLOWED } },
+            Triple("INFO", ADDRESS) { FakeVisitorQuota { VisitorQuotaResult.PER_ADDRESS_LIMIT } },
+            Triple("INFO", ADDRESS) { FakeVisitorQuota { VisitorQuotaResult.TOTAL_LIMIT } },
+            Triple("INFO", null) { FakeVisitorQuota { VisitorQuotaResult.ALLOWED } },
+            Triple("WARN", ADDRESS) { FakeVisitorQuota { VisitorQuotaResult.COUNTER_UNAVAILABLE } },
+            Triple("WARN", ADDRESS) { FakeVisitorQuota { throw RedisConnectionFailureException("redis down") } },
+            Triple("WARN", ADDRESS) { RedisVisitorQuota(AtomicFakeRedis().also { it.failing = true }.redis, 20, 5, HASH_KEY, clock) },
+            Triple("WARN", ADDRESS) { RedisVisitorQuota(AtomicFakeRedis().redis, 20, 5, null, clock) },
+        )
+        val wrong = mutableListOf<String>()
+        cases.forEachIndexed { index, (level, address, quota) ->
+            val requestId = "req-visitor-level-$index"
+            run(service(neverConnected(), runner(), quota()), owner = false, visitorAddress = address, requestId = requestId)
+            val lines = visitorLines(requestId)
+            if (lines.size != 1 || !lines.single().startsWith("$level ")) wrong += "$index($level): $lines"
+            if (level == "WARN" && lines.singleOrNull()?.endsWith("visitor escalation: counter_unavailable") != true) wrong += "$index: 낱말이 바뀜 $lines"
+        }
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    @Test
+    fun `넘김의 조건이 맞지 않으면 visitor escalation 줄이 없다`() {
+        val local = FakeStream { onEvent -> listOf(ChatEvent.Start, ChatEvent.Token("로컬"), ChatEvent.Done).forEach(onEvent) }
+        run(service(local, runner(), FakeVisitorQuota()), owner = false, visitorAddress = ADDRESS, requestId = "req-visitor-alive")
+        run(service(neverConnected(), FakeEscalate(available = false, autoEscalation = false), FakeVisitorQuota()), owner = false,
+            visitorAddress = ADDRESS, requestId = "req-visitor-nowhere")
+        assertEquals(emptyList<String>(), visitorLines("req-visitor-alive") + visitorLines("req-visitor-nowhere"))
+    }
+
+    @Test
+    fun `주소도 주소의 해시도 어느 로그에도 없다 - 계수의 예외 글에 주소가 있어도`() {
+        val ipv6 = "2001:db8:1:2::/64"
+        val counter = AtomicFakeRedis()
+        val realQuota = RedisVisitorQuota(counter.redis, 20, 1, HASH_KEY, clock)
+        repeat(2) { run(service(neverConnected(), runner(), realQuota), owner = false, visitorAddress = ADDRESS, requestId = "req-visitor-leak-$it") }
+        run(service(neverConnected(), runner(), realQuota), owner = false, visitorAddress = ipv6, requestId = "req-visitor-leak-6")
+        run(service(neverConnected(), runner(), FakeVisitorQuota { throw IllegalStateException("counter failed for $ADDRESS") }),
+            owner = false, visitorAddress = ADDRESS, requestId = "req-visitor-leak-throw")
+        run(service(neverConnected(), runner(), RedisVisitorQuota(AtomicFakeRedis().also { it.failing = true }.redis, 20, 5, HASH_KEY, clock)),
+            owner = false, visitorAddress = ADDRESS, requestId = "req-visitor-leak-down")
+        assertTrue(logs.lines.any { it.contains("visitor escalation: allowed") }, "준비: 넘긴 로그가 없다 ${logs.lines}")
+        val secrets = listOf(ADDRESS, ipv6, "2001:db8:1:2", VisitorQuotaFixtures.hmacHex(HASH_KEY, ADDRESS), VisitorQuotaFixtures.hmacHex(HASH_KEY, ipv6))
+        val leaked = logs.lines.filter { line -> secrets.any { line.contains(it) } }
+        assertEquals(emptyList<String>(), leaked)
+    }
+
+    // ---- 로컬 모델이 살아 있으면 ----
+
+    @Test
+    fun `로컬 모델이 살아 있으면 주소가 있어도 계수를 묻지 않고 이벤트가 같다`() {
+        val local = listOf(ChatEvent.Queued(1), ChatEvent.Start, ChatEvent.Token("가"), ChatEvent.Token("나"), ChatEvent.Done)
+        val withoutAddress = run(service(FakeStream { onEvent -> local.forEach(onEvent) }, runner(), FakeVisitorQuota()), owner = false, visitorAddress = null)
+        val quota = FakeVisitorQuota()
+        val escalate = runner()
+        val withAddress = run(service(FakeStream { onEvent -> local.forEach(onEvent) }, escalate, quota), owner = false, visitorAddress = ADDRESS)
+        assertEquals(local, withAddress.first)
+        assertEquals(withoutAddress, withAddress)
+        assertEquals(0, quota.calls.get())
+        assertEquals(0, escalate.calls.get())
+    }
+}

@@ -20,7 +20,8 @@ import java.time.Instant
 
 /**
  * 자동 넘김(명세 §20.3 · §21-1 · 3 · 4 · 8 · 9) — `ChatService.chat` 에 가짜 로컬 모델 · 가짜 Claude 쪽 · 가짜 Redis · 옮기는 시계.
- * - 넘기는 것은 **주인 + 첫 시도의 연결 단계 실패([LlmUnreachable.neverConnected]) + 자동 넘김을 할 수 있는 곳(실행 자리) + 마감까지 20초 이상**뿐 —
+ * - 주인을 넘기는 것은 **첫 시도의 연결 단계 실패([LlmUnreachable.neverConnected]) + 자동 넘김을 할 수 있는 곳(실행 자리) + 마감까지 20초 이상**뿐 ·
+ *   **주소 없는 방문자는 한도가 열려 있어도 넘기지 않는다**(방문자의 넘김은 VisitorEscalationTest) —
  *   그 밖의 모든 칸에서 Claude 쪽 호출 0 이고 지금 그대로(LlmUnreachable 을 던지거나 로컬의 이벤트를 그대로 흘린다).
  * - 넘길 때의 이벤트: escalated → token(답 한 번) → truncated(잘렸을 때만) → done. 거절이면 escalated → error(claude_busy · claude_limit ·
  *   claude_disabled · claude_timeout · claude_unavailable — rejected 도 claude_unavailable).
@@ -38,8 +39,9 @@ class ChatAutoEscalateTest {
     private val clock = MovableClock(now)
     private val objectMapper = ObjectMapper()
 
-    private fun service(stream: FakeStream, escalate: FakeEscalate, redis: EscalateFixtures.FakeRedis = EscalateFixtures.FakeRedis()) =
-        ChatService(EscalateFixtures.source(), stream, escalate, redis.redis, logs.requestLog, EscalateFixtures.objectMapper, clock)
+    private fun service(stream: FakeStream, escalate: FakeEscalate, redis: EscalateFixtures.FakeRedis = EscalateFixtures.FakeRedis(),
+                        visitorQuota: VisitorQuotaPort = VisitorQuotaPort.CLOSED) =
+        ChatService(EscalateFixtures.source(), stream, escalate, redis.redis, logs.requestLog, EscalateFixtures.objectMapper, clock, visitorQuota)
 
     /** 실행 자리 · 없음 · 옛 통로만 */
     private fun runner() = FakeEscalate(available = true, autoEscalation = true)
@@ -72,14 +74,16 @@ class ChatAutoEscalateTest {
     // ---- 조건의 표 ----
 
     @Test
-    fun `넘기는 것은 주인과 첫 시도의 연결 단계 실패와 실행 자리가 모두 맞을 때뿐이다`() {
+    fun `주소 없는 방문자는 넘기지 않고 주인은 첫 시도의 연결 단계 실패와 실행 자리가 모두 맞을 때만 넘긴다`() {
         val wrong = mutableListOf<String>()
         for (owner in listOf(true, false)) for (failure in failures) for ((place, escalate) in listOf("실행 자리" to runner(), "없음" to nowhere(), "옛 통로만" to bridgeOnly())) {
             val stream = FakeStream(failure.behave)
-            val (events, thrown) = run(service(stream, escalate), owner)
+            val openQuota = FakeVisitorQuota { VisitorQuotaResult.ALLOWED }   // 한도는 열려 있다 — 막는 것은 주소가 없다는 것뿐
+            val (events, thrown) = run(service(stream, escalate, visitorQuota = openQuota), owner)
             val shouldEscalate = owner && failure.escalates && place == "실행 자리"
-            val cell = "주인=$owner · ${failure.name} · $place"
+            val cell = "${if (owner) "주인" else "주소 없는 방문자"} · ${failure.name} · $place"
             if (escalate.calls.get() != (if (shouldEscalate) 1 else 0)) wrong += "$cell: Claude 쪽 호출 ${escalate.calls.get()}"
+            if (openQuota.calls.get() != 0) wrong += "$cell: 주소 없이 계수를 물었다"
             if (shouldEscalate) {
                 if (events != listOf(ChatEvent.Escalated, ChatEvent.Token(ANSWER), ChatEvent.Done)) wrong += "$cell: 이벤트 $events"
                 if (thrown != null) wrong += "$cell: 던졌다 $thrown"

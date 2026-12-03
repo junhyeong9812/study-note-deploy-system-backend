@@ -26,7 +26,7 @@ sealed interface ChatEvent {
         override val name = "done"
         override val payload = emptyMap<String, Any>()
     }
-    /** 로컬 모델에 연결되지 못해 주인의 질문을 Claude 가 답한다 — 그 뒤의 token 이 Claude 의 답(명세 §20.3) */
+    /** 로컬 모델에 연결되지 못해 주인 · 한도 안의 방문자의 질문을 Claude 가 답한다 — 그 뒤의 token 이 Claude 의 답(명세 §20.3) */
     data object Escalated : ChatEvent {
         override val name = "escalated"
         override val payload = emptyMap<String, Any>()
@@ -85,4 +85,26 @@ interface ChatHistoryPort {
     fun hasHistory(sessionId: String): Boolean
     /** 그 세션의 대화 이력을 모두 지운다 — 다른 세션의 것은 건드리지 않는다 */
     fun deleteHistory(sessionId: String)
+}
+
+/** 방문자 한도의 계수가 답한 것 — 로그에는 [word](`visitor escalation: <word>` — 명세 불변식 7) */
+enum class VisitorQuotaResult(val word: String) {
+    ALLOWED("allowed"), PER_ADDRESS_LIMIT("per_address_limit"), TOTAL_LIMIT("total_limit"), COUNTER_UNAVAILABLE("counter_unavailable"),
+}
+
+/**
+ * 방문자 한도의 계수(명세 불변식 2~6) — "이 주소로 한 번 쓰겠다"를 묻는다. 답이 [VisitorQuotaResult.ALLOWED] 면 이미 센 것이다(되돌리지 않는다).
+ * [visitorAddress] 는 [xyz.junproject.backend.chat.domain.VisitorAddress.normalize] 를 거친 값이다.
+ * 계수 저장소의 실패는 던지지 않고 [VisitorQuotaResult.COUNTER_UNAVAILABLE] 로 답한다(그래도 던지면 부르는 쪽이 닫는다).
+ * 계약: TESTING-visitor-escalation.md
+ */
+interface VisitorQuotaPort {
+    fun tryUse(visitorAddress: String): VisitorQuotaResult
+
+    companion object {
+        /** 계수가 없는 곳 — 늘 닫는다(방문자를 넘기지 않는다). 계수를 받지 않고 만든 [ChatService] 의 기본 */
+        val CLOSED: VisitorQuotaPort = object : VisitorQuotaPort {
+            override fun tryUse(visitorAddress: String): VisitorQuotaResult = VisitorQuotaResult.COUNTER_UNAVAILABLE
+        }
+    }
 }

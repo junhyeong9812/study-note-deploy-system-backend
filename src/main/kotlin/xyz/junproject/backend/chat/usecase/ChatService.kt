@@ -22,8 +22,14 @@ class ChatService(
     private val objectMapper: ObjectMapper,
     /** 넘김의 마감(요청을 받은 때부터 170초) · 단추의 기한(135초)을 재는 시계 — 테스트가 바꾼다 */
     private val clock: java.time.Clock,
+    /** 방문자 한도의 계수 — 주지 않으면 늘 닫는다(방문자를 넘기지 않는다) */
+    private val visitorQuota: VisitorQuotaPort = VisitorQuotaPort.CLOSED,
 ) {
     @org.springframework.beans.factory.annotation.Autowired
+    constructor(source: NoteSourcePort, chatStream: ChatStreamPort, escalate: EscalatePort, redis: StringRedisTemplate,
+                requestLog: RequestLog, objectMapper: ObjectMapper, visitorQuota: VisitorQuotaPort) :
+        this(source, chatStream, escalate, redis, requestLog, objectMapper, java.time.Clock.systemUTC(), visitorQuota)
+
     constructor(source: NoteSourcePort, chatStream: ChatStreamPort, escalate: EscalatePort, redis: StringRedisTemplate,
                 requestLog: RequestLog, objectMapper: ObjectMapper) :
         this(source, chatStream, escalate, redis, requestLog, objectMapper, java.time.Clock.systemUTC())
@@ -100,11 +106,13 @@ class ChatService(
      * 이력은 답변이 정상 완료(Done)된 경우에만 남긴다 — 대기 중 이탈·오류는 기록하지 않는다.
      *
      * [owner]: 컨트롤러가 스트림 전에 판정한 주인 여부. [receivedAt]: 요청을 받은 시각(넘김의 마감은 여기서 170초).
-     * 로컬 모델의 첫 시도가 연결 단계에서 실패했고([LlmUnreachable.neverConnected]) 주인이며 자동 넘김을 할 수 있고 20초 이상 남았으면
-     * Claude 로 넘긴다 — escalated → token → (truncated) → done, 거절이면 error(claude_*). 그 밖에는 LlmUnreachable 을 그대로 던진다
+     * [visitorAddress]: 방문자 주소([xyz.junproject.backend.chat.domain.VisitorAddress.normalize] 를 거친 값 — 여기서 다시 정규화하지 않는다) · 모르면 null.
+     * 로컬 모델의 첫 시도가 연결 단계에서 실패했고([LlmUnreachable.neverConnected]) 자동 넘김을 할 수 있고 20초 이상 남았으며
+     * 주인이거나 한도 안의 방문자면 Claude 로 넘긴다 — escalated → token → (truncated) → done, 거절이면 error(claude_*). 그 밖에는 LlmUnreachable 을 그대로 던진다
      */
     fun chat(requestId: String, sessionId: String, docPath: String, question: String,
              owner: Boolean = false, receivedAt: java.time.Instant? = null,
+             visitorAddress: String? = null,
              onEvent: (ChatEvent) -> Unit) {
         val messages = buildMessages(docPath, history(sessionId, docPath), question)
         val answer = StringBuilder()
@@ -124,7 +132,9 @@ class ChatService(
                 }
             } catch (unreachable: LlmUnreachable) {
                 val deadline = (receivedAt ?: clock.instant()).plus(AUTO_ESCALATION_DEADLINE)
-                if (!canAutoEscalate(owner, unreachable, deadline)) throw unreachable
+                if (!canAutoEscalate(unreachable, deadline)) throw unreachable
+                // 주인은 계수를 묻지 않는다 · 방문자는 센 뒤에 부른다(명세 불변식 2)
+                if (!owner && !visitorQuotaAllows(requestId, visitorAddress)) throw unreachable
                 escalateInStream(requestId, sessionId, docPath, question, deadline, onEvent)
                 return
             }
@@ -140,10 +150,25 @@ class ChatService(
         }
     }
 
-    /** 넘김의 조건 넷 — 주인 · 첫 시도의 연결 단계 실패 · 자동 넘김을 할 수 있는 곳(실행 자리) · 마감까지 20초 이상 */
-    private fun canAutoEscalate(owner: Boolean, unreachable: LlmUnreachable, deadline: java.time.Instant): Boolean =
-        owner && unreachable.neverConnected && escalate.autoEscalation &&
+    /** 주인 · 방문자 공통의 넘김 조건 셋 — 첫 시도의 연결 단계 실패 · 자동 넘김을 할 수 있는 곳(실행 자리) · 마감까지 20초 이상 */
+    private fun canAutoEscalate(unreachable: LlmUnreachable, deadline: java.time.Instant): Boolean =
+        unreachable.neverConnected && escalate.autoEscalation &&
             Duration.between(clock.instant(), deadline) >= AUTO_ESCALATION_MINIMUM
+
+    /**
+     * 방문자의 한도 — 주소를 모르면 묻지 않고 닫는다. 계수가 던지면 닫는다(예외의 글은 남기지 않는다 — 주소가 섞일 수 있다).
+     * 로그는 `visitor escalation: <낱말>` 한 줄뿐(주소 · 해시를 싣지 않는다 — 명세 불변식 7). 참이면 이미 센 것이다(되돌리지 않는다)
+     */
+    private fun visitorQuotaAllows(requestId: String, visitorAddress: String?): Boolean {
+        val word = if (visitorAddress == null) "no_address" else try {
+            visitorQuota.tryUse(visitorAddress).word
+        } catch (_: Exception) {
+            VisitorQuotaResult.COUNTER_UNAVAILABLE.word
+        }
+        // 계수가 답하지 못해 닫은 것만 warning — 운영에서 묻히지 않게(다른 낱말은 info)
+        requestLog.log(requestId, "visitor escalation: $word", if (word == VisitorQuotaResult.COUNTER_UNAVAILABLE.word) "warning" else "info")
+        return word == VisitorQuotaResult.ALLOWED.word
+    }
 
     /** 자동 넘김 — escalated → token → (truncated) → done, 거절이면 escalated → error(claude_*). Claude 의 답은 이력을 먼저 쓰고 보낸다 */
     private fun escalateInStream(requestId: String, sessionId: String, docPath: String, question: String,
