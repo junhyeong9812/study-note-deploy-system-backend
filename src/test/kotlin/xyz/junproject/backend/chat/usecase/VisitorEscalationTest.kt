@@ -283,6 +283,30 @@ class VisitorEscalationTest {
     }
 
     @Test
+    fun `계수가 답하지 못한 counter_unavailable 줄은 WARN 이고 다른 낱말은 INFO 그대로다`() {
+        // 리뷰 1차: 계수가 답하지 못해 닫는 일이 info 한 줄이면 운영에서 묻힌다 — 낱말 · 줄의 꼴은 그대로, 수준만 warning
+        val cases = listOf<Triple<String, String?, () -> VisitorQuotaPort>>(
+            Triple("INFO", ADDRESS) { FakeVisitorQuota { VisitorQuotaResult.ALLOWED } },
+            Triple("INFO", ADDRESS) { FakeVisitorQuota { VisitorQuotaResult.PER_ADDRESS_LIMIT } },
+            Triple("INFO", ADDRESS) { FakeVisitorQuota { VisitorQuotaResult.TOTAL_LIMIT } },
+            Triple("INFO", null) { FakeVisitorQuota { VisitorQuotaResult.ALLOWED } },
+            Triple("WARN", ADDRESS) { FakeVisitorQuota { VisitorQuotaResult.COUNTER_UNAVAILABLE } },
+            Triple("WARN", ADDRESS) { FakeVisitorQuota { throw RedisConnectionFailureException("redis down") } },
+            Triple("WARN", ADDRESS) { RedisVisitorQuota(AtomicFakeRedis().also { it.failing = true }.redis, 20, 5, HASH_KEY, clock) },
+            Triple("WARN", ADDRESS) { RedisVisitorQuota(AtomicFakeRedis().redis, 20, 5, null, clock) },
+        )
+        val wrong = mutableListOf<String>()
+        cases.forEachIndexed { index, (level, address, quota) ->
+            val requestId = "req-visitor-level-$index"
+            run(service(neverConnected(), runner(), quota()), owner = false, visitorAddress = address, requestId = requestId)
+            val lines = visitorLines(requestId)
+            if (lines.size != 1 || !lines.single().startsWith("$level ")) wrong += "$index($level): $lines"
+            if (level == "WARN" && lines.singleOrNull()?.endsWith("visitor escalation: counter_unavailable") != true) wrong += "$index: 낱말이 바뀜 $lines"
+        }
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    @Test
     fun `넘김의 조건이 맞지 않으면 visitor escalation 줄이 없다`() {
         val local = FakeStream { onEvent -> listOf(ChatEvent.Start, ChatEvent.Token("로컬"), ChatEvent.Done).forEach(onEvent) }
         run(service(local, runner(), FakeVisitorQuota()), owner = false, visitorAddress = ADDRESS, requestId = "req-visitor-alive")

@@ -19,11 +19,11 @@ bash scripts/engine-test.sh --tests '*RedisVisitorQuotaEngineTest'  # 계수의 
 | 클래스 | 수 | 지키는 줄 |
 |---|---|---|
 | `chat/domain/VisitorAddressTest` | 7 | 7절 "한 주소 = IPv4 그대로 · IPv6 앞 64비트" · 불변식 4 "꼴이 틀리면 → 넘기지 않는다" — 머리글 이름 · IPv4 그대로 · IPv6 의 정규 꼴(아래) · 뒤 64비트만 다르면 한 주소 · IPv4 를 담은 IPv6(`::ffff:a.b.c.d`)는 그 IPv4 · 꼴이 틀린 것 29가지 → null · 이름을 풀지 않음(DNS) |
-| `chat/usecase/VisitorEscalationTest` | 18 | 불변식 1 · 2 · 3 · 4 · 7 · 11 — 한도 안의 방문자는 넘어감(이벤트 escalated → token → done · 계수에 주소 그대로) · 마감 170초 · **조건의 표**(로컬 실패 4 × 부를 곳 3 × 시간 2 × 주소 2 × 한도 2 = 96칸: 실행 자리 호출 수 · 계수를 물은 수 · 이벤트) · 한도 밖 셋 → 호출 0 · `llm_unreachable` · 이벤트 없음 · 주소 없음 → 계수를 묻지 않음 · 계수가 던지면 닫음 · 실제 계수로 저장소 실패 · 설정 0 · 열쇠 없음 → 닫음 · **주인은 주소 · 계수 · 설정과 무관하게 넘어가고 계수를 쓰지 않음** · 주인의 넘김은 계수를 올리지 않음 · **센 뒤에 부름**(가짜 · 실제 계수 둘 다) · 다섯 번 뒤 여섯째 · 일곱째는 부르지 않음 · 이력(출처 `claude` · 주소 없음 · 넘기지 않으면 0줄) · 로그 낱말 여섯 경우 한 줄씩 · 조건이 안 맞으면 `visitor escalation` 줄 없음 · 주소 · 해시가 어느 로그에도 없음(계수의 예외 글에 주소가 있어도) · 로컬이 살아 있으면 계수를 묻지 않고 이벤트가 같음 |
+| `chat/usecase/VisitorEscalationTest` | 18 + 1 | 불변식 1 · 2 · 3 · 4 · 7 · 11 — 한도 안의 방문자는 넘어감(이벤트 escalated → token → done · 계수에 주소 그대로) · 마감 170초 · **조건의 표**(로컬 실패 4 × 부를 곳 3 × 시간 2 × 주소 2 × 한도 2 = 96칸: 실행 자리 호출 수 · 계수를 물은 수 · 이벤트) · 한도 밖 셋 → 호출 0 · `llm_unreachable` · 이벤트 없음 · 주소 없음 → 계수를 묻지 않음 · 계수가 던지면 닫음 · 실제 계수로 저장소 실패 · 설정 0 · 열쇠 없음 → 닫음 · **주인은 주소 · 계수 · 설정과 무관하게 넘어가고 계수를 쓰지 않음** · 주인의 넘김은 계수를 올리지 않음 · **센 뒤에 부름**(가짜 · 실제 계수 둘 다) · 다섯 번 뒤 여섯째 · 일곱째는 부르지 않음 · 이력(출처 `claude` · 주소 없음 · 넘기지 않으면 0줄) · 로그 낱말 여섯 경우 한 줄씩 · 조건이 안 맞으면 `visitor escalation` 줄 없음 · 주소 · 해시가 어느 로그에도 없음(계수의 예외 글에 주소가 있어도) · 로컬이 살아 있으면 계수를 묻지 않고 이벤트가 같음 · (리뷰 1차) `counter_unavailable` 줄은 WARN(답 · 던짐 · 실제 계수의 저장소 실패 · 열쇠 없음) · 다른 낱말은 INFO |
 | `shared/infra/VisitorQuotaContract`(추상) → `shared/infra/RedisVisitorQuotaTest`(가짜 Redis · 단위) | 15 + 3 | 불변식 2 · 3 · 4 · 5 · 6 · 7 — 한 주소 5/6 · 전체 20/21 · **한 주소의 한도를 넘은 요청은 전체를 올리지 않음** · 키의 꼴과 값 · IPv6 도 해시로만 · TTL 이틀 · **서울 자정이 경계**(23:59:59 → 00:00:00) · UTC 자정은 경계가 아님 · 저장소 실패 → `counter_unavailable`(던지지 않음) · 한도 0 이하 → 허락하지 않고 쓰지 않음 · 열쇠 없음 → `counter_unavailable` · 쓰지 않음 · **동시에 30 주소 → 정확히 20** · 한 주소가 동시에 30 → 5 · **채팅 서비스로 30 방문자가 한꺼번에 → 실행 자리 호출 ≤ 20(= 20)** · 거절 6가지 · 끊김 → 계수를 되돌리지 않음 / (단위만) 해시 열쇠의 가르기 셋 |
 | `chat/engine/RedisVisitorQuotaEngineTest` | 15 | 위 계약 전부를 **실제 Redis** 로 — `@Tag("engine")` |
 | `chat/api/ChatVisitorEscalationControllerTest` | 10 | 불변식 1 · 4 · 7 · 9 · 11 · 10(한도라는 것을 알리지 않음) — 머리글이 있고 한도 안이면 SSE 로 넘어감 · IPv6 머리글 → 64비트로 계수에 · 머리글 없음 · 빈 값 · 글자 · 범위 밖 · 목록 · 포트 · **머리글 둘** → 넘기지 않음 · 계수를 묻지 않음 · `no_address` 한 줄 · 한도 밖 → SSE 가 정확히 `event:error data:{"code":"llm_unreachable"}` 하나 · 옛 글자 흐름은 넘기지 않음 · **머리글로 주인이 되지 않음**(값이 주인 쿠키의 값이어도 · 판정 로그 `owner=false`) · 주인은 머리글이 있어도 계수를 쓰지 않음 · **단추는 머리글이 있어도 403 `owner_only`** · **로컬이 살아 있으면 머리글이 있어도 SSE 가 바이트까지 같음** · 주소 · 해시가 응답(몸 · 머리) · 이력 · 로그에 없음 + 이력에 출처 `claude` |
-| `shared/infra/VisitorQuotaConfigurationTest` | 5 | 7절 설정 — 설정 없음 · 0 → 꺼짐(저장소에 안 씀) · 설정한 한도대로 · 해시 열쇠는 `CLAUDE_RUNNER_SECRET` 에서 · 그 비밀값이 없거나 비면 닫음 |
+| `shared/infra/VisitorQuotaConfigurationTest` | 5 + 6 | 7절 설정 — 설정 없음 · 0 → 꺼짐(저장소에 안 씀) · 설정한 한도대로 · 해시 열쇠는 `CLAUDE_RUNNER_SECRET` 에서 · 그 비밀값이 없거나 비면 닫음 / (리뷰 1차) 뜰 때의 한 줄 — `on` 은 넷이 모두 맞을 때만 · `off (limit_zero)` · `off (no_secret)` · `off (no_runner)` · 까닭이 여럿이면 차례대로 하나 · 비밀값 없음 |
 | `chat/VisitorQuotaWiringTest` | 1 | 앱이 뜨면 `VisitorQuotaPort` 빈은 하나(`RedisVisitorQuota` · 설정의 20 · 5) · **`ChatService` 가 그 빈을 쓴다**(계수 없이 만든 생성자 — 늘 닫힘 — 가 주입되면 운영에서 방문자가 넘어가지 않는다) |
 
 ### 뜻이 좁혀진 기존 테스트(명세 5절)
@@ -48,7 +48,7 @@ bash scripts/engine-test.sh --tests '*RedisVisitorQuotaEngineTest'  # 계수의 
 | `chat/domain/VisitorAddress.kt` | `object VisitorAddress { const val HEADER = "X-Visitor-Address"; fun normalize(raw: String?): String? }` |
 | `chat/usecase/ChatService.kt` | 주 생성자 끝에 `private val visitorQuota: VisitorQuotaPort = VisitorQuotaPort.CLOSED`(**이 이름 — 배선 테스트가 리플렉션으로 본다**) · `@Autowired` 생성자 = `(source, chatStream, escalate, redis, requestLog, objectMapper, visitorQuota)` · 계수 없는 6인자 생성자(테스트용 — 늘 닫힘)는 남긴다 · `chat(requestId, sessionId, docPath, question, owner = false, receivedAt = null, visitorAddress: String? = null, onEvent)` — **`visitorAddress` 는 정규화를 거친 값**(서비스는 다시 정규화하지 않는다) |
 | `shared/infra/RedisVisitorQuota.kt` | `class RedisVisitorQuota(redis: StringRedisTemplate, val totalPerDay: Int, val perAddressPerDay: Int, hashKey: ByteArray?, clock: Clock) : VisitorQuotaPort` · `companion fun deriveHashKey(secret: String?): ByteArray?` |
-| `shared/infra/VisitorQuotaConfiguration.kt` | `@Configuration` 의 `@Bean fun visitorQuotaPort(redis, @Value CLAUDE_VISITOR_DAILY_TOTAL:0, @Value CLAUDE_VISITOR_DAILY_PER_ADDRESS:0, @Value CLAUDE_RUNNER_SECRET:)` → `RedisVisitorQuota(redis, total, perAddress, deriveHashKey(secret), Clock.systemUTC())` |
+| `shared/infra/VisitorQuotaConfiguration.kt` | `@Configuration` 의 `@Bean fun visitorQuotaPort(redis, escalatePort: EscalatePort, @Value CLAUDE_VISITOR_DAILY_TOTAL:0, @Value CLAUDE_VISITOR_DAILY_PER_ADDRESS:0, @Value CLAUDE_RUNNER_SECRET:)` → `RedisVisitorQuota(redis, total, perAddress, deriveHashKey(secret), Clock.systemUTC())` — **`escalatePort` 는 리뷰 1차에서 더함**: 앱의 `EscalatePort` 빈(`EscalateConfiguration.escalatePort`)을 빈 인자로 받는다. 뜰 때의 줄에만 쓰고 계수는 그대로다 |
 
 ### 컨트롤러 — 머리글을 읽는 자리
 
@@ -62,7 +62,7 @@ bash scripts/engine-test.sh --tests '*RedisVisitorQuotaEngineTest'  # 계수의 
 1. 지금의 조건 셋(①`neverConnected` ②`escalate.autoEscalation` ③마감까지 20초 이상)이 아니면 지금처럼 던진다 — **계수를 묻지 않고 로그도 없다**.
 2. 주인이면 지금처럼 넘긴다 — **계수를 묻지 않는다**(주소가 있어도 · 한도와 무관).
 3. 방문자면: 주소가 null → 로그 `visitor escalation: no_address` 후 던진다(계수를 묻지 않는다). 주소가 있으면 `visitorQuota.tryUse(주소)` — **던지면 `COUNTER_UNAVAILABLE` 로 본다**(예외의 글은 로그에 싣지 않는다 — 주소가 섞일 수 있다). 결과의 낱말로 로그 `visitor escalation: <word>` 한 줄. `ALLOWED` 면 그 뒤에 `escalateInStream`(주인과 같은 이벤트 · 이력 · `claude run:` 로그) · 아니면 던진다(`llm_unreachable`).
-- 로그 줄은 **`visitor escalation: <낱말>` 로 끝난다**(뒤에 칸을 붙이지 않는다 — 테스트가 `endsWith` 로 본다). 수준은 정하지 않았다.
+- 로그 줄은 **`visitor escalation: <낱말>` 로 끝난다**(뒤에 칸을 붙이지 않는다 — 테스트가 `endsWith` 로 본다). 수준(리뷰 1차): `counter_unavailable` 만 **warning**(`requestLog.log(…, "warning")` — 로거의 WARN) · 다른 낱말(`allowed` · `per_address_limit` · `total_limit` · `no_address`)은 info 그대로. 낱말 · 줄의 꼴은 바꾸지 않는다.
 - 계수를 되돌리는 길(감소 · 지우기)을 만들지 않는다.
 
 ### 방문자 주소의 꼴(`VisitorAddress.normalize`)
@@ -91,6 +91,11 @@ bash scripts/engine-test.sh --tests '*RedisVisitorQuotaEngineTest'  # 계수의 
 - 한계: `CLAUDE_RUNNER_SECRET` 을 바꾸면 그날의 계수가 새 키로 다시 시작된다(전체 20 · 실행 자리의 상한은 남는다).
 
 ### 설정
+
+뜰 때의 한 줄(리뷰 1차 — `VisitorQuotaConfiguration` 이 INFO 로 꼭 한 줄):
+- `visitor escalation quota: on (total=<전체> per_address=<한 주소>)` — 방문자가 **실제로 넘어갈 수 있을 때만**: 두 한도 > 0 · 해시 열쇠 있음(`deriveHashKey(CLAUDE_RUNNER_SECRET) != null`) · 받은 `EscalatePort.autoEscalation` 참.
+- 아니면 `visitor escalation quota: off (<까닭>)` — `limit_zero`(한도 하나라도 0 이하 · 없음) → `no_secret`(열쇠 없음) → `no_runner`(자동 넘김을 하는 실행 자리 없음 — 옛 통로만이거나 부를 곳 없음) 의 차례로 먼저 걸리는 하나.
+- 값은 한도의 수뿐 — 비밀값 · 실행 자리의 주소는 싣지 않는다.
 
 `CLAUDE_VISITOR_DAILY_TOTAL` · `CLAUDE_VISITOR_DAILY_PER_ADDRESS` — 코드의 기본 0(끔). compose 의 기본값 20 · 5(명세 7절)는 **이 테스트가 보지 않는다**(Docker 의 test 단계에 compose 파일이 없다) — 구현 워커가 `docker-compose.yml` 의 `x-app.environment` 에 `${CLAUDE_VISITOR_DAILY_TOTAL:-20}` · `${CLAUDE_VISITOR_DAILY_PER_ADDRESS:-5}` 로 더하고 `.env.example` 에 줄을 단다.
 
