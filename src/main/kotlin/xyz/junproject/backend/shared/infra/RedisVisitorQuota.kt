@@ -41,7 +41,10 @@ class RedisVisitorQuota(
         }
     }
 
-    /** INCR 뒤 EXPIRE 이틀 — 원자는 INCR 하나(EXPIRE 가 실패해도 센 수는 맞다 · 그 키는 다음 증가 때 TTL 을 다시 얻는다) */
+    /**
+     * INCR 뒤 EXPIRE 이틀 — 원자는 INCR 하나. EXPIRE 가 던지면 이 요청은 `counter_unavailable` 로 닫히고 INCR 로 센 것은 남는다(되돌리지 않는다).
+     * EXPIRE 가 실패한 키는 TTL 없이 남을 수 있으나 키 이름에 날짜(서울)가 있어 다음 날의 계수에 닿지 않는다.
+     */
     private fun increment(redisKey: String): Long? {
         val count = redis.opsForValue().increment(redisKey) ?: return null
         redis.expire(redisKey, TIME_TO_LIVE)

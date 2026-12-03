@@ -115,7 +115,8 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 - 방문자의 한도: 방문자는 ①~④에 더해 **주소를 알고 두 한도 안**일 때만 넘긴다 — 하루 전체 `CLAUDE_VISITOR_DAILY_TOTAL`(compose 기본 20) · 한 주소 하루 `CLAUDE_VISITOR_DAILY_PER_ADDRESS`(compose 기본 5) · 코드의 기본 0 = 끔. 하루의 경계는 서울 자정. 주인은 한도와 무관하다.
   - 주소: 머리글 `X-Visitor-Address` — front 의 채팅 중계(`/api/chat`)만 싣는다. SSE 길에서만 읽고, 꼭 하나일 때 IPv4 는 그대로 · IPv6 는 앞 64비트로 센다. 없거나 둘 이상이거나 꼴이 틀리면 방문자는 넘기지 않는다.
   - 계수: Redis(`LOG_REDIS_URL`)의 `INCR` — 키 `claude-visitor:<날짜>:address:<주소의 HMAC-SHA256>` · `claude-visitor:<날짜>:total`(TTL 이틀). 한 주소를 먼저 세고 넘으면 전체를 올리지 않는다. 부르기 전에 세고 실패해도 되돌리지 않는다. 해시 열쇠는 `CLAUDE_RUNNER_SECRET` 에서 가른다. Redis 가 답하지 않으면 방문자는 넘기지 않는다.
-  - 로그: 방문자의 결정마다 `visitor escalation: <allowed|per_address_limit|total_limit|no_address|counter_unavailable>` 한 줄(주소 · 해시 없음) · 뜰 때 `visitor escalation quota: on (total=<수> per_address=<수>)` 또는 `off`. 한도라는 것은 방문자에게 알리지 않는다(지금의 `llm_unreachable`).
+  - 로그: 방문자의 결정마다 `visitor escalation: <allowed|per_address_limit|total_limit|no_address|counter_unavailable>` 한 줄(주소 · 해시 없음) — `counter_unavailable` 만 warning, 나머지는 info. 한도라는 것은 방문자에게 알리지 않는다(지금의 `llm_unreachable`).
+  - 뜰 때의 한 줄(INFO): `visitor escalation quota: on (total=<수> per_address=<수>)` 는 방문자가 실제로 넘어갈 수 있을 때만 — 두 한도 > 0 · `CLAUDE_RUNNER_SECRET` 있음 · 실행 자리(자동 넘김)가 골라짐. 아니면 `visitor escalation quota: off (<까닭>)` — `limit_zero`(한도가 없거나 0) → `no_secret`(비밀값 없음) → `no_runner`(실행 자리 없음 — 옛 통로만이거나 부를 곳 없음)의 차례로 먼저 걸리는 하나.
 - 이벤트(지금의 꼴에 더하기만): `escalated{}` → `token{text}`(답 한 번) → `truncated{}`(잘렸을 때만) → `done{}`. 거절이면 `escalated{}` → `error{code}`. 한 질문에 실행 자리 호출은 많아야 한 번(재시도 없음).
 - 실행 자리를 부르는 법: `POST <URL>/runs` · 머리글 `X-Claude-Runner-Secret` · `Content-Length` 가 있는 JSON 몸 · 리다이렉트를 따라가지 않는다 · 연결 3초 · 기한은 호출 전체의 절대 마감(자동 넘김은 남은 시간, 단추는 135초). 호출마다 클라이언트를 만들어 끝나면 닫고, 기한이 지나거나 기다리던 쪽이 떠나면 그 클라이언트를 곧바로 닫아(`shutdownNow`) 실행 자리 쪽 연결도 닫힌다. 프롬프트는 60,000자를 넘지 않는다(문서는 40,000자까지 — 넘으면 자르고 한 줄). 문서를 읽지 못하면 부르지 않는다.
 

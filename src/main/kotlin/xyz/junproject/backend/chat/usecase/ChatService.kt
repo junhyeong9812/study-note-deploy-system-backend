@@ -165,7 +165,8 @@ class ChatService(
         } catch (_: Exception) {
             VisitorQuotaResult.COUNTER_UNAVAILABLE.word
         }
-        requestLog.log(requestId, "visitor escalation: $word")
+        // 계수가 답하지 못해 닫은 것만 warning — 운영에서 묻히지 않게(다른 낱말은 info)
+        requestLog.log(requestId, "visitor escalation: $word", if (word == VisitorQuotaResult.COUNTER_UNAVAILABLE.word) "warning" else "info")
         return word == VisitorQuotaResult.ALLOWED.word
     }
 
