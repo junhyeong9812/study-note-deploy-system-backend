@@ -42,6 +42,9 @@ class PracticeService(
         private val COMMIT_SHA = Regex("[0-9a-f]{40}")
         /** 로그에 실어도 되는 러너의 까닭 — 낱말 꼴만(러너의 자유로운 글은 싣지 않는다 · §21 · §27 지적 5) */
         private val REASON_WORD = Regex("[a-z0-9_]{1,64}")
+        /** baseline 의 WARN 에 싣는 거절된 경로의 수와 경로 하나의 글자 수 — 줄이 끝없이 길어지지 않게(10 × 150 이면 한 줄이 2,000자 안) */
+        private const val LOGGED_REJECTED_PATHS = 10
+        private const val LOGGED_PATH_CHARS = 150
     }
 
     /** 제출을 받는 언어 — 목록에 없는 언어의 문제는 보이되 제출은 422 `language_not_supported` */
@@ -255,9 +258,9 @@ class PracticeService(
         }
         if (!isTrustworthy(verdict, expectedTests = null)) return untrustworthy(requestId, problem, RunMode.BASELINE, verdict)
         if (verdict.status != RunStatus.PASSED) {
-            // 러너의 까닭은 낱말 꼴일 때만 싣는다(`build_failed` 등 — §27 지적 5). 자유로운 글 · 메시지는 싣지 않는다(§21)
+            // 러너의 까닭은 낱말 꼴일 때만 싣는다(`build_failed` 등 — §27 지적 5) · rejected 면 거절된 경로들. 자유로운 글 · 메시지는 싣지 않는다(§21)
             val reasonWord = verdict.reason?.takeIf { REASON_WORD.matches(it) }?.let { " reason=$it" } ?: ""
-            requestLog.log(requestId, "practice problem broken path=${problem.path} baseline=${verdict.status.wire}$reasonWord", "warning")
+            requestLog.log(requestId, "practice problem broken path=${problem.path} baseline=${verdict.status.wire}$reasonWord${rejectedPathsField(verdict.rejectedPaths)}", "warning")
             return PracticeOutcome.Rejected(PracticeRejection.PROBLEM_BROKEN, "모범 답안이 테스트를 통과하지 못했다: ${verdict.status.wire}")
         }
         val names = verdict.tests.map { it.name }
@@ -291,6 +294,20 @@ class PracticeService(
     }
 
     private fun withoutNul(text: String): String = text.replace('\u0000', '\uFFFD')
+
+    /**
+     * baseline 의 WARN 에 붙일 거절된 경로들(러너가 준 차례 · 처음 [LOGGED_REJECTED_PATHS]개 · 넘으면 남은 수) — 없으면 빈 글.
+     * 러너가 준 글자라 제어 문자는 `\uXXXX` 로 적어 로그 한 줄을 지어내지 못하게 하고, 경로 하나는 [LOGGED_PATH_CHARS]자까지(넘으면 `…`).
+     */
+    private fun rejectedPathsField(paths: List<String>): String {
+        if (paths.isEmpty()) return ""
+        val shown = paths.take(LOGGED_REJECTED_PATHS).joinToString(",") { path ->
+            val escaped = path.map { char -> if (char.isISOControl()) "\\u%04x".format(char.code) else char.toString() }.joinToString("")
+            if (escaped.length > LOGGED_PATH_CHARS) escaped.take(LOGGED_PATH_CHARS) + "…" else escaped
+        }
+        val more = paths.size - LOGGED_REJECTED_PATHS
+        return " rejected_paths=$shown" + if (more > 0) " more=$more" else ""
+    }
 
     private fun rejectionOf(refusal: RunRefusal): PracticeRejection = when (refusal) {
         RunRefusal.UNAVAILABLE -> PracticeRejection.RUNNER_UNAVAILABLE
