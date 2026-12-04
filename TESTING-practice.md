@@ -46,6 +46,16 @@ bash scripts/engine-test.sh --tests 'xyz.junproject.backend.practice.*'   # 실�
 | `PracticeNoStoreWiringTest` | 1 | "no-store 의 빈 곳" — 실제 앱: `PUT /api/practice/submissions` · `DELETE /api/practice/problem` → 405 · `GET /api/practice/nothing` · `GET /api/practice/submissions/a/b` → 404, 모두 `Cache-Control: no-store` |
 | `engine/PracticeNginxConfigTest` | 2 | "nginx 의 4MB 를 비켜 가는 길" · "nginx 가 내는 413 에도 no-store" · §19 "실습 제출 길에만 몸 4MB" — `deploy/nginx/nginx.conf` 를 글자로: `location ^~ /api/practice/submissions` 안에 `client_max_body_size 4m` · `add_header Cache-Control "no-store" always` · `proxy_pass` · `location =` 은 없음 / 그 location 이 server 의 `X-Deploy-Slot` · `X-Request-Id` 를 다시 적음(아래 "정한 것") · `@Tag("engine")`(아래) |
 
+### P7-3(명세 §26 · §27 · §28 의 backend 줄 — 다른 언어)의 테스트 — 12-04 더함(구현을 보지 않은 테스트 워커)
+
+| 클래스 | 수 | 지키는 줄 |
+|---|---|---|
+| `api/PracticeLanguagesTest` | 7 | §26 "받는 언어를 집합으로 — 설정" · §28 설정 — `RUNNER_LANGUAGES` 에 든 언어의 문제는 받고 러너에 간 `language` 는 문제의 언어 그대로(baseline · judge) · 조각의 앞뒤 공백을 뗌 · 목록에 없는 언어의 문제는 목록 · 문제 읽기에 보이되 제출 422 `language_not_supported`(러너 0회) · 비었거나 공백뿐이면 `python` 하나 · `python` 을 빼면 python 문제도 422 · 설정을 주지 않은 서비스는 `python` 하나 · 러너가 켜지 않아 422 `bad_language` 면 503 `runner_unavailable`(기록 · baseline 저장 없음) |
+| `api/PracticeNodeTestFileTest` | 2 | §26 "언어마다 '테스트 파일이 있는가'" — `javascript` 는 `tests/` 아래 어느 깊이든 `*.test.{js,mjs,cjs}` · `typescript` 는 `*.test.{ts,mts,cts}` 하나면 맞는 꼴 / 없으면(도우미만 · `test_*.py` · `*.spec.*` · 다른 언어의 테스트 · `*.test.json`) 주인 422 `problem_invalid` + 까닭 · 방문자 404 · 제출 422 · 목록에서 빠지고 로그에 그 경로 |
+| `api/PracticeRunnerReasonTest` | 4 | §27 지적 5 — judge 의 `incomplete` 까닭(`build_failed` · `tool_failed` · 모르는 값 · 한글과 공백)이 응답 · 기록 · 다시 읽기에 글자 그대로 · 러너의 실제 답(`runner-answers/*.json`)의 출력(컴파일러의 글)이 남음 · baseline 의 `build_failed` 는 502 `problem_broken` + 까닭의 낱말이 든 WARN(judge 안 부름 · 저장 안 함) |
+
+자료: `src/test/resources/practice/runner-answers/*.json` — 러너가 실제로 준 200 의 몸(Node 26 · 러너의 상한 그대로).
+
 자료: `src/test/resources/practice/real/**` — 글 저장소 실습 가지의 실제 문제 둘(`cs/algorithm/06-binary-search/practice/01-boundary-search` · `cs/data-structure/10-lru-cache/practice/01-lru-cache`)의 사본(바이트 그대로). 작은 문제들(맞는 꼴 · 틀린 꼴)은 `PracticeTestSupport.kt` 의 `PracticeFixtures` 가 만든다.
 
 **그대로인 것(명세 §19 · 항목 11)**: 글 읽기 길(`/api/doc` · 트리 · 이력 · 채팅 · 퀴즈)의 실습 숨김은 지금 있는 테스트(`PracticeFolderRealGitTest` · `PracticePathTest` · `ChatPracticePathTest` · `QuizPracticeFolderTest` · `HiddenDocumentPathTest` …)가 전부 그대로 통과하는 것으로 본다 — 고치지 않았다.
@@ -57,11 +67,11 @@ bash scripts/engine-test.sh --tests 'xyz.junproject.backend.practice.*'   # 실�
 | 자리 | 이름 | 꼴 |
 |---|---|---|
 | `practice/usecase/ports.kt` | `PracticeSourcePort` · `TreeEntry` · `TreeEntryKind` · `PracticeRunnerPort` · `RunRequest` · `RunFile` · `RunMode` · `RunResult`(`Verdict` · `Refused`) · `RunStatus` · `RunRefusal` · `TestOutcome` · `PracticeRecords` · `PracticeSubmission` · `PracticeSubmissionSummary` · `SubmittedFile` | **뼈대에 있는 그대로 — 바꾸지 않는다**(테스트가 이 꼴로 가짜를 만든다) |
-| `practice/usecase/PracticeService.kt` | `PracticeService(source, runner, records, clock, requestLog, baselineEpoch = "1")` | 생성자만 고정. 메서드는 구현이 정한다 |
+| `practice/usecase/PracticeService.kt` | `PracticeService(source, runner, records, clock, requestLog, baselineEpoch = "1", runnerLanguages = "python")` — `runnerLanguages` 는 설정 `RUNNER_LANGUAGES` 의 날것 값(P7-3 — 시험대가 이름으로 찾는다) | 생성자만 고정. 메서드는 구현이 정한다 |
 | `practice/api/PracticeController.kt` | `PracticeController(practiceService, requestLog, ownerJudge)` · `@RequestMapping("/api/practice")` | 생성자 고정 |
 | `practice/infra/PracticeRunnerClient.kt` | `PracticeRunnerClient(runnerUrl, secret, objectMapper, clock = systemUTC, connectTimeout = 3s) : PracticeRunnerPort` · `val available` | 생성자 고정 |
 | `practice/infra/PracticeStore.kt` | `PracticeStore(jdbc: JdbcTemplate) : PracticeRecords` · `companion KEEP_PER_PROBLEM = 50` | 생성자 고정. 표는 `ProgressStore.SCHEMA` 에 덧붙인다(엔진 테스트가 `ProgressStore(jdbc).createSchema()` 뒤에 `PracticeStore` 를 쓴다) |
-| `practice/PracticeConfiguration.kt` | 빈 셋 — `RUNNER_URL` · `RUNNER_SECRET` · `RUNNER_BASELINE_EPOCH`(기본 `"1"`) | 뼈대에 있다(앱이 뜨게) |
+| `practice/PracticeConfiguration.kt` | 빈 셋 — `RUNNER_URL` · `RUNNER_SECRET` · `RUNNER_BASELINE_EPOCH`(기본 `"1"`) · `RUNNER_LANGUAGES`(날것 그대로 — 비면 `python` 하나) | 뼈대에 있다(앱이 뜨게) |
 | `shared/infra/GitRepository.kt` | `PracticeSourcePort` 구현 — `currentCommit()` · `listTree(commit, folder)` · `readBlob(objectId)` | 뼈대에 `TODO` |
 
 ### 포트의 의미
@@ -99,7 +109,7 @@ bash scripts/engine-test.sh --tests 'xyz.junproject.backend.practice.*'   # 실�
 | 422 | `invalid_path` | 문제 경로 · 주제의 꼴(아래) — 글 저장소를 읽기 전 · 경로 칸이 없음 |
 | 404 | `problem_not_found` | 그 판에 없음 · 숨긴 주제 · 방문자에게 꼴이 틀린 문제 |
 | 422 | `problem_invalid` | 주인에게 꼴이 틀린 문제(`detail` = 까닭 — 비지 않은 글) · 모범 답안 없는 문제의 제출 |
-| 422 | `language_not_supported` | `language` 가 `python` 이 아닌 문제의 제출 |
+| 422 | `language_not_supported` | `language` 가 설정 `RUNNER_LANGUAGES`(없거나 비면 `python` 하나)에 없는 문제의 제출 |
 | 409 | `no_submission` | 그 문제에 제출이 없는데 모범 답안을 요청 |
 | 422 | `invalid_submission_id` | `{id}` 가 UUID 의 꼴이 아님(주인에게만 — 400 도 테스트는 받는다) |
 | 404 | `submission_not_found` | 없는 번호 |
@@ -179,8 +189,8 @@ bash scripts/engine-test.sh --tests 'xyz.junproject.backend.practice.*'   # 실�
 - **러너를 부르다 나는 예외**: 요청을 만들거나 보내다 난 예외(`IllegalArgumentException` 등) → `Refused(UNAVAILABLE)`. `PracticeRunnerClient` 를 **만들 때는 예외를 내지 않는다**(설정이 비었을 때처럼 부를 때 값으로 거절 — 앱이 틀린 `RUNNER_URL` 로도 뜬다).
 - **받은 때** = 컨트롤러가 요청의 **몸을 읽기 전**의 시계. 마감 = 받은 때 + `time_limit_seconds` + 45초. 몸을 스프링의 인자(`@RequestBody`)로 받으면 몸은 컨트롤러 전에 읽히므로 받은 때를 그보다 앞에서 잡아야 한다(§20 지적 1 의 "몸을 날것으로 받아 주인 판정 뒤에 푼다"와 함께).
 - **실습용 읽기의 실패**: git 이 0 이 아닌 값으로 끝남(일부를 썼어도) · 출력을 다 읽지 못한 채 기한이 지남(git 은 끝났어도 출력을 쥔 자식이 남음) → IllegalStateException. 테스트의 기한은 10초(구현의 기한 5초보다 넉넉히). 길에서는 503 `content_unavailable`.
-- **문제의 꼴**: `language: python` 이면 `tests/` 아래에 `test_*.py`(이름이 `test_` 로 시작하고 `.py` 로 끝남) 파일이 하나 이상 — **§22: 하위 폴더 안의 것도 센다(어느 깊이든 — 검사기 `check_notes.py` 와 같은 눈).** python 이 아니면 이 규칙이 없다. `practice.json` 은 값 하나 뒤에 공백(스페이스 · 탭 · 줄바꿈)만 — 둘째 값 · 다른 글자는 틀림.
-- **로그**: 러너가 준 `reason` · 테스트의 `message` 를 로그에 싣지 않는다 — baseline 실패의 로그는 경로와 상태의 낱말(`failed` 등)만. 러너의 오류 답(503 · 422 `invalid_input`)의 `reason` 도 싣지 않는다.
+- **문제의 꼴**: `language: python` 이면 `tests/` 아래에 `test_*.py`(이름이 `test_` 로 시작하고 `.py` 로 끝남) 파일이 하나 이상 — **§22: 하위 폴더 안의 것도 센다(어느 깊이든 — 검사기 `check_notes.py` 와 같은 눈).** python 이 아니면 이 규칙이 없다. → 12-04(P7-3): `javascript` 는 `*.test.{js,mjs,cjs}` · `typescript` 는 `*.test.{ts,mts,cts}` 가 같은 자리에 하나 이상 — 그 밖의 언어는 이 규칙이 없다. `practice.json` 은 값 하나 뒤에 공백(스페이스 · 탭 · 줄바꿈)만 — 둘째 값 · 다른 글자는 틀림.
+- **로그**: 러너가 준 `reason` · 테스트의 `message` 를 로그에 싣지 않는다 — baseline 실패의 로그는 경로와 상태의 낱말(`failed` 등)만. 러너의 오류 답(503 · 422 `invalid_input`)의 `reason` 도 싣지 않는다. → 12-04(P7-3 · §27 지적 5): baseline 이 깨졌을 때의 WARN 에만 까닭을 싣는다 — 낱말 꼴(`[a-z0-9_]`, 64자까지)일 때만(`reason=build_failed`).
 - **no-store 의 빈 곳**: `/api/practice/**` 의 스프링이 내는 405(지원하지 않는 메서드) · 404(없는 길)도 그 상태 그대로(500 이 아니다)에 `Cache-Control: no-store`.
 - **nginx**: `location ^~ /api/practice/submissions` 하나(`location =` 은 지운다) · 그 안에 `client_max_body_size 4m;` · `add_header Cache-Control "no-store" always;` · 그리고 **server 의 `add_header X-Deploy-Slot $deploy_slot always;` · `add_header X-Request-Id $protocol_request_id always;` 를 다시 적는다** — nginx(1.27)는 location 에 `add_header` 가 하나라도 있으면 server 의 것을 물려받지 않는다(배포 agent 가 `X-Deploy-Slot` 으로 전환을 판정한다). 이 테스트는 `@Tag("engine")` 이다 — Docker 빌드의 test 단계에는 `src` 만 들어가 `deploy/` 가 없고, `scripts/engine-test.sh` 는 저장소 전체를 올린다(파일이 없으면 건너뛰지 않고 실패).
 
