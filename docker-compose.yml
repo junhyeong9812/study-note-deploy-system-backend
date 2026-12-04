@@ -17,6 +17,7 @@ x-app: &app
     RUNNER_URL: ${RUNNER_URL:-}                     # 실습 러너 — 비우면 제출은 503 runner_unavailable(읽기 길은 그대로)
     RUNNER_SECRET: ${RUNNER_SECRET:-}               # 러너의 RUNNER_SECRET 과 같은 값
     RUNNER_BASELINE_EPOCH: ${RUNNER_BASELINE_EPOCH:-1} # 러너의 이미지 · 테스트 도구를 바꾸면 올린다(저장된 기대 목록을 다시 만든다)
+    RUNNER_LANGUAGES: ${RUNNER_LANGUAGES:-python}     # 제출을 받는 언어(쉼표 목록) — 러너의 RUNNER_LANGUAGES 와 같은 값
     LOG_REDIS_URL: redis://redis:6379
     SERVER_NAME: backend
     SYNC_SECRET: ${SYNC_SECRET:?set-in-env}

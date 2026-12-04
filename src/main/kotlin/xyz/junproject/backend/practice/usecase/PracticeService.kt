@@ -21,6 +21,8 @@ import kotlin.math.roundToLong
  * 러너가 판정을 낸 실행만 기록한다(모름과 실패를 가른다). 제출은 한 번에 하나 — 도는 중이면 기다리지 않고 `runner_busy`.
  * 로그에는 문제 경로 · 상태의 낱말만 싣는다(제출의 내용 · 테스트 코드 · 비밀값은 싣지 않는다).
  * [baselineEpoch] = 설정 `RUNNER_BASELINE_EPOCH`(기본 "1").
+ * [runnerLanguages] = 설정 `RUNNER_LANGUAGES` 의 날것 값(러너의 같은 설정과 같은 값 — 쉼표 목록 · 조각의 앞뒤 공백을 뗀다 · 비면 `python` 하나).
+ * 값의 꼴은 보지 않는다 — 무엇을 채점할 수 있는지는 러너가 정본이다(러너가 켜지 않은 언어는 러너의 422 → 503 `runner_unavailable`).
  */
 class PracticeService(
     private val source: PracticeSourcePort,
@@ -29,15 +31,22 @@ class PracticeService(
     private val clock: Clock,
     private val requestLog: RequestLog,
     private val baselineEpoch: String = "1",
+    runnerLanguages: String = "python",
 ) {
     companion object {
         /** 제출 전체의 마감 = 받은 때 + `time_limit_seconds` + 이 값(baseline 과 judge 가 나눠 쓴다 — §20 지적 14) */
         val SUBMISSION_ALLOWANCE: Duration = Duration.ofSeconds(45)
         /** 러너의 준비 여유(§14 — 벽시계 상한 = `time_limit_seconds` + 이 값). judge 에 필요한 시간을 이것으로 잰다 */
         val RUNNER_PREPARATION: Duration = Duration.ofSeconds(10)
-        private const val SUPPORTED_LANGUAGE = "python"
+        private const val DEFAULT_LANGUAGE = "python"
         private val COMMIT_SHA = Regex("[0-9a-f]{40}")
+        /** 로그에 실어도 되는 러너의 까닭 — 낱말 꼴만(러너의 자유로운 글은 싣지 않는다 · §21 · §27 지적 5) */
+        private val REASON_WORD = Regex("[a-z0-9_]{1,64}")
     }
+
+    /** 제출을 받는 언어 — 목록에 없는 언어의 문제는 보이되 제출은 422 `language_not_supported` */
+    private val acceptedLanguages: Set<String> =
+        runnerLanguages.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet().ifEmpty { setOf(DEFAULT_LANGUAGE) }
 
     /** 제출을 받은 때 — 컨트롤러가 몸을 읽기 전에 잰다(몸을 읽고 푸는 시간이 마감 안에 든다 — §21) */
     fun receivedNow(): Instant = clock.instant()
@@ -163,7 +172,7 @@ class PracticeService(
             is PracticeOutcome.Done -> read.value
             is PracticeOutcome.Rejected -> return read
         }
-        if (problem.meta.language != SUPPORTED_LANGUAGE) {
+        if (problem.meta.language !in acceptedLanguages) {
             return rejected(requestId, "submit", PracticeRejection.LANGUAGE_NOT_SUPPORTED, "path=${problem.path} language=${problem.meta.language}")
         }
         if (problem.solution.isEmpty()) {
@@ -246,8 +255,9 @@ class PracticeService(
         }
         if (!isTrustworthy(verdict, expectedTests = null)) return untrustworthy(requestId, problem, RunMode.BASELINE, verdict)
         if (verdict.status != RunStatus.PASSED) {
-            // 러너가 준 reason · 메시지는 싣지 않는다(상태의 낱말만 · §21)
-            requestLog.log(requestId, "practice problem broken path=${problem.path} baseline=${verdict.status.wire}", "warning")
+            // 러너의 까닭은 낱말 꼴일 때만 싣는다(`build_failed` 등 — §27 지적 5). 자유로운 글 · 메시지는 싣지 않는다(§21)
+            val reasonWord = verdict.reason?.takeIf { REASON_WORD.matches(it) }?.let { " reason=$it" } ?: ""
+            requestLog.log(requestId, "practice problem broken path=${problem.path} baseline=${verdict.status.wire}$reasonWord", "warning")
             return PracticeOutcome.Rejected(PracticeRejection.PROBLEM_BROKEN, "모범 답안이 테스트를 통과하지 못했다: ${verdict.status.wire}")
         }
         val names = verdict.tests.map { it.name }
