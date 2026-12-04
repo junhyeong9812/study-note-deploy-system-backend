@@ -85,6 +85,52 @@ object PracticeFixtures {
 
     const val REAL_BINARY_SEARCH = "cs/algorithm/06-binary-search/practice/01-boundary-search"
     const val REAL_LRU = "cs/data-structure/10-lru-cache/practice/01-lru-cache"
+
+    // ── 다른 언어의 문제(명세 ⑭ §26 · §28 — Node 의 `node:test`) — 기본 자료에는 넣지 않는다(테스트가 [LANGUAGES_TOPIC] 에 넣는다) ──
+
+    const val LANGUAGES_TOPIC = "cs/algorithm/04-languages"
+    const val JAVASCRIPT = "$LANGUAGES_TOPIC/practice/01-mathutil-js"
+    const val TYPESCRIPT = "$LANGUAGES_TOPIC/practice/02-mathutil-ts"
+
+    /** 러너의 실제 답(`runner-answers/javascript-passed.json` · `typescript-passed.json`)의 테스트 이름 — `<테스트 파일>::<describe>::<test>` */
+    private val MATHUTIL_CASES = listOf("clamp::inside", "clamp::low", "clamp::high", "sumOfEvens::empty", "sumOfEvens::mixed", "sumOfEvens::negative")
+    val JAVASCRIPT_TESTS = MATHUTIL_CASES.map { "mathutil.test.mjs::$it" }
+    val TYPESCRIPT_TESTS = MATHUTIL_CASES.map { "mathutil.test.ts::$it" }
+
+    private fun nodeTest(importPath: String) = """
+        import { describe, test } from "node:test";
+        import assert from "node:assert/strict";
+        import { clamp, sumOfEvens } from "./$importPath";
+
+        describe("clamp", () => {  // $TESTS_MARK
+          test("inside", () => assert.equal(clamp(5, 0, 10), 5));
+          test("low", () => assert.equal(clamp(-1, 0, 10), 0));
+          test("high", () => assert.equal(clamp(11, 0, 10), 10));
+        });
+        describe("sumOfEvens", () => {
+          test("empty", () => assert.equal(sumOfEvens([]), 0));
+          test("mixed", () => assert.equal(sumOfEvens([1, 2, 3, 4]), 6));
+          test("negative", () => assert.equal(sumOfEvens([-2, -3]), -2));
+        });
+    """.trimIndent() + "\n"
+
+    /** 맞는 꼴의 javascript 문제 — `tests/mathutil.test.mjs`(Node 가 줍는 무늬) */
+    fun javascriptProblem(): MutableMap<String, ByteArray> = linkedMapOf(
+        "problem.md" to "# 수 다루기\n$PROBLEM_MARK clamp · sumOfEvens 를 만든다.\n".toByteArray(),
+        "practice.json" to meta(language = "javascript", title = "수 다루기").toByteArray(),
+        "starter/mathutil.mjs" to "export function clamp(value, low, high) { throw new Error(\"not implemented\"); }  // $STARTER_MARK\nexport function sumOfEvens(values) { throw new Error(\"not implemented\"); }\n".toByteArray(),
+        "tests/mathutil.test.mjs" to nodeTest("mathutil.mjs").toByteArray(),
+        "solution/mathutil.mjs" to "export function clamp(value, low, high) { return Math.min(Math.max(value, low), high); }  // $SOLUTION_MARK\nexport function sumOfEvens(values) { return values.filter((value) => value % 2 === 0).reduce((total, value) => total + value, 0); }\n".toByteArray(),
+    )
+
+    /** 맞는 꼴의 typescript 문제 — `tests/mathutil.test.ts` */
+    fun typescriptProblem(): MutableMap<String, ByteArray> = linkedMapOf(
+        "problem.md" to "# 수 다루기(TypeScript)\n$PROBLEM_MARK clamp · sumOfEvens 를 만든다.\n".toByteArray(),
+        "practice.json" to meta(language = "typescript", title = "수 다루기(TypeScript)").toByteArray(),
+        "starter/mathutil.ts" to "export function clamp(value: number, low: number, high: number): number { throw new Error(\"not implemented\"); }  // $STARTER_MARK\nexport function sumOfEvens(values: number[]): number { throw new Error(\"not implemented\"); }\n".toByteArray(),
+        "tests/mathutil.test.ts" to nodeTest("mathutil.ts").toByteArray(),
+        "solution/mathutil.ts" to "export function clamp(value: number, low: number, high: number): number { return Math.min(Math.max(value, low), high); }  // $SOLUTION_MARK\nexport function sumOfEvens(values: number[]): number { return values.filter((value) => value % 2 === 0).reduce((total, value) => total + value, 0); }\n".toByteArray(),
+    )
 }
 
 /**
@@ -279,6 +325,14 @@ class FakeRunnerServer : AutoCloseable {
             "overwritten_paths" to overwritten, "runtime" to runtime, "notice" to "같은 프로세스 안의 조작은 막지 못한다",
         ))
 
+        /**
+         * 러너가 실제로 준 200 의 몸(`src/test/resources/practice/runner-answers/<이름>.json` — P7-1 리뷰 2차의 실측 · Node 26 · 러너의 상한 그대로):
+         * `javascript-passed` · `typescript-passed`(이름 = [PracticeFixtures.JAVASCRIPT_TESTS] · [PracticeFixtures.TYPESCRIPT_TESTS]) ·
+         * `typescript-build-failed`(`incomplete` · `build_failed` · 출력에 `TS2322`) · `javascript-tool-failed`(`incomplete` · `tool_failed`)
+         */
+        fun recordedAnswer(name: String): String =
+            String(requireNotNull(FakeRunnerServer::class.java.getResourceAsStream("/practice/runner-answers/$name.json")) { "자료 runner-answers/$name.json 이 없다" }.readAllBytes(), Charsets.UTF_8)
+
         fun defaultReply(call: FakeRunnerServer.Call): Reply = when (call.mode) {
             "baseline" -> Reply(200, verdict())
             else -> Reply(200, verdict(tests = (call.expectedTests ?: emptyList()).map { it to "passed" }))
@@ -300,6 +354,11 @@ class PracticeTestBed(
     val source: FakePracticeSource = FakePracticeSource().also(::installDefault),
     /** 가짜 대신 쓸 글 저장소(실제 git 의 `GitRepository`) — 주면 [source] 는 쓰이지 않는다 */
     sourcePort: PracticeSourcePort? = null,
+    /**
+     * 설정 `RUNNER_LANGUAGES` 의 날것 값(받는 언어 — 명세 ⑭ §26 backend). null 이면 그 인자를 주지 않는다(설정이 없는 앱과 같다).
+     * 서비스의 생성자 인자 `runnerLanguages: String` 으로 넘긴다 — 이름으로 찾아 부른다(그 인자가 아직 없어도 다른 테스트가 컴파일되게 · 없으면 단언의 실패).
+     */
+    runnerLanguages: String? = null,
 ) : AutoCloseable {
     companion object {
         val NOW: Instant = Instant.parse("2026-12-02T03:00:00Z")
@@ -321,7 +380,24 @@ class PracticeTestBed(
     val runner = FakeRunnerServer()
     val ownerMade: Long = NOW.minusSeconds(3600).toEpochMilli()
     val client = PracticeRunnerClient(runnerUrl ?: runner.url, runnerSecret, ObjectMapper(), clock)
-    val service = PracticeService(sourcePort ?: source, client, records, clock, logs.requestLog, baselineEpoch)
+    val service = if (runnerLanguages == null) PracticeService(sourcePort ?: source, client, records, clock, logs.requestLog, baselineEpoch)
+        else serviceWithLanguages(mapOf("source" to (sourcePort ?: source), "runner" to client, "records" to records, "clock" to clock,
+            "requestLog" to logs.requestLog, "baselineEpoch" to baselineEpoch, "runnerLanguages" to runnerLanguages))
+
+    /** [arguments] 의 이름으로 생성자를 부른다 — `runnerLanguages` 인자가 있는 생성자가 없으면 AssertionError(빨강의 까닭이 보이게) */
+    private fun serviceWithLanguages(arguments: Map<String, Any>): PracticeService {
+        val constructor = PracticeService::class.constructors.firstOrNull { candidate -> candidate.parameters.any { it.name == "runnerLanguages" } }
+            ?: run {
+                close()
+                throw AssertionError("PracticeService 에 받는 언어의 자리가 없다 — 생성자 인자 runnerLanguages: String(설정 RUNNER_LANGUAGES 의 날것 값)")
+            }
+        val missing = constructor.parameters.filter { !it.isOptional && it.name !in arguments }
+        if (missing.isNotEmpty()) {
+            close()
+            throw AssertionError("PracticeService 생성자에 이 시험대가 모르는 인자가 있다: ${missing.map { it.name }}")
+        }
+        return constructor.callBy(constructor.parameters.filter { it.name in arguments }.associateWith { arguments.getValue(it.name!!) })
+    }
     val mockMvc: MockMvc = MockMvcBuilders
         .standaloneSetup(PracticeController(service, logs.requestLog, OwnerJudge(OWNER_SECRET, clock, logs.requestLog)))
         .setControllerAdvice(GlobalErrorHandler(logs.requestLog)).build()

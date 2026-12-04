@@ -1,0 +1,11 @@
+{
+ "duration_seconds": 0.944035787,
+ "notice": "통과는 결과 파일(JUnit XML)의 테스트 이름이 기대 목록과 정확히 같고 전부 통과이며 테스트 도구가 실패 없이 끝났을 때만이다. 러너는 정직한 풀이와 실수를 가르고, 파일로 테스트 도구를 가리는 길(테스트 파일 · package.json · tsconfig.json · node_modules)과 실행 중에 테스트 파일을 고치는 길을 막는다. 테스트와 풀이가 한 실행 안에서 도는 한, 일부러 결과를 지어내는 코드(node:assert 바꾸기 · 결과 파일을 직접 쓰고 테스트 도구를 끝내기)는 막지 못한다.",
+ "output": "mathutil.ts(2,81): error TS2322: Type 'number' is not assignable to type 'string'.\nrunner: 타입 검사(tsc)가 종료 코드 1 로 끝났다 — 테스트를 돌리지 않는다\n",
+ "output_truncated": false,
+ "overwritten_paths": [],
+ "reason": "build_failed",
+ "runtime": "runc",
+ "status": "incomplete",
+ "tests": []
+}

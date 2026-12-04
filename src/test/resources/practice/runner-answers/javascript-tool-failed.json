@@ -1,0 +1,18 @@
+{
+ "duration_seconds": 0.749670718,
+ "notice": "통과는 결과 파일(JUnit XML)의 테스트 이름이 기대 목록과 정확히 같고 전부 통과이며 테스트 도구가 실패 없이 끝났을 때만이다. 러너는 정직한 풀이와 실수를 가르고, 파일로 테스트 도구를 가리는 길(테스트 파일 · package.json · tsconfig.json · node_modules)과 실행 중에 테스트 파일을 고치는 길을 막는다. 테스트와 풀이가 한 실행 안에서 도는 한, 일부러 결과를 지어내는 코드(node:assert 바꾸기 · 결과 파일을 직접 쓰고 테스트 도구를 끝내기)는 막지 못한다.",
+ "output": "▶ g\n  ✔ x (0.970892ms)\n✖ g (3.211576ms)\nℹ tests 1\nℹ suites 1\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 144.948231\n\n✖ failing tests:\n\ntest at a.test.mjs:2:1\n✖ g (3.211576ms)\n  Error: af\n      at SuiteContext.<anonymous> (file:///work/src/a.test.mjs:2:43)\n      at TestHook.runInAsyncScope (node:internal/test_runner/test:897:14)\n      at TestHook.run (node:internal/test_runner/test:1447:25)\n      at TestHook.run (node:internal/test_runner/test:1802:18)\n      at TestHook.run (node:internal/util:581:20)\n      at Suite.runHook (node:internal/test_runner/test:1334:20)\n      at node:internal/test_runner/test:1928:38\n      at node:internal/util:581:20\n      at Suite.run (node:internal/test_runner/test:1951:13)\n      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:358:3)\n",
+ "output_truncated": false,
+ "overwritten_paths": [],
+ "reason": "tool_failed",
+ "runtime": "runc",
+ "status": "incomplete",
+ "tests": [
+  {
+   "duration_seconds": 0.000971,
+   "message": "",
+   "name": "a.test.mjs::g::x",
+   "outcome": "passed"
+  }
+ ]
+}

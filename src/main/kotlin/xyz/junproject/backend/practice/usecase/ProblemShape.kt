@@ -44,8 +44,16 @@ object ProblemShape {
         .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
         .build()
-    /** python 문제의 테스트 파일 — `tests/` 아래 어느 깊이든 이름이 `test_*.py`(§10 "Python 의 기본" · 검사기와 같은 눈 — §22) */
-    private val PYTHON_TEST_FILE = Regex("test_[^/]*\\.py")
+    /**
+     * 언어마다 테스트 파일의 이름(마지막 조각) — `tests/` 아래 어느 깊이든 하나 이상(§10 "Python 의 기본" · §22 · §26 backend).
+     * python = `test_*.py`(검사기와 같은 눈) · javascript = `*.test.{js,mjs,cjs}` · typescript = `*.test.{ts,mts,cts}`(Node 가 줍는 무늬).
+     * 표에 없는 언어는 이 규칙이 없다.
+     */
+    private val TEST_FILE_NAMES = mapOf(
+        "python" to (Regex("test_[^/]*\\.py") to "test_*.py"),
+        "javascript" to (Regex("[^/]+\\.test\\.(js|mjs|cjs)") to "*.test.js · *.test.mjs · *.test.cjs"),
+        "typescript" to (Regex("[^/]+\\.test\\.(ts|mts|cts)") to "*.test.ts · *.test.mts · *.test.cts"),
+    )
 
     private fun defect(word: String, detail: String) = ProblemReading.Defective(word, detail)
 
@@ -95,8 +103,10 @@ object ProblemShape {
             return defect("bad_practice_json", "practice.json: ${invalid.message}")
         }
         if (meta.kind == "design" && solution.isEmpty()) return defect("design_without_solution", "설계 문제(kind design)에는 solution/ 이 있어야 한다")
-        if (meta.language == "python" && tests.none { PYTHON_TEST_FILE.matches(it.path.substringAfterLast('/')) }) {
-            return defect("no_python_test_file", "python 문제의 tests/ 아래에 test_*.py 가 없다")
+        TEST_FILE_NAMES[meta.language]?.let { (name, shown) ->
+            if (tests.none { name.matches(it.path.substringAfterLast('/')) }) {
+                return defect("no_${meta.language}_test_file", "${meta.language} 문제의 tests/ 아래에 $shown 가 없다")
+            }
         }
 
         fun files(group: List<TreeEntry>, prefix: String) =

@@ -1,0 +1,170 @@
+package xyz.junproject.backend.practice.api
+
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import xyz.junproject.backend.practice.FakeRunnerServer
+import xyz.junproject.backend.practice.FakeRunnerServer.Companion.recordedAnswer
+import xyz.junproject.backend.practice.PracticeFixtures
+import xyz.junproject.backend.practice.PracticeFixtures.BASE_TESTS
+import xyz.junproject.backend.practice.PracticeFixtures.HEAD
+import xyz.junproject.backend.practice.PracticeFixtures.JAVASCRIPT
+import xyz.junproject.backend.practice.PracticeFixtures.JAVASCRIPT_TESTS
+import xyz.junproject.backend.practice.PracticeFixtures.LANGUAGES_TOPIC
+import xyz.junproject.backend.practice.PracticeFixtures.SUM
+import xyz.junproject.backend.practice.PracticeFixtures.TYPESCRIPT
+import xyz.junproject.backend.practice.PracticeFixtures.TYPESCRIPT_TESTS
+import xyz.junproject.backend.practice.PracticeTestBed
+
+/**
+ * 받는 언어(명세 ⑭ §26 "backend: 받는 언어를 집합으로(러너가 켠 언어와 맞춘다 — 설정)" · §28 설정):
+ * - 설정 `RUNNER_LANGUAGES`(러너의 같은 이름의 설정과 같은 값 — 쉼표 목록 · 조각의 앞뒤 공백은 뗀다 · 없거나 비면 `python` 하나).
+ * - 그 밖의 언어인 문제는 목록 · 문제 읽기에는 보이되 제출은 422 `language_not_supported`(러너를 부르지 않는다).
+ * - 러너에 가는 몸의 `language` 는 문제의 `practice.json` 의 값 그대로(baseline · judge 모두).
+ * - backend 는 받는데 러너가 켜지 않았으면 러너가 422 `invalid_input` · `bad_language` — 지금의 길(러너의 422 가 `rejected` 가 아니면 못 씀)대로
+ *   503 `runner_unavailable` · 기록 · baseline 저장 없음(조용히 통과 · 실패로 적지 않는다).
+ */
+class PracticeLanguagesTest {
+    private val beds = mutableListOf<PracticeTestBed>()
+    @AfterEach fun close() = beds.forEach { it.close() }
+
+    private fun newBed(runnerLanguages: String? = null) = PracticeTestBed(runnerLanguages = runnerLanguages).also { bed ->
+        beds += bed
+        bed.source.putProblem(JAVASCRIPT, PracticeFixtures.javascriptProblem())
+        bed.source.putProblem(TYPESCRIPT, PracticeFixtures.typescriptProblem())
+    }
+
+    private val javascriptAnswer = listOf("mathutil.mjs" to "export function clamp(value, low, high) { return Math.min(Math.max(value, low), high); }\nexport function sumOfEvens(values) { return 0; }\n")
+    private val typescriptAnswer = listOf("mathutil.ts" to "export function clamp(value: number, low: number, high: number): number { return value; }\nexport function sumOfEvens(values: number[]): number { return 0; }\n")
+
+    /** baseline 에는 그 언어의 러너가 실제로 준 통과의 몸으로 답한다(judge 는 기본 — 기대 목록 전부 통과) */
+    private fun answerBaselineWithRecorded(bed: PracticeTestBed) {
+        bed.runner.reply = { call ->
+            when {
+                call.mode != "baseline" -> FakeRunnerServer.defaultReply(call)
+                call.json["language"] == "javascript" -> FakeRunnerServer.Reply(200, recordedAnswer("javascript-passed"))
+                call.json["language"] == "typescript" -> FakeRunnerServer.Reply(200, recordedAnswer("typescript-passed"))
+                else -> FakeRunnerServer.defaultReply(call)
+            }
+        }
+    }
+
+    private fun assertNotSupported(bed: PracticeTestBed, path: String, files: List<Pair<String, String>>, what: String) {
+        val callsBefore = bed.runner.calls.size
+        val response = bed.submit(path = path, files = files)
+        assertEquals(422, response.status, "$what: ${response.contentAsString}")
+        assertEquals("language_not_supported", bed.errorCode(response), what)
+        assertEquals(callsBefore, bed.runner.calls.size, "$what: 받지 않는 언어인데 러너를 불렀다")
+    }
+
+    // 지키는 줄: §26 "backend: 받는 언어를 집합으로 — 설정" · 계약 4 "러너에 보내는 요청의 language 는 문제의 언어 그대로"
+    @Test
+    fun `RUNNER_LANGUAGES 에 든 언어의 문제는 받고 러너에 그 언어 그대로 간다`() {
+        val bed = newBed(runnerLanguages = "python,javascript,typescript")
+        answerBaselineWithRecorded(bed)
+
+        val javascript = bed.submit(path = JAVASCRIPT, files = javascriptAnswer)
+        assertEquals(200, javascript.status, javascript.contentAsString)
+        assertEquals("passed", bed.data(javascript)["status"])
+        assertEquals(listOf("baseline", "judge"), bed.runner.modes())
+        bed.runner.calls.forEach { call -> assertEquals("javascript", call.json["language"], "${call.mode}: 러너에 간 language") }
+        assertEquals(setOf("mathutil.test.mjs"), bed.runner.calls[0].decoded("tests").keys, "baseline 의 tests 는 글 저장소의 tests/")
+        assertEquals(setOf("mathutil.mjs"), bed.runner.calls[0].decoded("files").keys, "baseline 의 files 는 solution/")
+        assertEquals(JAVASCRIPT_TESTS, bed.runner.calls[1].expectedTests, "judge 의 기대 목록은 baseline 의 이름")
+        assertEquals(JAVASCRIPT_TESTS, bed.records.baselines[Triple(JAVASCRIPT, HEAD, "1")])
+
+        val typescript = bed.submit(path = TYPESCRIPT, files = typescriptAnswer)
+        assertEquals(200, typescript.status, typescript.contentAsString)
+        assertEquals(listOf("baseline", "judge"), bed.runner.calls.drop(2).map { it.mode })
+        bed.runner.calls.drop(2).forEach { call -> assertEquals("typescript", call.json["language"], "${call.mode}: 러너에 간 language") }
+        assertEquals(TYPESCRIPT_TESTS, bed.runner.calls[3].expectedTests)
+
+        // python 은 그대로
+        val python = bed.submit()
+        assertEquals(200, python.status, python.contentAsString)
+        assertEquals(listOf("python", "python"), bed.runner.calls.drop(4).map { it.json["language"] })
+        assertEquals(3, bed.records.submissions.size)
+    }
+
+    // 지키는 줄: §28 "RUNNER_LANGUAGES … 조각의 앞뒤 공백은 뗀다"(러너와 같은 읽기) · 계약 1 "그 밖의 언어인 문제는 목록 · 문제 읽기에는 보이되 제출은 422"
+    @Test
+    fun `조각의 앞뒤 공백은 떼고 목록에 없는 언어의 문제는 보이되 제출은 422 language_not_supported 다`() {
+        val bed = newBed(runnerLanguages = " python , javascript ")
+        answerBaselineWithRecorded(bed)
+        val javascript = bed.submit(path = JAVASCRIPT, files = javascriptAnswer)
+        assertEquals(200, javascript.status, javascript.contentAsString)
+        assertEquals(200, bed.submit().status)
+
+        // typescript 는 받지 않는다 — 목록 · 문제 읽기(주인 · 방문자)에는 그대로 보인다
+        @Suppress("UNCHECKED_CAST")
+        val listed = (bed.data(bed.problems(LANGUAGES_TOPIC))["problems"] as List<Map<String, Any?>>).associate { it["path"] to it["language"] }
+        assertEquals(mapOf(JAVASCRIPT to "javascript", TYPESCRIPT to "typescript"), listed)
+        assertEquals(200, bed.problem(TYPESCRIPT, owner = true).status)
+        assertEquals(200, bed.problem(TYPESCRIPT).status)
+        assertNotSupported(bed, TYPESCRIPT, typescriptAnswer, "typescript")
+    }
+
+    // 지키는 줄: §28 "RUNNER_LANGUAGES 가 없거나 비면 python 하나"
+    @Test
+    fun `RUNNER_LANGUAGES 가 비었거나 공백뿐이면 python 하나다`() {
+        listOf("", "   ").forEach { value ->
+            val bed = newBed(runnerLanguages = value)
+            assertEquals(200, bed.submit().status, "'$value': python 을 받지 않았다")
+            assertNotSupported(bed, JAVASCRIPT, javascriptAnswer, "'$value' javascript")
+            assertNotSupported(bed, TYPESCRIPT, typescriptAnswer, "'$value' typescript")
+        }
+    }
+
+    // 지키는 줄: 계약 1 "받는 언어의 집합" — python 도 집합의 한 원소다(러너가 python 을 켜지 않은 설정과 맞춘다)
+    @Test
+    fun `python 을 목록에 넣지 않으면 python 문제도 422 language_not_supported 다`() {
+        val bed = newBed(runnerLanguages = "javascript,typescript")
+        assertNotSupported(bed, SUM, listOf("sum.py" to "def add(a, b):\n    return a + b\n"), "python")
+        answerBaselineWithRecorded(bed)
+        assertEquals(200, bed.submit(path = TYPESCRIPT, files = typescriptAnswer).status)
+    }
+
+    // 지키는 줄: §28 "없으면 python 하나" — 설정이 없는 앱(지금의 생성자)은 지금 그대로 python 만 받는다(지금도 초록)
+    @Test
+    fun `설정을 주지 않은 서비스는 python 하나만 받는다`() {
+        val bed = newBed()
+        assertNotSupported(bed, JAVASCRIPT, javascriptAnswer, "javascript")
+        assertNotSupported(bed, TYPESCRIPT, typescriptAnswer, "typescript")
+        assertEquals(200, bed.submit().status)
+        assertEquals(listOf("python", "python"), bed.runner.calls.map { it.json["language"] })
+    }
+
+    // 지키는 줄: 계약 1 "backend 는 받는데 러너가 켜지 않았으면 러너가 422 bad_language — 지금의 길대로(조용히 삼키지 않는다)".
+    // python 으로 본다(지금도 초록 — 러너의 422 invalid_input 은 rejected 가 아니라 못 씀).
+    @Test
+    fun `러너가 그 언어를 켜지 않아 422 bad_language 로 답하면 503 runner_unavailable 이고 기록 저장하지 않는다`() {
+        val badLanguage = FakeRunnerServer.Reply(422, """{"status":"invalid_input","reason":"bad_language"}""")
+        val bed = newBed()
+        bed.runner.reply = { badLanguage }
+        val atBaseline = bed.submit()
+        assertEquals(503, atBaseline.status, atBaseline.contentAsString)
+        assertEquals("runner_unavailable", bed.errorCode(atBaseline))
+        assertEquals(listOf("baseline"), bed.runner.modes(), "baseline 이 못 쓴 답인데 judge 를 불렀다")
+        assertTrue(bed.records.baselines.isEmpty(), "못 쓴 답의 baseline 을 저장했다")
+
+        bed.records.baselines[Triple(SUM, HEAD, "1")] = BASE_TESTS
+        val atJudge = bed.submit()
+        assertEquals(503, atJudge.status, atJudge.contentAsString)
+        assertEquals("runner_unavailable", bed.errorCode(atJudge))
+        assertTrue(bed.records.submissions.isEmpty(), "못 쓴 답을 기록했다: ${bed.records.submissions.map { it.status }}")
+        assertFalse(atJudge.contentAsString.contains("problem_broken"), "러너의 설정 어긋남을 문제의 탈로 보았다")
+    }
+
+    // 지키는 줄: 같은 줄 — backend 가 받는 javascript 를 러너가 켜지 않은 경우(운영의 어긋남)
+    @Test
+    fun `backend 가 받는 javascript 를 러너가 켜지 않았으면 503 runner_unavailable 이고 기록 저장하지 않는다`() {
+        val bed = newBed(runnerLanguages = "python,javascript")
+        bed.runner.reply = { FakeRunnerServer.Reply(422, """{"status":"invalid_input","reason":"bad_language"}""") }
+        val response = bed.submit(path = JAVASCRIPT, files = javascriptAnswer)
+        assertEquals(503, response.status, response.contentAsString)
+        assertEquals("runner_unavailable", bed.errorCode(response))
+        assertEquals(listOf("baseline"), bed.runner.modes())
+        assertEquals("javascript", bed.runner.calls.single().json["language"])
+        assertTrue(bed.records.baselines.isEmpty() && bed.records.submissions.isEmpty())
+    }
+}

@@ -1,0 +1,48 @@
+{
+ "duration_seconds": 1.199143112,
+ "notice": "통과는 결과 파일(JUnit XML)의 테스트 이름이 기대 목록과 정확히 같고 전부 통과이며 테스트 도구가 실패 없이 끝났을 때만이다. 러너는 정직한 풀이와 실수를 가르고, 파일로 테스트 도구를 가리는 길(테스트 파일 · package.json · tsconfig.json · node_modules)과 실행 중에 테스트 파일을 고치는 길을 막는다. 테스트와 풀이가 한 실행 안에서 도는 한, 일부러 결과를 지어내는 코드(node:assert 바꾸기 · 결과 파일을 직접 쓰고 테스트 도구를 끝내기)는 막지 못한다.",
+ "output": "▶ clamp\n  ✔ inside (21.362513ms)\n  ✔ low (0.235298ms)\n  ✔ high (0.171007ms)\n✔ clamp (23.856836ms)\n▶ sumOfEvens\n  ✔ empty (0.274924ms)\n  ✔ mixed (0.216046ms)\n  ✔ negative (0.131446ms)\n✔ sumOfEvens (1.000959ms)\nℹ tests 6\nℹ suites 2\nℹ pass 6\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 227.35318\n",
+ "output_truncated": false,
+ "overwritten_paths": [],
+ "reason": "",
+ "runtime": "runc",
+ "status": "passed",
+ "tests": [
+  {
+   "duration_seconds": 0.021363,
+   "message": "",
+   "name": "mathutil.test.ts::clamp::inside",
+   "outcome": "passed"
+  },
+  {
+   "duration_seconds": 0.000235,
+   "message": "",
+   "name": "mathutil.test.ts::clamp::low",
+   "outcome": "passed"
+  },
+  {
+   "duration_seconds": 0.000171,
+   "message": "",
+   "name": "mathutil.test.ts::clamp::high",
+   "outcome": "passed"
+  },
+  {
+   "duration_seconds": 0.000275,
+   "message": "",
+   "name": "mathutil.test.ts::sumOfEvens::empty",
+   "outcome": "passed"
+  },
+  {
+   "duration_seconds": 0.000216,
+   "message": "",
+   "name": "mathutil.test.ts::sumOfEvens::mixed",
+   "outcome": "passed"
+  },
+  {
+   "duration_seconds": 0.000131,
+   "message": "",
+   "name": "mathutil.test.ts::sumOfEvens::negative",
+   "outcome": "passed"
+  }
+ ]
+}
