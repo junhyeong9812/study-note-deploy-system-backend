@@ -260,7 +260,7 @@ class PracticeService(
         if (verdict.status != RunStatus.PASSED) {
             // 러너의 까닭은 낱말 꼴일 때만 싣는다(`build_failed` 등 — §27 지적 5) · rejected 면 거절된 경로들. 자유로운 글 · 메시지는 싣지 않는다(§21)
             val reasonWord = verdict.reason?.takeIf { REASON_WORD.matches(it) }?.let { " reason=$it" } ?: ""
-            requestLog.log(requestId, "practice problem broken path=${problem.path} baseline=${verdict.status.wire}$reasonWord${rejectedPathsField(verdict.rejectedPaths)}", "warning")
+            requestLog.log(requestId, "practice problem broken path=${problem.path} baseline=${verdict.status.wire}$reasonWord${if (verdict.status == RunStatus.REJECTED) rejectedPathsField(verdict.rejectedPaths) else ""}", "warning")
             return PracticeOutcome.Rejected(PracticeRejection.PROBLEM_BROKEN, "모범 답안이 테스트를 통과하지 못했다: ${verdict.status.wire}")
         }
         val names = verdict.tests.map { it.name }
@@ -296,13 +296,13 @@ class PracticeService(
     private fun withoutNul(text: String): String = text.replace('\u0000', '\uFFFD')
 
     /**
-     * baseline 의 WARN 에 붙일 거절된 경로들(러너가 준 차례 · 처음 [LOGGED_REJECTED_PATHS]개 · 넘으면 남은 수) — 없으면 빈 글.
-     * 러너가 준 글자라 제어 문자는 `\uXXXX` 로 적어 로그 한 줄을 지어내지 못하게 하고, 경로 하나는 [LOGGED_PATH_CHARS]자까지(넘으면 `…`).
+     * baseline 이 `rejected` 일 때 WARN 에 붙일 거절된 경로들(러너가 준 차례 · 처음 [LOGGED_REJECTED_PATHS]개 · 넘으면 남은 수) — 없으면 빈 글.
+     * 러너가 준 글자라 제어 문자와 줄 구분 문자(U+2028 · U+2029)는 `\uXXXX` 로 적어 로그 한 줄을 지어내지 못하게 하고, 경로 하나는 [LOGGED_PATH_CHARS]자까지(넘으면 `…`).
      */
     private fun rejectedPathsField(paths: List<String>): String {
         if (paths.isEmpty()) return ""
         val shown = paths.take(LOGGED_REJECTED_PATHS).joinToString(",") { path ->
-            val escaped = path.map { char -> if (char.isISOControl()) "\\u%04x".format(char.code) else char.toString() }.joinToString("")
+            val escaped = path.map { char -> if (char.isISOControl() || char == '\u2028' || char == '\u2029') "\\u%04x".format(char.code) else char.toString() }.joinToString("")
             if (escaped.length > LOGGED_PATH_CHARS) escaped.take(LOGGED_PATH_CHARS) + "…" else escaped
         }
         val more = paths.size - LOGGED_REJECTED_PATHS
