@@ -137,15 +137,18 @@ class PracticeRunnerReasonTest {
         assertTrue(long.contains(" more=490"), "남은 수가 없다: ${long.takeLast(200)}")
         assertTrue(long.length < 2_000, "줄이 너무 길다: ${long.length}자")
 
-        // 줄바꿈 · 캐리지 리턴 · 공백이 든 거짓 답 — 그 한 줄 안에 있고 다른 줄로 시작하는 글이 생기지 않는다
-        val forged = listOf("a b.mjs", "evil\nWARN req-forged:backend:practice problem forged-line", "cr\rINFO forged-cr", "tab\there\u0000nul")
+        // 줄바꿈 · 캐리지 리턴 · 공백 · 유니코드의 줄 구분(U+2028) · 문단 구분(U+2029)이 든 거짓 답 — 그 한 줄 안에 있고 다른 줄로 시작하는 글이 생기지 않는다
+        // (U+2028 · U+2029 는 ISO 제어 문자가 아니지만 일부 로그 처리기가 새 줄로 읽는다 — 재점검의 반영 12-04)
+        val forged = listOf("a b.mjs", "evil\nWARN req-forged:backend:practice problem forged-line", "cr\rINFO forged-cr", "tab\there\u0000nul",
+            "ls WARN forged-ls", "ps WARN forged-ps")
         val hostile = newBed(runnerLanguages = "python,javascript")
         hostile.runner.reply = { rejectedReply(forged) }
         assertEquals(502, hostile.submit(path = JAVASCRIPT, files = listOf("mathutil.mjs" to "export const x = 1;\n")).status)
         val single = brokenWarnings(hostile).single()
         assertTrue(single.contains("rejected_paths="), single)
-        assertFalse(hostile.logs.lines.any { line -> line.contains('\n') || line.contains('\r') || line.contains('\u0000') },
-            "로그 한 줄 안에 줄바꿈 · CR · NUL 이 있다: ${hostile.logs.lines.filter { it.contains('\n') || it.contains('\r') }}")
+        val lineBreaking = listOf('\n', '\r', '\u0000', ' ', ' ')
+        assertFalse(hostile.logs.lines.any { line -> lineBreaking.any { it in line } },
+            "로그 한 줄 안에 줄바꿈 · CR · NUL · U+2028 · U+2029 가 날것으로 있다: ${hostile.logs.lines.filter { line -> lineBreaking.any { it in line } }}")
         assertTrue(hostile.logs.lines.none { it.contains("forged-line") || it.contains("forged-cr") } || listOf("forged-line", "forged-cr").all { mark ->
             hostile.logs.lines.filter { it.contains(mark) } == listOf(single) }, "지어낸 글이 WARN 밖의 줄에 있다")
     }
