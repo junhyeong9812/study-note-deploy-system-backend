@@ -152,6 +152,13 @@ class QuizService(
 
         /** 실습 폴더(주제 폴더 안의 `practice/`)와 그 아래는 주제가 아니다 — 주제 경로는 폴더뿐이라 끝에 `/` 를 붙여 모든 마디를 폴더로 본다 */
         fun isTopicPath(value: String): Boolean = TOPIC_PATH.matches(value) && !PathGuard.isPracticePath("$value/")
+
+        /**
+         * 지금 질문의 시도인가 — 같은 번호 · 같은 해시일 때만. 해시만으로 짝짓지 않는다(번호가 바뀐 같은 글은 옛 기록).
+         * 질문 목록의 상태와 학습 경로의 주제 상태가 이 한 판정을 함께 쓴다
+         */
+        fun isCurrentAttempt(question: QuizQuestion, attempt: AttemptSummary): Boolean =
+            attempt.questionNumber == question.number && attempt.questionHash == question.hash
     }
 
     private val newVisitorLock = Any()
@@ -283,9 +290,9 @@ class QuizService(
 
     // ── 질문 목록 ──────────────────────────────────────────
 
-    /** 지금 질문(같은 번호 · 같은 해시)의 시도로만 상태를 계산한다 — 해시만으로 짝짓지 않는다(번호가 바뀐 같은 글은 옛 기록) */
+    /** 지금 질문([isCurrentAttempt])의 시도로만 상태를 계산한다. 같은 번호의 나머지는 옛 질문의 기록 */
     private fun statusOf(question: QuizQuestion, topicAttempts: List<AttemptSummary>): QuestionStatus {
-        val (current, outdated) = topicAttempts.filter { it.questionNumber == question.number }.partition { it.questionHash == question.hash }
+        val (current, outdated) = topicAttempts.filter { it.questionNumber == question.number }.partition { isCurrentAttempt(question, it) }
         val questionProgress = ReviewSchedule.progressOf(current.map { it.reviewed() })
         return QuestionStatus(current.isNotEmpty(), questionProgress, questionProgress.isDueOn(today()), outdated.isNotEmpty())
     }
