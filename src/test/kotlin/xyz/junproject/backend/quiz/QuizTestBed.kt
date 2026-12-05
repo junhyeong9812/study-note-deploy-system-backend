@@ -51,8 +51,9 @@ class FakeNoteSource : NoteSourcePort {
     var head: String = QuizContent.HEAD
     val current = linkedMapOf<String, String>()
     val history = linkedMapOf<Pair<String, String>, String>()
-    val reads = mutableListOf<String>()
-    val readsAt = mutableListOf<Pair<String, String>>()
+    /** 읽은 것 — 학습 경로의 계산이 여러 스레드에서 함께 읽어 스레드에 안전한 목록으로 둔다 */
+    val reads: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
+    val readsAt: MutableList<Pair<String, String>> = java.util.Collections.synchronizedList(mutableListOf())
 
     override fun allMarkdown(): List<String> = current.keys.sorted()
     /** 지금 판의 표시를 읽는 것의 장애 — 참이면 currentHead() 가 장애(없음이 아니다)로 실패한다 */

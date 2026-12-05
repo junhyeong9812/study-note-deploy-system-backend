@@ -239,6 +239,10 @@ class StudyProgressService(
     fun recentAttempts(requestId: String, presentedToken: String?, limit: Int): VisitorRead<List<AttemptSummary>> =
         readFor(requestId, presentedToken, "list recent attempts") { visitor -> records.recentAttemptsOf(visitor.id, limit) }
 
+    /** 질문 하나로 접은 시도 [limit] 줄까지(본문 없이) — 학습 경로의 주제 상태 · 이어서 공부 */
+    fun questionAttempts(requestId: String, presentedToken: String?, limit: Int): VisitorRead<List<QuestionAttempts>> =
+        readFor(requestId, presentedToken, "list question attempts summary") { visitor -> records.questionAttemptsOf(visitor.id, limit) }
+
     /** 스스로 고른 결과를 그 시도에 덧붙인다 — 모르는 방문자는 만들지 않는다 */
     fun grade(requestId: String, presentedToken: String?, attemptId: UUID, grade: Grade): GradeOutcome {
         val visitor = when (val lookup = identify(requestId, presentedToken)) {

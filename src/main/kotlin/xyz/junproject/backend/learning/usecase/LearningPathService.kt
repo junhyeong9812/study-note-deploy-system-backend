@@ -6,7 +6,7 @@ import xyz.junproject.backend.content.usecase.TreeService
 import xyz.junproject.backend.learning.domain.LearningPlan
 import xyz.junproject.backend.learning.domain.PlanGroup
 import xyz.junproject.backend.progress.domain.Grade
-import xyz.junproject.backend.progress.usecase.AttemptSummary
+import xyz.junproject.backend.progress.usecase.QuestionAttempts
 import xyz.junproject.backend.progress.usecase.StudyProgressService
 import xyz.junproject.backend.progress.usecase.VisitorRead
 import xyz.junproject.backend.quiz.domain.QuizQuestion
@@ -16,7 +16,9 @@ import xyz.junproject.backend.quiz.usecase.ProgressLoad
 import xyz.junproject.backend.quiz.usecase.QuizService
 import xyz.junproject.backend.shared.infra.RequestLog
 import java.io.FileNotFoundException
+import java.time.Clock
 import java.time.Duration
+import java.time.Instant
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
@@ -73,15 +75,23 @@ class LearningPathService(
     private val notes: NoteSourcePort,
     private val progress: StudyProgressService,
     private val requestLog: RequestLog,
-    /** 한 요청이 읽는 시도 줄 수의 상한 — 넘으면 최근 것부터(복습 목록과 같은 규칙) */
-    private val attemptReadLimit: Int = ATTEMPT_READ_LIMIT,
+    /** 실패를 쥐는 시간을 재는 시계 — 테스트가 바꾼다 */
+    private val clock: Clock = Clock.systemUTC(),
+    /** 계산이 실패하면 그 실패를 이만큼 쥔다(그동안의 요청은 글을 다시 읽지 않고 503 — 변경 이력 API 와 같은 꼴) */
+    private val failureHold: Duration = FAILURE_HOLD,
     /** 판 하나의 계산을 기다리는 상한 — 넘으면 503 content_unavailable(계산은 이어 돌고 다음 요청이 그 결과를 쓴다) */
     private val computeWait: Duration = COMPUTE_WAIT,
+    /** 질문 하나로 접은 시도의 줄 수 상한 — 넘으면 진행을 숨긴다(unavailable — 틀린 진행을 보이지 않는다) */
+    private val questionReadLimit: Int = QUESTION_READ_LIMIT,
 ) : AutoCloseable {
     companion object {
         /** 한 계산이 함께 띄우는 git 읽기의 수 */
         const val CONCURRENT_READS = 4
-        const val ATTEMPT_READ_LIMIT = 5_000
+        /** 접은 줄은 푼 질문(주제 · 번호 · 해시)의 수라 글 저장소의 질문 수(약 6,600)에 묶인다 — 이것은 안전선이다 */
+        const val QUESTION_READ_LIMIT = 50_000
+        /** 거절한 id 를 로그에 남기는 길이 */
+        const val LOGGED_ID_CHARS = 100
+        val FAILURE_HOLD: Duration = Duration.ofSeconds(5)
         val COMPUTE_WAIT: Duration = Duration.ofSeconds(20)
         /** 경로 id 의 길이 상한 */
         const val ID_MAX_CHARS = 256
@@ -101,12 +111,21 @@ class LearningPathService(
     /** 내용 저장소(git)를 읽지 못함 — "없음"과 다르다. 503 content_unavailable 로 답한다 */
     private class ContentUnavailable(cause: Throwable?) : RuntimeException(cause)
 
-    /** 판 하나의 계산 — 주제 → 질문 목록(null 이면 퀴즈 없음). 같은 판의 계산이 돌고 있으면 뒤에 온 요청은 그 결과를 기다린다 */
-    private class Calculation(val sha: String, val questions: CompletableFuture<Map<String, List<QuizQuestion>?>>)
+    /**
+     * 판 하나의 계산 — 주제 → 질문 목록(null 이면 퀴즈 없음). 같은 판의 계산이 돌고 있으면 뒤에 온 요청은 그 결과를 기다린다.
+     * 실패하면 [heldUntil] 까지 그 실패를 쥔다
+     */
+    private class Calculation(val sha: String) {
+        lateinit var questions: CompletableFuture<Map<String, List<QuizQuestion>?>>
+        @Volatile var heldUntil: Instant? = null
+    }
 
     private val calculationLock = Any()
 
-    /** 기억은 판 하나뿐 — 판이 바뀌면 통째로 바꾼다(옛 판이 메모리에 쌓이지 않는다). 실패한 계산은 기억하지 않는다 */
+    /**
+     * 기억은 판 하나뿐 — 판이 바뀌면 통째로 바꾼다(옛 판이 메모리에 쌓이지 않는다). 실패한 계산은 [failureHold] 동안만 쥐고 그 뒤에 다시 센다.
+     * 지금 트리의 판이 아닌 판(동기화 직전에 트리를 읽은 요청)의 계산은 기억하지 않는다 — 새 판의 기억을 밀어내지 않게
+     */
     @Volatile private var remembered: Calculation? = null
 
     /** 트리에 없는 영역의 WARN 을 남긴 판 — 판마다 한 번 */
@@ -159,21 +178,40 @@ class LearningPathService(
         return (QuizSplitter.split(questions, readAt(sha, "$topic/3-answer.md") ?: "") as? QuizSplitResult.Split)?.questions
     }
 
-    private fun startCalculation(sha: String, topics: List<String>): Calculation {
+    private fun startCalculation(requestId: String, sha: String, topics: List<String>): Calculation {
+        val calculation = Calculation(sha)
         val reads = topics.map { topic -> CompletableFuture.supplyAsync({ topic to questionsAt(sha, topic) }, readers) }
-        val all = CompletableFuture.allOf(*reads.toTypedArray()).thenApply { reads.associate { it.join() } }
-        return Calculation(sha, all)
+        // 실패를 쥐는 시각은 기다리는 요청이 실패를 보기 전에 적힌다(whenComplete 가 돌려준 것이 그 뒤에 끝난다)
+        calculation.questions = CompletableFuture.allOf(*reads.toTypedArray()).thenApply { reads.associate { it.join() } }
+            .whenComplete { _, failure ->
+                if (failure != null) {
+                    calculation.heldUntil = clock.instant().plus(failureHold)
+                    val cause = (failure.cause ?: failure).javaClass.simpleName
+                    requestLog.log(requestId, "learning questions calculation failed sha=$sha (held ${failureHold.toMillis()}ms): $cause", "warning")
+                }
+            }
+        return calculation
+    }
+
+    /** 기억한 계산을 쓸 수 있나 — 같은 판이고, 돌고 있거나 성공했거나 실패를 쥐는 동안 */
+    private fun usable(calculation: Calculation?, sha: String): Boolean {
+        if (calculation == null || calculation.sha != sha) return false
+        if (!calculation.questions.isCompletedExceptionally) return true
+        return calculation.heldUntil?.let { clock.instant().isBefore(it) } ?: true
     }
 
     /**
      * 그 판의 주제별 질문 — 기억한 것이 있으면 그것, 같은 판의 계산이 돌고 있으면 그것을 기다리고, 없으면 새로 센다.
      * 기다림은 [computeWait] 까지. 실패 · 시간 초과는 [ContentUnavailable]
      */
-    private fun questionsOf(layout: Layout): Map<String, List<QuizQuestion>?> {
+    private fun questionsOf(requestId: String, layout: Layout): Map<String, List<QuizQuestion>?> {
         val calculation = try {
+            // 지금 트리의 판 — 잠금 밖에서 읽는다(트리가 비어 있으면 git 을 띄운다)
+            val currentSha = treeService.get(requestId).commitSha
             synchronized(calculationLock) {
-                remembered?.takeIf { it.sha == layout.sha && !it.questions.isCompletedExceptionally }
-                    ?: startCalculation(layout.sha, layout.topics).also { remembered = it }
+                remembered?.takeIf { usable(it, layout.sha) } ?: startCalculation(requestId, layout.sha, layout.topics).also { started ->
+                    if (layout.sha == currentSha) remembered = started
+                }
             }
         } catch (error: Exception) {
             throw ContentUnavailable(error)     // 앱이 닫히는 중(읽기 스레드를 받지 않음)
@@ -190,34 +228,36 @@ class LearningPathService(
         }
     }
 
-    /** 이 방문자의 시도 — 최근 [attemptReadLimit] 줄까지(한 줄 더 읽어 잘렸는지 안다). 잘려도 진행은 loaded 그대로, WARN 한 줄 */
-    private fun attemptsOf(requestId: String, presentedToken: String?): Pair<ProgressLoad, List<AttemptSummary>> =
-        when (val read = progress.recentAttempts(requestId, presentedToken, attemptReadLimit + 1)) {
-            is VisitorRead.Read -> {
-                // 잘려 빠지는 시도는 남은 것보다 모두 옛것이다 — 남은 것에서 고른 "가장 최근에 채점된 시도"는 실제로도 가장 최근이라
-                // 잘림은 끝낸 주제를 끝내지 않은 것으로 볼 수는 있어도(덜 셈) 끝내지 않은 주제를 끝냈다고 하지는 않는다
-                if (read.value.size > attemptReadLimit) {
-                    requestLog.log(requestId, "learning paths attempts truncated limit=$attemptReadLimit", "warning")
-                }
-                ProgressLoad.LOADED to read.value.takeLast(attemptReadLimit)
+    /**
+     * 이 방문자의 시도를 질문 하나(주제 · 번호 · 해시)로 접어 읽는다 — 줄 수가 시도의 수가 아니라 푼 질문의 수라 상한이 걸리지 않는다.
+     * 그래도 [questionReadLimit] 을 넘으면(한 줄 더 읽어 안다) 진행을 숨긴다(unavailable · WARN) — 잘린 기록으로 틀린 진행을 보이지 않는다
+     */
+    private fun questionAttemptsOf(requestId: String, presentedToken: String?): Pair<ProgressLoad, List<QuestionAttempts>> =
+        when (val read = progress.questionAttempts(requestId, presentedToken, questionReadLimit + 1)) {
+            is VisitorRead.Read -> if (read.value.size > questionReadLimit) {
+                requestLog.log(requestId, "learning paths question attempts over limit=$questionReadLimit — progress hidden", "warning")
+                ProgressLoad.UNAVAILABLE to emptyList()
+            } else {
+                ProgressLoad.LOADED to read.value
             }
             VisitorRead.NoVisitor -> ProgressLoad.NONE to emptyList()
             VisitorRead.StorageUnavailable -> ProgressLoad.UNAVAILABLE to emptyList()
         }
 
     /**
-     * 주제 하나의 상태 — 지금 판의 질문마다 지금 질문의 시도([QuizService.isCurrentAttempt] — 같은 번호 · 같은 해시)만 본다.
-     * 답함 = 그 시도가 있음, 맞음 = 그 가운데 가장 최근에 채점된 시도가 맞음. completed = 모든 질문이 맞음, in_progress = 답한 질문이 있음
+     * 주제 하나의 상태 — 지금 판의 질문마다 지금 질문의 접은 줄([QuizService.isCurrentAttempt] — 같은 번호 · 같은 해시)만 본다.
+     * 답함 = 그 줄이 있음, 맞음 = 그 줄의 마지막 채점(채점된 시도 가운데 가장 나중에 낸 것)이 맞음.
+     * completed = 모든 질문이 맞음, in_progress = 답한 질문이 있음
      */
-    private fun topicProgress(topic: String, questions: List<QuizQuestion>?, topicAttempts: List<AttemptSummary>): TopicProgress {
+    private fun topicProgress(topic: String, questions: List<QuizQuestion>?, topicRows: List<QuestionAttempts>): TopicProgress {
         val name = topic.substringAfterLast('/')
         if (questions == null) return TopicProgress(topic, name, TopicState.NO_QUIZ, 0, 0, 0)
         var answered = 0
         var correct = 0
         questions.forEach { question ->
-            val current = topicAttempts.filter { QuizService.isCurrentAttempt(question, it) }
-            if (current.isNotEmpty()) answered += 1
-            if (current.filter { it.grade != null }.maxByOrNull { it.submittedAt }?.grade == Grade.CORRECT) correct += 1
+            val row = topicRows.firstOrNull { QuizService.isCurrentAttempt(question, it.questionNumber, it.questionHash) } ?: return@forEach
+            answered += 1
+            if (row.lastGrade == Grade.CORRECT) correct += 1
         }
         val state = when {
             questions.isNotEmpty() && correct == questions.size -> TopicState.COMPLETED
@@ -227,18 +267,19 @@ class LearningPathService(
         return TopicProgress(topic, name, state, questions.size, answered, correct)
     }
 
-    private fun pathProgress(area: AreaTopics, questions: Map<String, List<QuizQuestion>?>, byTopic: Map<String, List<AttemptSummary>>) =
+    private fun pathProgress(area: AreaTopics, questions: Map<String, List<QuizQuestion>?>, byTopic: Map<String, List<QuestionAttempts>>) =
         PathProgress(area.id, area.name, area.topics.map { topic -> topicProgress(topic, questions[topic], byTopic[topic].orEmpty()) })
 
     /**
-     * 이어서 공부 — 가장 최근에 시도한(옛 판의 시도여도) 주제가 속한 경로의 다음 주제. 그 경로가 다 끝났으면 설정의 차례에서 그 뒤로 가며
-     * 다음 주제가 있는 첫 경로(병행 묶음 — Part 0 — 의 경로는 뒤따라가는 후보가 아니다). 경로 밖의 주제 · 끝까지 없음 · 기록 없음은 null
+     * 이어서 공부 — 경로 안의 주제 가운데 가장 최근에 시도한(옛 판의 시도여도) 주제가 속한 경로의 다음 주제. 경로 밖(playground · 옛 컬렉션 ·
+     * 영역 아래 더 깊은 폴더)의 시도는 건너뛴다. 그 경로가 다 끝났으면 설정의 차례에서 그 뒤로 가며 다음 주제가 있는 첫 경로
+     * (병행 묶음 — Part 0 — 의 경로는 뒤따라가는 후보가 아니다). 경로 안의 기록이 없거나 뒤따를 미완료 경로가 없으면 null
      */
-    private fun resumeOf(groups: List<GroupProgress>, attempts: List<AttemptSummary>): Resume? {
-        val latest = attempts.maxByOrNull { it.submittedAt } ?: return null
+    private fun resumeOf(groups: List<GroupProgress>, rows: List<QuestionAttempts>): Resume? {
         val ordered = groups.flatMap { group -> group.paths.map { path -> group to path } }
-        val start = ordered.indexOfFirst { (_, path) -> latest.topicPath.startsWith("${path.id}/") }
-        if (start < 0) return null
+        val pathOfTopic = ordered.flatMap { (_, path) -> path.topics.map { it.topic to path.id } }.toMap()
+        val latest = rows.filter { it.topicPath in pathOfTopic }.maxByOrNull { it.lastSubmittedAt } ?: return null
+        val start = ordered.indexOfFirst { (_, path) -> path.id == pathOfTopic.getValue(latest.topicPath) }
         ordered[start].second.let { path -> path.nextTopic?.let { return Resume(path.id, it) } }
         return ordered.drop(start + 1).firstNotNullOfOrNull { (group, path) ->
             path.nextTopic?.takeIf { !group.parallel }?.let { Resume(path.id, it) }
@@ -253,16 +294,16 @@ class LearningPathService(
     /** 경로 목록 — 묶음(Part) → 경로의 수 · 다음 주제, 그리고 이어서 공부 */
     fun paths(requestId: String, presentedToken: String?): LearningOutcome<PathList> {
         val (layout, questions) = try {
-            layout(requestId).let { layout -> layout to questionsOf(layout) }
+            layout(requestId).let { layout -> layout to questionsOf(requestId, layout) }
         } catch (failure: ContentUnavailable) {
             return contentFailure(requestId, "paths", failure)
         }
-        val (load, attempts) = attemptsOf(requestId, presentedToken)
-        val byTopic = attempts.groupBy { it.topicPath }
+        val (load, rows) = questionAttemptsOf(requestId, presentedToken)
+        val byTopic = rows.groupBy { it.topicPath }
         val groups = layout.groups.map { (group, areas) ->
             GroupProgress(group.id, group.title, group.parallel, areas.map { area -> pathProgress(area, questions, byTopic) })
         }
-        val resume = resumeOf(groups, attempts)
+        val resume = resumeOf(groups, rows)
         requestLog.log(requestId, "learning paths progress=${load.name.lowercase()} paths=${groups.sumOf { it.paths.size }} " +
             "topics=${layout.topics.size} resume=${resume?.pathId ?: "-"}")
         return LearningOutcome.Done(PathList(load, layout.sha, resume, groups))
@@ -271,7 +312,7 @@ class LearningPathService(
     /** 경로 하나 — 주제 목록과 주제마다의 상태 · 수. id 의 꼴이 틀리면 invalid_request, 지금의 경로가 아니면 not_found */
     fun path(requestId: String, presentedToken: String?, idValue: String?): LearningOutcome<PathDetail> {
         val id = idValue?.takeIf(::isWellFormedId) ?: run {
-            requestLog.log(requestId, "learning path rejected(invalid_request) id", "warning")
+            requestLog.log(requestId, "learning path rejected(invalid_request) id length=${idValue?.length}", "warning")
             return LearningOutcome.Rejected(LearningRejection.INVALID_REQUEST)
         }
         val (layout, area) = try {
@@ -280,16 +321,17 @@ class LearningPathService(
             return contentFailure(requestId, "path", failure)
         }
         if (area == null) {
-            requestLog.log(requestId, "learning path rejected(not_found) id=$id", "warning")
+            // 꼴을 통과한 id(제어 문자 없음)라도 앞 [LOGGED_ID_CHARS] 자만 남긴다
+            requestLog.log(requestId, "learning path rejected(not_found) id=${id.take(LOGGED_ID_CHARS)} length=${id.length}", "warning")
             return LearningOutcome.Rejected(LearningRejection.NOT_FOUND)
         }
         val questions = try {
-            questionsOf(layout)
+            questionsOf(requestId, layout)
         } catch (failure: ContentUnavailable) {
             return contentFailure(requestId, "path", failure)
         }
-        val (load, attempts) = attemptsOf(requestId, presentedToken)
-        val path = pathProgress(area, questions, attempts.groupBy { it.topicPath })
+        val (load, rows) = questionAttemptsOf(requestId, presentedToken)
+        val path = pathProgress(area, questions, rows.groupBy { it.topicPath })
         requestLog.log(requestId, "learning path id=$id progress=${load.name.lowercase()} topics=${path.topics.size}")
         return LearningOutcome.Done(PathDetail(load, layout.sha, path))
     }

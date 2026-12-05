@@ -9,6 +9,7 @@ import xyz.junproject.backend.progress.domain.Grade
 import xyz.junproject.backend.progress.usecase.AnswerSubmission
 import xyz.junproject.backend.progress.usecase.AttemptSummary
 import xyz.junproject.backend.progress.usecase.ProgressRecords
+import xyz.junproject.backend.progress.usecase.QuestionAttempts
 import xyz.junproject.backend.progress.usecase.StoredAttempt
 import xyz.junproject.backend.progress.usecase.Visitor
 import java.sql.Connection
@@ -121,6 +122,26 @@ class ProgressStore(
                 submittedAt = row.getObject("submitted_at", OffsetDateTime::class.java).toInstant(),
                 grade = row.getString("grade")?.let(Grade::valueOf),
                 gradedAt = row.getObject("graded_at", OffsetDateTime::class.java)?.toInstant(),
+            )
+        }
+
+        const val QUESTION_ATTEMPTS = """
+            SELECT a.topic_path, a.question_number, a.question_hash, count(*) AS attempts, max(a.submitted_at) AS last_submitted_at,
+                   (array_agg(g.grade ORDER BY a.submitted_at DESC, a.attempt_id DESC) FILTER (WHERE g.grade IS NOT NULL))[1] AS last_grade
+            FROM quiz_attempt a LEFT JOIN quiz_grade g ON g.attempt_id = a.attempt_id
+            WHERE a.visitor_id = ?
+            GROUP BY a.topic_path, a.question_number, a.question_hash
+            ORDER BY a.topic_path, a.question_number, a.question_hash
+            LIMIT ?"""
+
+        val questionAttemptsRow = RowMapper { row, _ ->
+            QuestionAttempts(
+                topicPath = row.getString("topic_path"),
+                questionNumber = row.getInt("question_number"),
+                questionHash = row.getString("question_hash"),
+                attempts = row.getInt("attempts"),
+                lastGrade = row.getString("last_grade")?.let(Grade::valueOf),
+                lastSubmittedAt = row.getObject("last_submitted_at", OffsetDateTime::class.java).toInstant(),
             )
         }
 
@@ -330,6 +351,13 @@ class ProgressStore(
         reach { database -> database.query(
             "SELECT $SUMMARY_COLUMNS WHERE a.visitor_id = ? ORDER BY a.submitted_at DESC, a.attempt_id DESC LIMIT ?",
             summaryRow, visitorId, limit).asReversed() }
+
+    /**
+     * 질문 하나로 접어 읽는다 — 방문자 조건은 색인(visitor_id, …)으로 찾는다. 채점된 시도의 마지막은 낸 시각 · 시도 번호의 내림차순 첫 줄
+     * (복습 계산이 시도를 낸 시각 · 시도 번호의 차례로 밟아 마지막 채점을 쓰는 것과 같은 차례)
+     */
+    override fun questionAttemptsOf(visitorId: Long, limit: Int): List<QuestionAttempts> =
+        reach { database -> database.query(QUESTION_ATTEMPTS.trimIndent(), questionAttemptsRow, visitorId, limit) }
 
     override fun countAttemptsBetween(visitorId: Long, from: Instant, until: Instant): Int =
         reach { database -> database.queryForObject(
