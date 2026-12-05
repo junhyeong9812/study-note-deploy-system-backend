@@ -49,6 +49,20 @@ data class AttemptSummary(
 }
 
 /**
+ * 질문 하나(주제 · 번호 · 질문 해시)로 접은 시도 — 본문 없이. 학습 경로의 상태 계산이 쓴다(줄 수가 시도의 수가 아니라 푼 질문의 수에 묶인다).
+ * [lastGrade] = 채점된 시도 가운데 가장 나중에 낸 것(낸 시각, 같으면 시도 번호의 차례 — 복습 계산과 같은 차례)의 등급, 채점된 시도가 없으면 null.
+ * [lastSubmittedAt] = 그 묶음에서 가장 늦게 낸 시각
+ */
+data class QuestionAttempts(
+    val topicPath: String,
+    val questionNumber: Int,
+    val questionHash: String,
+    val attempts: Int,
+    val lastGrade: Grade?,
+    val lastSubmittedAt: Instant,
+)
+
+/**
  * 방문자 · 시도 · 채점의 저장소. DB 오류는 예외(스프링의 DataAccessException)로 던진다 — "없음"과 "확인 불가"를 가른다.
  * 시도와 채점은 덧붙이기만 한다(어느 줄도 고치지 않는다).
  */
@@ -82,6 +96,11 @@ interface ProgressRecords {
      * 돌려주는 차례는 낸 시각 오름차순 — 답 본문 없이.
      */
     fun recentAttemptsOf(visitorId: Long, limit: Int): List<AttemptSummary>
+    /**
+     * 이 방문자의 시도를 (주제, 질문 번호, 질문 해시)마다 한 줄로 접어 [limit] 줄까지([QuestionAttempts]) — 주제 · 번호 · 해시의 차례.
+     * 답 본문 칸을 읽지 않는다(명세 16)
+     */
+    fun questionAttemptsOf(visitorId: Long, limit: Int): List<QuestionAttempts>
     /** [from, until) 사이에 낸 시도의 수 */
     fun countAttemptsBetween(visitorId: Long, from: Instant, until: Instant): Int
     fun countAttempts(visitorId: Long): Int

@@ -19,6 +19,7 @@ sync/      {api, usecase}            SyncController · SyncService · SourceCont
 indexing/  {usecase, domain}         IndexingService · ports(DocumentReader·TextEncoder·IndexStore) · Chunker · DocClassifier
 search/    {api, usecase, domain}    SearchController · SearchService · ports(QueryRewrite·QueryEncoder·SearchIndex) · SearchHit
 content/   {api, usecase, domain}    ContentController · TreeService · NoteSourcePort · TreeBuilder
+learning/  {api, usecase, domain}    LearningController · LearningPathService · LearningPlan(learning-paths.json)
 practice/  {api, usecase, domain, infra}  PracticeController · PracticeService · ports(PracticeSourcePort·PracticeRunnerPort·PracticeRecords) · ProblemShape · SubmissionFiles · PracticePath · PracticeRunnerClient · PracticeStore
 
 의존 역전(DIP): 각 usecase가 포트(인터페이스)를 소유하고 shared/infra 구현체가 implements
@@ -88,6 +89,25 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 - baseline 이 `rejected` 면 그 WARN 줄 끝에 ` rejected_paths=<경로>,<경로>…`(러너가 준 차례대로 처음 10개 · 넘으면 ` more=<남은 수>`)를 싣는다 — 러너가 준 글자라 제어 문자(줄바꿈 · CR · NUL 등)와 유니코드의 줄 구분 문자(U+2028 · U+2029)는 `\uXXXX` 로 적어 로그 줄을 지어내지 못하게 하고, 경로 하나는 150자까지(넘으면 `…`). 주인에게 가는 502 의 몸에는 싣지 않는다.
 - 받아들인 단순화(§20): ① 판정 뒤 기록에 실패하면 결과를 그대로 답하고 `recorded: false`(`submission_id: null`)로 드러낸다 — 실행 전에 기록을 만들어 두지 않는다. ② 제출은 한 요청으로 기다린다 — 응답이 끊기면 그 실행을 따로 찾는 길은 없다(판정이 backend 에 닿았으면 제출 목록에 있고, 아니면 다시 낸다). 다시 더할 조건: 45초를 넘는 문제 · 접수 후 조회.
 - 한 번에 하나의 자리는 backend 인스턴스마다 따로다 — 무중단 교체의 짧은 동안 두 자리가 함께 뜨면 둘이 동시에 부를 수 있지만, 러너가 스스로 하나만 돌리고 둘째에 `busy`(429 `runner_busy`)를 낸다(§14 · §21).
+
+## 학습 경로
+
+`/api/learning/…` — 커리큘럼을 경로(로드맵)로 보이고, 방문자가 어디까지 왔는지와 다음 주제를 공부 기록에서 계산해 낸다(⑩ S4 조각 1). 응답은 봉투이고 **모든 응답(404 · 422 · 503 포함)에 `Cache-Control: no-store`**. 쿠키 `study_visitor` 는 읽기만 한다 — 어느 응답에도 `Set-Cookie` 가 없고 방문자를 만들지 않는다.
+
+| 길 | 성공의 `data` |
+|---|---|
+| `GET /api/learning/paths` | `{progress, content_sha, resume: {path_id, topic, name} \| null, groups: [{id, title, parallel, paths: [{id, name, topics_total, topics_completed, topics_started, next_topic: {topic, name} \| null}]}]}` |
+| `GET /api/learning/path?id=cs/<영역>` | `{id, name, progress, content_sha, next_topic, topics: [{topic, name, state, questions_total, questions_answered, questions_correct}]}` |
+
+- **경로**: cs 의 영역 폴더 하나가 경로 하나다. 묶음(Part 0 ~ 7)과 차례는 리소스 `learning-paths.json`(커리큘럼 문서 §0.3 을 옮긴 것 — 꼴이 틀리면 뜰 때 실패). Part 0 만 `parallel: true`. 설정에 없는 cs 폴더(옛 컬렉션)와 cs 밖은 경로가 아니다. 설정의 영역이 지금 판의 트리에 없으면 그 경로만 빠지고 판마다 WARN 한 줄(`learning paths left out areas missing from tree`), 경로가 하나도 남지 않은 묶음은 빠진다.
+- **주제**: 영역 바로 아래의 주제 폴더(트리의 주제 — 글이 있고 아래 폴더가 없는 폴더), 폴더 이름순. 아래에 폴더가 있는 폴더 · 영역 바로 아래의 글은 주제가 아니다. 응답에는 주제의 경로 · 이름 · 상태 · 수만 싣는다(질문 · 정답 · 요약 · 내 답의 글은 싣지 않는다).
+- **상태**(저장하지 않는다 — 시도 · 채점에서 요청마다 계산): 방문자의 시도를 DB 에서 (주제 · 질문 번호 · 질문 해시)마다 한 줄로 접어 읽고(시도 수 · 마지막 채점 · 마지막으로 낸 시각 — 답 본문은 읽지 않는다), 지금 판의 질문마다 **같은 번호 · 같은 질문 해시**의 줄만 센다(퀴즈의 질문 상태와 같은 판정 `QuizService.isCurrentAttempt` — 옛 판에서 낸 시도도 글자가 그대로면 센다). 답함 = 그 줄이 있음, 맞음 = **가장 나중에 낸 시도 가운데 채점된 것**(낸 시각, 같으면 시도 번호의 차례 — 복습 계산과 같은 차례. 채점한 시각이 아니다)이 `CORRECT`(뒤의 채점 전 시도는 앞의 채점을 지우지 않는다). `completed` = 모든 질문이 맞음 · `in_progress` = 답한 질문이 있음 · `not_started` · `no_quiz` = 질문 파일이 없거나 쪼갤 수 없음(수는 모두 0).
+- `next_topic` = 경로에서 `completed` 도 `no_quiz` 도 아닌 첫 주제(없으면 `null`). `topics_total` 은 `no_quiz` 를 포함한 주제 수, `topics_started` = `in_progress` + `completed`.
+- `resume` = **경로 안의 주제**(경로의 주제 목록에 든 것) 가운데 가장 최근에 시도한(낸 시각 — 옛 판의 시도여도) 주제가 속한 경로의 `next_topic`. playground · 옛 컬렉션 · 영역 아래 더 깊은 폴더의 시도는 건너뛴다. 그 경로가 다 끝났으면 설정의 차례에서 그 뒤로 가며 `next_topic` 이 있는 첫 경로(Part 0 의 경로는 뒤따라가는 후보에서 뺀다). `null` 은 경로 안의 기록이 없거나 뒤따를 미완료 경로가 없을 때뿐이다.
+- `progress`: `none`(쿠키 없음 · 모르는 토큰 — 진행 0) · `loaded` · `unavailable`(기록 DB 를 읽지 못함, 또는 접은 줄이 50,000을 넘음 — 경로는 진행 0 으로 200). 방문자의 식별은 퀴즈 조회와 같은 길이다. **조회가 하는 쓰기는 마지막 방문일의 갱신뿐이다**(한국 날짜가 바뀐 뒤 첫 식별 — 시도 · 채점 · 방문자 줄은 만들지도 바꾸지도 않는다).
+- **판과 기억**: 트리의 판(SHA)으로 주제 글을 읽는다(`content_sha` 도 그 판). 주제마다 질문 · 정답 파일을 판을 지정해 읽어 쪼갠 결과를 판 하나만 기억한다 — 판이 바뀌면 통째로 바꾼다. 동기화 직전에 트리를 읽은 요청(지금 트리의 판이 아닌 판)은 제 판으로 계산해 답하되 기억하지 않는다(새 판의 기억을 밀어내지 않는다). 처음 한 번은 설정의 영역 전부의 주제를 git 읽기 4개를 함께 띄워 센다(`/path` 도 전부를 센다). 같은 판의 계산이 돌고 있으면 뒤에 온 요청은 그것을 기다린다(다시 읽지 않는다). 기다림은 20초까지 — 넘으면 503 `content_unavailable` 이고 계산은 이어 돌아 다음 요청이 그 결과를 쓴다. 계산이 실패하면(git 의 장애 · 시간 초과) 503 `content_unavailable` 이고 **그 실패를 5초 쥔다** — 그동안의 요청은 글을 다시 읽지 않고 503, 5초 뒤의 요청이 다시 센다(변경 이력 API 와 같은 꼴).
+- **입력**: `id` 가 없음 · 빈 글자 · 256자 초과 · 제어 문자 · `..` · `.` · 빈 마디 · `/` 로 시작 · `.git` 이면 422 `invalid_request`(`PathGuard` 의 검증). 꼴이 맞아도 지금의 경로가 아니면(설정에 없음 · 트리에 없는 영역 · 주제의 경로) 404 `not_found`. 거절한 `id` 는 로그에 원문으로 남기지 않는다 — 422 는 길이만, 404 는 앞 100자와 길이.
+- **한계**: 기록의 줄 수 상한은 시도의 수가 아니라 푼 질문(주제 · 번호 · 해시)의 수에 걸린다 — 접은 줄이 50,000을 넘으면(글 저장소의 질문은 약 6,600개라 닿지 않는 안전선) 틀린 진행을 보이지 않으려고 진행을 숨기고(`unavailable`) WARN 한 줄(`learning paths question attempts over limit`). 그 방문자의 시도를 모두 훑어 접는다(색인 `(visitor_id, topic_path)` 로 방문자의 줄을 찾는다 — 하루 시도 상한 1,000 · 보관 1년). 판이 바뀐 뒤의 첫 조회는 주제 수만큼 git 을 읽는다(주제 674개 · 4개 동시 — 로컬에서 약 2 ~ 3초).
 
 ## 채팅의 함께 보는 글
 

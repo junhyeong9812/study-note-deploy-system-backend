@@ -1,0 +1,12 @@
+{
+  "groups": [
+    { "id": "part-0", "title": "Part 0", "parallel": true,  "areas": ["math", "data-structure", "algorithm"] },
+    { "id": "part-1", "title": "Part 1", "parallel": false, "areas": ["architecture", "os", "language"] },
+    { "id": "part-2", "title": "Part 2", "parallel": false, "areas": ["network", "security"] },
+    { "id": "part-3", "title": "Part 3", "parallel": false, "areas": ["database"] },
+    { "id": "part-4", "title": "Part 4", "parallel": false, "areas": ["distributed", "reliability"] },
+    { "id": "part-5", "title": "Part 5", "parallel": false, "areas": ["software-design", "domain-modeling", "testing", "api-design", "web-platform", "engineering-practice"] },
+    { "id": "part-6", "title": "Part 6", "parallel": false, "areas": ["data-engineering", "data-analysis"] },
+    { "id": "part-7", "title": "Part 7", "parallel": false, "areas": ["ai-engineering"] }
+  ]
+}

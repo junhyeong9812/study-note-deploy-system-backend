@@ -100,6 +100,16 @@ class FakeProgressRecords : ProgressRecords {
         return ownedBy(visitorId).sortedBy { it.submittedAt }.takeLast(limit).map(::summaryOf)
     }
 
+    override fun questionAttemptsOf(visitorId: Long, limit: Int): List<QuestionAttempts> {
+        call("questionAttemptsOf")
+        // 같은 시각이면 시도 번호의 글자 차례(PostgreSQL 의 uuid 차례 — 바이트를 부호 없이 견준다)
+        val order = compareBy<StoredAttempt>({ it.submittedAt }, { it.attemptId.toString() })
+        return ownedBy(visitorId).groupBy { Triple(it.topicPath, it.questionNumber, it.questionHash) }.map { (key, group) ->
+            QuestionAttempts(key.first, key.second, key.third, group.size,
+                group.filter { it.grade != null }.maxWithOrNull(order)?.grade, group.maxOf { it.submittedAt })
+        }.sortedWith(compareBy({ it.topicPath }, { it.questionNumber }, { it.questionHash })).take(limit)
+    }
+
     /** 테스트 준비 — 그 시도에 채점을 바로 붙인다(부른 것으로 세지 않는다) */
     fun putGrade(attemptId: UUID, grade: Grade, gradedAt: Instant) {
         attempts[attemptId] = attempts.getValue(attemptId).copy(grade = grade, gradedAt = gradedAt)
