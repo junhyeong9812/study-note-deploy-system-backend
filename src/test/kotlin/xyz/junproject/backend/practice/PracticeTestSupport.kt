@@ -131,6 +131,31 @@ object PracticeFixtures {
         "tests/mathutil.test.ts" to nodeTest("mathutil.ts").toByteArray(),
         "solution/mathutil.ts" to "export function clamp(value: number, low: number, high: number): number { return Math.min(Math.max(value, low), high); }  // $SOLUTION_MARK\nexport function sumOfEvens(values: number[]): number { return values.filter((value) => value % 2 === 0).reduce((total, value) => total + value, 0); }\n".toByteArray(),
     )
+
+    // ── Java · Kotlin 의 문제(P7-2b — JUnit Jupiter · 러너의 런처가 클래스 경로를 훑어 이름의 무늬로 테스트 클래스를 줍는다) ──
+
+    const val JAVA = "$LANGUAGES_TOPIC/practice/03-mathutil-java"
+    const val KOTLIN = "$LANGUAGES_TOPIC/practice/04-mathutil-kotlin"
+
+    /** 맞는 꼴의 java 문제 — `tests/MathUtilTest.java`(런처가 줍는 이름의 무늬 `*Test`) */
+    fun javaProblem(): MutableMap<String, ByteArray> = linkedMapOf(
+        "problem.md" to "# 수 다루기(Java)\n$PROBLEM_MARK clamp 를 만든다.\n".toByteArray(),
+        "practice.json" to meta(language = "java", title = "수 다루기(Java)", timeLimit = 20).toByteArray(),
+        "starter/MathUtil.java" to "public class MathUtil {  // $STARTER_MARK\n    public static int clamp(int value, int low, int high) { throw new UnsupportedOperationException(); }\n}\n".toByteArray(),
+        "tests/MathUtilTest.java" to ("import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\n" +
+            "class MathUtilTest {  // $TESTS_MARK\n    @Test void clampInside() { assertEquals(5, MathUtil.clamp(5, 0, 10)); }\n    @Test void clampLow() { assertEquals(0, MathUtil.clamp(-1, 0, 10)); }\n}\n").toByteArray(),
+        "solution/MathUtil.java" to "public class MathUtil {  // $SOLUTION_MARK\n    public static int clamp(int value, int low, int high) { return Math.min(Math.max(value, low), high); }\n}\n".toByteArray(),
+    )
+
+    /** 맞는 꼴의 kotlin 문제 — `tests/MathUtilTest.kt` */
+    fun kotlinProblem(): MutableMap<String, ByteArray> = linkedMapOf(
+        "problem.md" to "# 수 다루기(Kotlin)\n$PROBLEM_MARK clamp 를 만든다.\n".toByteArray(),
+        "practice.json" to meta(language = "kotlin", title = "수 다루기(Kotlin)", timeLimit = 40).toByteArray(),
+        "starter/MathUtil.kt" to "fun clamp(value: Int, low: Int, high: Int): Int = TODO()  // $STARTER_MARK\n".toByteArray(),
+        "tests/MathUtilTest.kt" to ("import org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\n\n" +
+            "class MathUtilTest {  // $TESTS_MARK\n    @Test fun clampInside() = assertEquals(5, clamp(5, 0, 10))\n    @Test fun clampLow() = assertEquals(0, clamp(-1, 0, 10))\n}\n").toByteArray(),
+        "solution/MathUtil.kt" to "fun clamp(value: Int, low: Int, high: Int): Int = value.coerceIn(low, high)  // $SOLUTION_MARK\n".toByteArray(),
+    )
 }
 
 /**
