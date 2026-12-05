@@ -89,6 +89,16 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 - 받아들인 단순화(§20): ① 판정 뒤 기록에 실패하면 결과를 그대로 답하고 `recorded: false`(`submission_id: null`)로 드러낸다 — 실행 전에 기록을 만들어 두지 않는다. ② 제출은 한 요청으로 기다린다 — 응답이 끊기면 그 실행을 따로 찾는 길은 없다(판정이 backend 에 닿았으면 제출 목록에 있고, 아니면 다시 낸다). 다시 더할 조건: 45초를 넘는 문제 · 접수 후 조회.
 - 한 번에 하나의 자리는 backend 인스턴스마다 따로다 — 무중단 교체의 짧은 동안 두 자리가 함께 뜨면 둘이 동시에 부를 수 있지만, 러너가 스스로 하나만 돌리고 둘째에 `busy`(429 `runner_busy`)를 낸다(§14 · §21).
 
+## 채팅의 함께 보는 글
+
+`POST /api/chat` · `POST /api/chat/escalate` 의 본문 = `{doc_path, question, companion_doc_path?}`. `companion_doc_path` 는 함께 보는 글 하나(선택)다.
+
+- 없음 · `null` · 빈 글자 · `doc_path` 와 같은 값은 없는 것으로 친다 — 요청 · 프롬프트 · 이력이 칸이 없을 때와 같다.
+- 있으면 `doc_path` 와 같은 검증(안전한 md 경로 · 숨김 아님)을 거친다. 어긋나면 422 `invalid_request` — 글을 읽지 않고 모델 · Claude 를 부르지 않는다.
+- 프롬프트에는 `[문서: <경로>]` 머리와 함께 주 글(`doc_path`) 먼저, 함께 보는 글 다음으로 싣는다. 글자 상한은 두 글의 합이다 — 로컬 모델은 12,000자, Claude 넘김은 문서 상한(40,000자 · 프롬프트 60,000자 안). 각자 절반을 몫으로 받고, 한쪽이 몫보다 짧으면 남는 만큼 다른 쪽이 쓴다(`ChatService.documentShares` 한 곳).
+- 함께 보는 글을 읽지 못하면 빼고 주 글만으로 답한다 — warning 한 줄 `chat companion document left out: unreadable (<예외 종류>)`.
+- 이력의 키는 세션 × `doc_path` 그대로다(함께 보는 글은 키에 들지 않는다).
+
 ## 주인 판정
 
 단추(`POST /api/chat/escalate`)는 주인만 지난다. `POST /api/chat` 의 자동 넘김은 주인과, 한도 안의 방문자가 지난다(아래 "Claude 로 넘김"). 주인은 서버가 쿠키 하나로 판정한다 — 머리 · 질의 · 몸의 칸 · 다른 쿠키는 보지 않는다(`X-Visitor-Address` 도 주인 판정에 닿지 않는다).
