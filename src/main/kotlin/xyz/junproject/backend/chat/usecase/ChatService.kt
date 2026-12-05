@@ -10,7 +10,7 @@ import java.time.Duration
 /**
  * 채팅 오케스트레이션 (chat-design):
  * 대화 상태의 정본 = Redis(chat:{session}:{path}, TTL 7일) · 문서의 정본 = git(경로만 받음)
- * 컨텍스트 = 문서 원문(system) + 최근 이력 N턴 + 새 질문
+ * 컨텍스트 = 문서 원문(system — 함께 보는 글이 있으면 그 다음에) + 최근 이력 N턴 + 새 질문
  */
 @Service
 class ChatService(
@@ -36,7 +36,7 @@ class ChatService(
 
     companion object {
         const val HISTORY_TURNS = 10          // 모델에 싣는 최근 항목 수 [구현 검증]
-        const val DOC_CONTEXT_CHARS = 12_000  // 문서 컨텍스트 상한 [구현 검증]
+        const val DOC_CONTEXT_CHARS = 12_000  // 문서 컨텍스트 상한(함께 보는 글이 있으면 두 글의 합) [구현 검증]
         val TTL: Duration = Duration.ofDays(7)
         /** 자동 넘김의 마감 — 요청을 받은 때부터(명세 §20.3) */
         val AUTO_ESCALATION_DEADLINE: Duration = Duration.ofSeconds(170)
@@ -60,6 +60,15 @@ class ChatService(
         private val SESSION_ID = Regex("^[0-9a-f-]{36}$")
 
         fun isSessionId(value: String): Boolean = SESSION_ID.matches(value)
+
+        /**
+         * 주 글 · 함께 보는 글의 글자 몫 — 합은 [limit] 이하. 각자 절반을 몫으로 받고, 한쪽이 몫보다 짧으면 남는 만큼 다른 쪽이 쓴다.
+         * 함께 보는 글이 없으면([companionLength] 0) 주 글이 [limit] 를 다 쓴다. 돌려주는 것 = (주 글의 몫, 함께 보는 글의 몫)
+         */
+        fun documentShares(mainLength: Int, companionLength: Int, limit: Int): Pair<Int, Int> {
+            val companionShare = minOf(companionLength, maxOf(limit - limit / 2, limit - mainLength))
+            return minOf(mainLength, limit - companionShare) to companionShare
+        }
 
         fun historyKey(sessionId: String, docPath: String) = "$HISTORY_KEY_PREFIX$sessionId:$docPath"
 
@@ -87,11 +96,22 @@ class ChatService(
         redis.expire(redisKey, TTL)           // 대화가 이어지는 동안 수명 연장
     }
 
-    private fun buildMessages(docPath: String, historyItems: List<ChatMessage>, question: String):
-            List<Map<String, String>> {
-        val document = try { source.readFile(docPath).take(DOC_CONTEXT_CHARS) } catch (_: Exception) { "" }
+    /** 함께 보는 글 — 읽지 못하면 warning 한 줄을 남기고 null(빼고 주 글만으로 답한다) */
+    private fun readCompanion(requestId: String, companionDocPath: String): String? = try {
+        source.readFile(companionDocPath)
+    } catch (error: Exception) {
+        requestLog.log(requestId, "chat companion document left out: unreadable (${error.javaClass.simpleName})", "warning")
+        null
+    }
+
+    private fun buildMessages(requestId: String, docPath: String, companionDocPath: String?,
+                              historyItems: List<ChatMessage>, question: String): List<Map<String, String>> {
+        val document = try { source.readFile(docPath) } catch (_: Exception) { "" }
+        val companion = companionDocPath?.let { readCompanion(requestId, it) }
+        val (documentShare, companionShare) = documentShares(document.length, companion?.length ?: 0, DOC_CONTEXT_CHARS)
+        val companionPart = if (companion == null) "" else "\n\n[문서: $companionDocPath]\n${companion.take(companionShare)}"
         val system = "너는 공부 노트 위키의 문서 도우미다. 아래 문서를 근거로 한국어로 답한다. " +
-            "문서에 없는 내용은 추측하지 말고 문서에 없다고 말한다.\n\n[문서: $docPath]\n$document"
+            "문서에 없는 내용은 추측하지 말고 문서에 없다고 말한다.\n\n[문서: $docPath]\n${document.take(documentShare)}$companionPart"
         return buildList {
             add(mapOf("role" to "system", "content" to system))
             historyItems.takeLast(HISTORY_TURNS).forEach {
@@ -108,13 +128,14 @@ class ChatService(
      * [owner]: 컨트롤러가 스트림 전에 판정한 주인 여부. [receivedAt]: 요청을 받은 시각(넘김의 마감은 여기서 170초).
      * [visitorAddress]: 방문자 주소([xyz.junproject.backend.chat.domain.VisitorAddress.normalize] 를 거친 값 — 여기서 다시 정규화하지 않는다) · 모르면 null.
      * 로컬 모델의 첫 시도가 연결 단계에서 실패했고([LlmUnreachable.neverConnected]) 자동 넘김을 할 수 있고 20초 이상 남았으며
-     * 주인이거나 한도 안의 방문자면 Claude 로 넘긴다 — escalated → token → (truncated) → done, 거절이면 error(claude_*). 그 밖에는 LlmUnreachable 을 그대로 던진다
+     * 주인이거나 한도 안의 방문자면 Claude 로 넘긴다 — escalated → token → (truncated) → done, 거절이면 error(claude_*). 그 밖에는 LlmUnreachable 을 그대로 던진다.
+     * [companionDocPath]: 함께 보는 글(컨트롤러가 검증한 값 · `docPath` 와 같으면 null 로 받는다) — 프롬프트에만 싣고 이력의 키는 [docPath] 그대로
      */
     fun chat(requestId: String, sessionId: String, docPath: String, question: String,
              owner: Boolean = false, receivedAt: java.time.Instant? = null,
-             visitorAddress: String? = null,
+             visitorAddress: String? = null, companionDocPath: String? = null,
              onEvent: (ChatEvent) -> Unit) {
-        val messages = buildMessages(docPath, history(sessionId, docPath), question)
+        val messages = buildMessages(requestId, docPath, companionDocPath, history(sessionId, docPath), question)
         val answer = StringBuilder()
         var completed = false
         var failure: String? = null
@@ -135,7 +156,7 @@ class ChatService(
                 if (!canAutoEscalate(unreachable, deadline)) throw unreachable
                 // 주인은 계수를 묻지 않는다 · 방문자는 센 뒤에 부른다(명세 불변식 2)
                 if (!owner && !visitorQuotaAllows(requestId, visitorAddress)) throw unreachable
-                escalateInStream(requestId, sessionId, docPath, question, deadline, onEvent)
+                escalateInStream(requestId, sessionId, docPath, companionDocPath, question, deadline, onEvent)
                 return
             }
         } finally {
@@ -171,10 +192,10 @@ class ChatService(
     }
 
     /** 자동 넘김 — escalated → token → (truncated) → done, 거절이면 escalated → error(claude_*). Claude 의 답은 이력을 먼저 쓰고 보낸다 */
-    private fun escalateInStream(requestId: String, sessionId: String, docPath: String, question: String,
+    private fun escalateInStream(requestId: String, sessionId: String, docPath: String, companionDocPath: String?, question: String,
                                  deadline: java.time.Instant, onEvent: (ChatEvent) -> Unit) {
         onEvent(ChatEvent.Escalated)
-        when (val result = askClaude(requestId, sessionId, docPath, question, deadline, auto = true)) {
+        when (val result = askClaude(requestId, sessionId, docPath, companionDocPath, question, deadline, auto = true)) {
             is EscalateResult.Answered -> {
                 onEvent(ChatEvent.Token(result.text))
                 if (result.truncated) onEvent(ChatEvent.Truncated)
@@ -185,16 +206,17 @@ class ChatService(
     }
 
     /** 단추 — 주인 판정 · 검증은 컨트롤러가 한 뒤. 기한 135초. 답이면 이력 두 줄(Claude 의 답에 source). 부를 곳이 없으면 IllegalStateException */
-    fun escalateAnswer(requestId: String, sessionId: String, docPath: String, question: String): EscalateResult {
+    fun escalateAnswer(requestId: String, sessionId: String, docPath: String, question: String,
+                       companionDocPath: String? = null): EscalateResult {
         check(escalate.available) { "claude escalation unavailable" }
-        return askClaude(requestId, sessionId, docPath, question, clock.instant().plus(BUTTON_DEADLINE), auto = false)
+        return askClaude(requestId, sessionId, docPath, companionDocPath, question, clock.instant().plus(BUTTON_DEADLINE), auto = false)
     }
 
     /**
-     * Claude 를 한 번 부른다(단추 · 자동 넘김 공통). 문서를 읽지 못하면 부르지 않고 unavailable · 프롬프트가 상한을 넘으면 부르지 않고 rejected.
+     * Claude 를 한 번 부른다(단추 · 자동 넘김 공통). 문서를 읽지 못하면 부르지 않고 unavailable(함께 보는 글은 읽지 못하면 빼고 부른다) · 프롬프트가 상한을 넘으면 부르지 않고 rejected.
      * 답이면 질문 · 답(source=claude)을 이력에 쓴 뒤 돌려준다. 기다리는 동안 끊기면(InterruptedException) 그대로 올린다 — 이력을 쓰지 않는다
      */
-    private fun askClaude(requestId: String, sessionId: String, docPath: String, question: String,
+    private fun askClaude(requestId: String, sessionId: String, docPath: String, companionDocPath: String?, question: String,
                           deadline: java.time.Instant, auto: Boolean): EscalateResult {
         val document = try {
             source.readFile(docPath)
@@ -202,7 +224,8 @@ class ChatService(
             requestLog.log(requestId, "claude not run: document unreadable auto=$auto", "warning")
             return EscalateResult.Refused(EscalateRefusal.UNAVAILABLE)
         }
-        val prompt = promptOf(docPath, document, history(sessionId, docPath), question) ?: run {
+        val companion = companionDocPath?.let { readCompanion(requestId, it) }
+        val prompt = promptOf(docPath, document, companionDocPath, companion, history(sessionId, docPath), question) ?: run {
             requestLog.log(requestId, "claude not run: prompt over $PROMPT_CHARS chars or not encodable auto=$auto", "error")
             return EscalateResult.Refused(EscalateRefusal.REJECTED)
         }
@@ -223,21 +246,28 @@ class ChatService(
     }
 
     /**
-     * 프롬프트 — 안내 · `[문서: 경로]` · 문서 · `[이전 대화]` · 이력 · `[질문]` · 질문. 문서를 뺀 나머지를 먼저 만들고 문서의 몫을 정한다:
-     * min([PROMPT_DOCUMENT_CHARS], [PROMPT_CHARS] − 나머지 − 자름 표시). 나머지만으로 넘치면 null(부르지 않는다).
+     * 프롬프트 — 안내 · `[문서: 경로]` · 문서 · (`[문서: 함께 보는 글의 경로]` · 함께 보는 글) · `[이전 대화]` · 이력 · `[질문]` · 질문.
+     * 글을 뺀 나머지를 먼저 만들고 글의 몫을 정한다: min([PROMPT_DOCUMENT_CHARS], [PROMPT_CHARS] − 나머지 − 글마다의 자름 표시) —
+     * 함께 보는 글이 있으면 이 몫을 [documentShares] 로 나눈다(합이 이 몫 이하). 나머지만으로 넘치면 null(부르지 않는다).
      * 실행 자리는 UTF-8 로 바꿀 수 없는 프롬프트를 거절한다 — 원래 글의 홀로 선 서로게이트는 U+FFFD 로 바꾸고, 자르는 끝은 짝 글자의 가운데를 피한다
      */
-    private fun promptOf(docPath: String, document: String, historyItems: List<ChatMessage>, question: String): String? {
+    private fun promptOf(docPath: String, document: String, companionDocPath: String?, companion: String?,
+                         historyItems: List<ChatMessage>, question: String): String? {
         val historyText = historyItems.takeLast(HISTORY_TURNS)
             .joinToString("\n") { "${encodable(it.role)}: ${takeWhole(encodable(it.content), 500)}" }
         val head = "$PROMPT_LEAD\n[문서: ${encodable(docPath)}]\n"
+        val companionHead = if (companion == null) "" else "\n\n[문서: ${encodable(companionDocPath.orEmpty())}]\n"
         val tail = "\n\n[이전 대화]\n$historyText\n\n[질문]\n${encodable(question)}"
         val cutLine = "\n$DOCUMENT_CUT_NOTICE"
-        val documentShare = minOf(PROMPT_DOCUMENT_CHARS, PROMPT_CHARS - head.length - tail.length - cutLine.length)
-        if (documentShare < 0) return null
+        val cutLines = if (companion == null) cutLine.length else cutLine.length * 2
+        val documentsShare = minOf(PROMPT_DOCUMENT_CHARS, PROMPT_CHARS - head.length - companionHead.length - tail.length - cutLines)
+        if (documentsShare < 0) return null
         val cleanDocument = encodable(document)
-        val documentPart = if (cleanDocument.length <= documentShare) cleanDocument else takeWhole(cleanDocument, documentShare) + cutLine
-        return (head + documentPart + tail).takeIf { it.length <= PROMPT_CHARS && strictlyEncodable(it) }
+        val cleanCompanion = companion?.let { encodable(it) }.orEmpty()
+        val (documentShare, companionShare) = documentShares(cleanDocument.length, cleanCompanion.length, documentsShare)
+        fun partOf(text: String, share: Int) = if (text.length <= share) text else takeWhole(text, share) + cutLine
+        val companionPart = if (companion == null) "" else companionHead + partOf(cleanCompanion, companionShare)
+        return (head + partOf(cleanDocument, documentShare) + companionPart + tail).takeIf { it.length <= PROMPT_CHARS && strictlyEncodable(it) }
     }
 
     /** 홀로 선 서로게이트(짝이 없는 반쪽)를 U+FFFD 로 — 그대로 실으면 UTF-8 로 바꿀 수 없다 */

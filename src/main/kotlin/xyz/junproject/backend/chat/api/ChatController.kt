@@ -26,7 +26,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-data class ChatIn(val doc_path: String? = null, val question: String? = null)
+/** [companion_doc_path]: 함께 보는 글(선택) — 프롬프트에 주 글 다음으로 싣는다. 기록의 키에는 들지 않는다 */
+data class ChatIn(val doc_path: String? = null, val question: String? = null, val companion_doc_path: String? = null)
 
 /** 채팅 API — 세션 쿠키(id만, HttpOnly) 발급/검증은 여기(중앙 발급 규약). 스트림은 MVC 비동기. */
 @RestController
@@ -61,6 +62,13 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
         return issued
     }
 
+    /** 글 경로의 검증 — 안전한 md 경로 · 숨김 아님(`doc_path` · `companion_doc_path` 공통) */
+    private fun isChatDocumentPath(path: String) = PathGuard.isSafeMarkdownPath(path) && !PathGuard.isHidden(path)
+
+    /** 함께 보는 글 — 없음 · null · 빈 글자 · `doc_path` 와 같은 값은 없는 것(null)으로 친다 */
+    private fun companionOf(body: ChatIn, docPath: String): String? =
+        body.companion_doc_path?.takeIf { it.isNotEmpty() && it != docPath }
+
     /** 클라이언트가 떠나 전송이 실패함 — 오류가 아니라 스트림을 접는 신호 */
     private class ClientGone(cause: Throwable) : RuntimeException(cause)
 
@@ -73,18 +81,19 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
         val requestId = requestLog.acceptOrIssue(incomingId)
         val docPath = body.doc_path ?: ""
         val question = body.question?.trim() ?: ""
-        if (!PathGuard.isSafeMarkdownPath(docPath) || PathGuard.isHidden(docPath) ||
+        val companionDocPath = companionOf(body, docPath)
+        if (!isChatDocumentPath(docPath) || (companionDocPath != null && !isChatDocumentPath(companionDocPath)) ||
             question.isEmpty() || question.length > 2000) {
             return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Envelope.fail("invalid_request", detail = "doc_path(.md)·question(1~2000자)"))
+                .body(Envelope.fail("invalid_request", detail = "doc_path(.md)·companion_doc_path(.md · 선택)·question(1~2000자)"))
         }
         val sessionId = sessionOf(request, response)
         return if (accept?.contains(MediaType.TEXT_EVENT_STREAM_VALUE) == true) {
             // 주인은 스트림을 시작하기 전에 요청의 쿠키로 판정해 참/거짓만 넘긴다(서비스는 요청을 모른다)
             val owner = ownerJudge.judge(requestId, request).owner
-            chatEvents(requestId, sessionId, docPath, question, response, owner, receivedAt, visitorAddressOf(request))
-        } else chatPlainText(requestId, sessionId, docPath, question)   // 옛 계약의 글자 흐름은 넘기지 않는다
+            chatEvents(requestId, sessionId, docPath, companionDocPath, question, response, owner, receivedAt, visitorAddressOf(request))
+        } else chatPlainText(requestId, sessionId, docPath, companionDocPath, question)   // 옛 계약의 글자 흐름은 넘기지 않는다
     }
 
     /**
@@ -97,7 +106,7 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
     }
 
     /** SSE — 대기(queued)·시작·토큰·오류·완료를 이벤트로. 오류도 이벤트다(본문에 글자를 섞지 않는다). */
-    private fun chatEvents(requestId: String, sessionId: String, docPath: String, question: String,
+    private fun chatEvents(requestId: String, sessionId: String, docPath: String, companionDocPath: String?, question: String,
                            response: HttpServletResponse, owner: Boolean, receivedAt: java.time.Instant,
                            visitorAddress: String?): SseEmitter {
         response.setHeader("X-Accel-Buffering", "no")     // 엣지 nginx가 이벤트를 모아두지 않게
@@ -136,7 +145,7 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
             streamWorker.set(Thread.currentThread())
             if (clientGone.get()) Thread.currentThread().interrupt()   // 등록 전에 온 이탈 신호를 놓치지 않는다
             try {
-                chatService.chat(requestId, sessionId, docPath, question, owner, receivedAt, visitorAddress, ::send)
+                chatService.chat(requestId, sessionId, docPath, question, owner, receivedAt, visitorAddress, companionDocPath, ::send)
                 emitter.complete()
             } catch (gone: ClientGone) {
                 // 던져진 예외가 llm 스트림을 닫는다 → llm이 대기 자리·생성 슬롯을 반납
@@ -161,13 +170,13 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
     }
 
     /** 구 계약(text/plain 청크) — SSE를 요청하지 않는 구 front용. 토큰만 흘리고 오류는 기존 문구. */
-    private fun chatPlainText(requestId: String, sessionId: String, docPath: String,
+    private fun chatPlainText(requestId: String, sessionId: String, docPath: String, companionDocPath: String?,
                               question: String): ResponseBodyEmitter {
         val emitter = ResponseBodyEmitter(180_000L)
         val failureText = "\n[오류] 응답 생성에 실패했습니다. 잠시 후 다시 시도해주세요."
         streamExecutor.execute {
             try {
-                chatService.chat(requestId, sessionId, docPath, question) { event ->
+                chatService.chat(requestId, sessionId, docPath, question, companionDocPath = companionDocPath) { event ->
                     when (event) {
                         is ChatEvent.Token -> emitter.send(event.text, UTF8_TEXT)
                         is ChatEvent.Error -> emitter.send(failureText, UTF8_TEXT)
@@ -210,13 +219,15 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
         }
         val docPath = body.doc_path ?: ""
         val question = body.question?.trim() ?: ""
-        if (!PathGuard.isSafeMarkdownPath(docPath) || PathGuard.isHidden(docPath) || question.isEmpty() || question.length > 2000) {
+        val companionDocPath = companionOf(body, docPath)
+        if (!isChatDocumentPath(docPath) || (companionDocPath != null && !isChatDocumentPath(companionDocPath)) ||
+            question.isEmpty() || question.length > 2000) {
             return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
                 .body(Envelope.fail("invalid_request"))
         }
         val sessionId = sessionOf(request, response)
         val result = try {
-            chatService.escalateAnswer(requestId, sessionId, docPath, question)
+            chatService.escalateAnswer(requestId, sessionId, docPath, question, companionDocPath)
         } catch (error: IllegalStateException) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                 .body(Envelope.fail("escalate_unavailable", detail = "Claude 연결 설정 없음"))
