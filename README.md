@@ -96,7 +96,7 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 - 없음 · `null` · 빈 글자 · `doc_path` 와 같은 값은 없는 것으로 친다 — 요청 · 프롬프트 · 이력이 칸이 없을 때와 같다.
 - 있으면 `doc_path` 와 같은 검증(안전한 md 경로 · 숨김 아님)을 거친다. 어긋나면 422 `invalid_request` — 글을 읽지 않고 모델 · Claude 를 부르지 않는다.
 - 프롬프트에는 `[문서: <경로>]` 머리와 함께 주 글(`doc_path`) 먼저, 함께 보는 글 다음으로 싣는다. 글자 상한은 두 글의 합이다 — 로컬 모델은 12,000자, Claude 넘김은 문서 상한(40,000자 · 프롬프트 60,000자 안). 각자 절반을 몫으로 받고, 한쪽이 몫보다 짧으면 남는 만큼 다른 쪽이 쓴다(`ChatService.documentShares` 한 곳).
-- 함께 보는 글을 읽지 못하면 빼고 주 글만으로 답한다 — warning 한 줄 `chat companion document left out: unreadable (<예외 종류>)`.
+- 함께 보는 글을 읽지 못하면 빼고 주 글만으로 답한다 — 읽지 못할 때마다 warning 한 줄 `chat companion document left out: unreadable (<예외 종류>)`(경로는 싣지 않는다). 자동 넘김은 로컬 · Claude 의 프롬프트를 따로 만들며 두 번 읽어 두 줄이 될 수 있다.
 - 이력의 키는 세션 × `doc_path` 그대로다(함께 보는 글은 키에 들지 않는다).
 
 ## 주인 판정

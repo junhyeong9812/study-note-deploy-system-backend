@@ -143,7 +143,7 @@ class ChatCompanionDocumentTest {
 
     @Test
     fun `함께 보는 글이 없거나 null 이거나 doc_path 와 같으면 프롬프트는 글 하나다`() {
-        listOf(absent, null, mainPath).forEach { companion ->
+        listOf(absent, null, "", mainPath).forEach { companion ->
             val source = FakeSource(mapOf(mainPath to mainBody, companionPath to companionBody))
             val stream = RecordingStream()
             val sse = streamed(mockMvc(streamingService(source, stream)), body(companion))
@@ -159,7 +159,7 @@ class ChatCompanionDocumentTest {
 
     @Test
     fun `넘김의 프롬프트도 함께 보는 글이 없거나 null 이거나 doc_path 와 같으면 글 하나다`() {
-        listOf(absent, null, mainPath).forEach { companion ->
+        listOf(absent, null, "", mainPath).forEach { companion ->
             val source = FakeSource(mapOf(mainPath to mainBody, companionPath to companionBody))
             val escalate = FakeEscalate()
             val response = button(mockMvc(buttonService(source, escalate)), body(companion))
@@ -233,6 +233,22 @@ class ChatCompanionDocumentTest {
         assertTrue(source.reads.containsAll(listOf(mainPath, companionPath)), "${source.reads}")
     }
 
+    @Test
+    fun `옛 글자 흐름의 요청도 두 글을 싣는다`() {
+        val source = FakeSource(mapOf(mainPath to mainBody, companionPath to companionBody))
+        val stream = RecordingStream()
+        val response = mockMvc(streamingService(source, stream)).perform(post("/api/chat").contentType(MediaType.APPLICATION_JSON)
+            .accept(MediaType.TEXT_PLAIN_VALUE).content(body(companionPath))
+            .cookie(Cookie(ChatSessionCookie.NAME, EscalateFixtures.SESSION))).andReturn().response
+        assertEquals(200, response.status, response.contentAsString)
+        val deadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < deadline && stream.messageLists.isEmpty()) Thread.sleep(20)
+        val system = systemTextOf(stream.messageLists.single())
+        val mainAt = system.indexOf("[문서: $mainPath]\n$mainBody")
+        val companionAt = system.indexOf("[문서: $companionPath]\n$companionBody")
+        assertTrue(mainAt >= 0 && mainAt < companionAt, "두 글이 차례대로 실리지 않았다: $system")
+    }
+
     // ---- 3: 두 글의 합은 12,000자 이하 · 각자 6,000 · 남는 몫은 다른 쪽이 ----
 
     /** 주 글은 `X` 로만 · 함께 보는 글은 `Y` 로만 만들어 모델이 받은 글에서 센다(안내 · 경로 · 질문에는 두 글자가 없다) */
@@ -272,6 +288,11 @@ class ChatCompanionDocumentTest {
         assertEquals(1_000 to 11_000, loadedCharacters(1_000, 20_000))
     }
 
+    @Test
+    fun `상한이 홀수이고 두 글이 모두 길면 몫의 합은 상한과 같다`() {
+        assertEquals(3 to 4, ChatService.documentShares(100, 100, 7))
+    }
+
     // ---- 4: 함께 보는 글을 읽지 못하면 빼고 답한다 ----
 
     @Test
@@ -287,6 +308,11 @@ class ChatCompanionDocumentTest {
             mapOf("role" to "system", "content" to singleDocumentSystem(mainPath, mainBody)),
             mapOf("role" to "user", "content" to "질문"),
         ), messages)
+        val warnings = logs.lines.filter { it.contains("chat companion document left out: unreadable (") }
+        assertEquals(1, warnings.size, logs.lines.toString())
+        assertTrue(warnings.single().startsWith("WARN "), warnings.single())
+        assertTrue(warnings.single().contains("unreadable (NoSuchFileException)"), warnings.single())
+        assertFalse(warnings.single().contains(companionPath), "warning 줄에 경로가 실렸다: ${warnings.single()}")
     }
 
     @Test
@@ -347,6 +373,27 @@ class ChatCompanionDocumentTest {
         assertTrue(mainAt < companionAt, "주 글이 먼저가 아니다: $prompt")
         assertTrue(companionAt < historyAt, "글이 이전 대화 뒤에 실렸다: $prompt")
         assertTrue(prompt.endsWith("[질문]\n질문"), prompt)
+    }
+
+    /** 단추로 넘긴 프롬프트에서 주 글(`X`) · 함께 보는 글(`Y`)의 글자 수 */
+    private fun escalatedCharacters(mainLength: Int, companionLength: Int): Pair<Int, Int> {
+        val source = FakeSource(mapOf(mainPath to "X".repeat(mainLength), companionPath to "Y".repeat(companionLength)))
+        val escalate = FakeEscalate()
+        val response = button(mockMvc(buttonService(source, escalate)), body(companionPath))
+        assertEquals(200, response.status, response.contentAsString)
+        val prompt = escalate.prompts.single()
+        return prompt.count { it == 'X' } to prompt.count { it == 'Y' }
+    }
+
+    @Test
+    fun `넘김에서 두 글이 모두 길면 각자 20000자씩 싣는다`() {
+        assertEquals(20_000 to 20_000, escalatedCharacters(30_000, 30_000))
+    }
+
+    @Test
+    fun `넘김에서 한쪽이 짧으면 남는 몫을 다른 쪽이 쓴다`() {
+        assertEquals(5_000 to 35_000, escalatedCharacters(5_000, 50_000))
+        assertEquals(35_000 to 5_000, escalatedCharacters(50_000, 5_000))
     }
 
     @Test
