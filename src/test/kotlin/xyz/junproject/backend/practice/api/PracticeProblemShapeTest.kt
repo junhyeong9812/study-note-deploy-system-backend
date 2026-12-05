@@ -162,7 +162,8 @@ class PracticeProblemShapeTest {
             "65-code-without-solution" to base().apply { remove("solution/sum.py") },
             "66-solution-has-more" to base().apply { put("solution/helper.py", "x = 1\n".toByteArray()) },
             "67-design-with-solution" to base().apply { put("practice.json", meta(kind = "design").toByteArray()) },
-            "68-other-language" to base().apply { put("practice.json", meta(language = "kotlin").toByteArray()) },
+            // P7-2b: kotlin 은 이제 테스트 파일의 규칙이 있는 언어라 "규칙이 없는 다른 언어"의 예를 아직 받지 않는 go 로 바꿨다
+            "68-other-language" to base().apply { put("practice.json", meta(language = "go").toByteArray()) },
             "69-empty-file" to base().apply { put("starter/empty.py", ByteArray(0)); put("solution/empty.py", ByteArray(0)) },
             "70-json-whitespace" to base().apply { put("practice.json", "\n  {\n\t\"language\" : \"python\" , \"kind\":\"code\",\"title\":\"t\",\"time_limit_seconds\":10 }  \n".toByteArray()) },
         )
@@ -183,14 +184,15 @@ class PracticeProblemShapeTest {
         assertEquals(422, noSolutionResponse.status, noSolutionResponse.contentAsString)
         assertEquals("problem_invalid", bed.errorCode(noSolutionResponse))
 
-        val kotlin = "$MIXED_TOPIC/practice/72-kotlin"
-        bed.source.putProblem(kotlin, base().apply { put("practice.json", meta(language = "kotlin").toByteArray()) })
+        // P7-2b: kotlin 은 이제 테스트 파일의 규칙이 있는 언어(이 문제의 tests/ 에는 test_sum.py 뿐 — 틀린 꼴)라 아직 받지 않는 go 로 바꿨다
+        val go = "$MIXED_TOPIC/practice/72-go"
+        bed.source.putProblem(go, base().apply { put("practice.json", meta(language = "go").toByteArray()) })
         @Suppress("UNCHECKED_CAST")
         val listed = (bed.data(bed.problems(MIXED_TOPIC))["problems"] as List<Map<String, Any?>>).associate { it["path"] to it["language"] }
-        assertEquals("kotlin", listed[kotlin], "python 이 아닌 문제가 목록에 없다: $listed")
-        val kotlinResponse = bed.submit(path = kotlin)
-        assertEquals(422, kotlinResponse.status, kotlinResponse.contentAsString)
-        assertEquals("language_not_supported", bed.errorCode(kotlinResponse))
+        assertEquals("go", listed[go], "python 이 아닌 문제가 목록에 없다: $listed")
+        val goResponse = bed.submit(path = go)
+        assertEquals(422, goResponse.status, goResponse.contentAsString)
+        assertEquals("language_not_supported", bed.errorCode(goResponse))
         assertEquals(0, bed.runner.calls.size)
     }
 }

@@ -46,13 +46,16 @@ object ProblemShape {
         .build()
     /**
      * 언어마다 테스트 파일의 이름(마지막 조각) — `tests/` 아래 어느 깊이든 하나 이상(§10 "Python 의 기본" · §22 · §26 backend).
-     * python = `test_*.py`(검사기와 같은 눈) · javascript = `*.test.{js,mjs,cjs}` · typescript = `*.test.{ts,mts,cts}`(Node 가 줍는 무늬).
+     * python = `test_*.py`(검사기와 같은 눈) · javascript = `*.test.{js,mjs,cjs}` · typescript = `*.test.{ts,mts,cts}`(Node 가 줍는 무늬)
+     * · java = `.java` · kotlin = `.kt` 이고 확장자를 뗀 이름이 `Test` 로 시작하거나 `Test` · `Tests` 로 끝나는 것(JUnit 의 런처가 줍는 클래스 이름의 무늬 · 대소문자 그대로).
      * 표에 없는 언어는 이 규칙이 없다.
      */
     private val TEST_FILE_NAMES = mapOf(
         "python" to (Regex("test_[^/]*\\.py") to "test_*.py"),
         "javascript" to (Regex("[^/]+\\.test\\.(js|mjs|cjs)") to "*.test.js · *.test.mjs · *.test.cjs"),
         "typescript" to (Regex("[^/]+\\.test\\.(ts|mts|cts)") to "*.test.ts · *.test.mts · *.test.cts"),
+        "java" to (Regex("(Test[^/]*|[^/]*Tests?)\\.java") to "Test*.java · *Test.java · *Tests.java"),
+        "kotlin" to (Regex("(Test[^/]*|[^/]*Tests?)\\.kt") to "Test*.kt · *Test.kt · *Tests.kt"),
     )
 
     private fun defect(word: String, detail: String) = ProblemReading.Defective(word, detail)

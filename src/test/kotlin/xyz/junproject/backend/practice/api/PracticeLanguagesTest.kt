@@ -8,8 +8,10 @@ import xyz.junproject.backend.practice.FakeRunnerServer.Companion.recordedAnswer
 import xyz.junproject.backend.practice.PracticeFixtures
 import xyz.junproject.backend.practice.PracticeFixtures.BASE_TESTS
 import xyz.junproject.backend.practice.PracticeFixtures.HEAD
+import xyz.junproject.backend.practice.PracticeFixtures.JAVA
 import xyz.junproject.backend.practice.PracticeFixtures.JAVASCRIPT
 import xyz.junproject.backend.practice.PracticeFixtures.JAVASCRIPT_TESTS
+import xyz.junproject.backend.practice.PracticeFixtures.KOTLIN
 import xyz.junproject.backend.practice.PracticeFixtures.LANGUAGES_TOPIC
 import xyz.junproject.backend.practice.PracticeFixtures.SUM
 import xyz.junproject.backend.practice.PracticeFixtures.TYPESCRIPT
@@ -84,6 +86,40 @@ class PracticeLanguagesTest {
         assertEquals(200, python.status, python.contentAsString)
         assertEquals(listOf("python", "python"), bed.runner.calls.drop(4).map { it.json["language"] })
         assertEquals(3, bed.records.submissions.size)
+    }
+
+    // 지키는 줄: P7-2b "RUNNER_LANGUAGES 에 java · kotlin 이 든 설정에서 그 언어의 문제를 받는다" · 계약 4 "러너에 보내는 language 는 문제의 언어 그대로"
+    // (받는 언어의 집합은 설정의 날것 값이라 이 줄은 지금도 초록일 수 있다 — 테스트 파일의 규칙이 들어온 뒤에도 맞는 꼴의 JVM 문제가 받아지는지를 지킨다)
+    @Test
+    fun `RUNNER_LANGUAGES 에 java kotlin 이 들면 그 언어의 문제를 받고 러너에 그 언어 그대로 가며 빠진 언어는 422 다`() {
+        val bed = newBed(runnerLanguages = "python,java,kotlin")
+        bed.source.putProblem(JAVA, PracticeFixtures.javaProblem())
+        bed.source.putProblem(KOTLIN, PracticeFixtures.kotlinProblem())
+
+        val java = bed.submit(path = JAVA, files = listOf("MathUtil.java" to "public class MathUtil {\n    public static int clamp(int value, int low, int high) { return value; }\n}\n"))
+        assertEquals(200, java.status, java.contentAsString)
+        assertEquals(listOf("baseline", "judge"), bed.runner.modes())
+        bed.runner.calls.forEach { call -> assertEquals("java", call.json["language"], "${call.mode}: 러너에 간 language") }
+        assertEquals(setOf("MathUtilTest.java"), bed.runner.calls[0].decoded("tests").keys, "baseline 의 tests 는 글 저장소의 tests/")
+        assertEquals(setOf("MathUtil.java"), bed.runner.calls[0].decoded("files").keys, "baseline 의 files 는 solution/")
+        assertEquals(20, bed.runner.calls[0].json["time_limit_seconds"], "러너에 간 time_limit_seconds 는 문제의 값 그대로")
+
+        val kotlin = bed.submit(path = KOTLIN, files = listOf("MathUtil.kt" to "fun clamp(value: Int, low: Int, high: Int): Int = value\n"))
+        assertEquals(200, kotlin.status, kotlin.contentAsString)
+        assertEquals(listOf("baseline", "judge"), bed.runner.calls.drop(2).map { it.mode })
+        bed.runner.calls.drop(2).forEach { call -> assertEquals("kotlin", call.json["language"], "${call.mode}: 러너에 간 language") }
+        assertEquals(setOf("MathUtilTest.kt"), bed.runner.calls[2].decoded("tests").keys)
+        assertEquals(40, bed.runner.calls[2].json["time_limit_seconds"])
+        assertEquals(2, bed.records.submissions.size)
+
+        // 목록에 없는 언어(javascript · typescript)는 그대로 422 — JVM 을 켠 것이 다른 언어를 켜지 않는다
+        assertNotSupported(bed, JAVASCRIPT, javascriptAnswer, "javascript")
+        assertNotSupported(bed, TYPESCRIPT, typescriptAnswer, "typescript")
+
+        // java 만 켠 설정에서 kotlin 은 422 (두 언어가 러너의 이미지 하나를 쓰지만 backend 의 집합에서는 따로다)
+        val javaOnly = newBed(runnerLanguages = "python,java")
+        javaOnly.source.putProblem(KOTLIN, PracticeFixtures.kotlinProblem())
+        assertNotSupported(javaOnly, KOTLIN, listOf("MathUtil.kt" to "fun clamp(value: Int, low: Int, high: Int): Int = value\n"), "kotlin (java 만 켬)")
     }
 
     // 지키는 줄: §28 "RUNNER_LANGUAGES … 조각의 앞뒤 공백은 뗀다"(러너와 같은 읽기) · 계약 1 "그 밖의 언어인 문제는 목록 · 문제 읽기에는 보이되 제출은 422"
