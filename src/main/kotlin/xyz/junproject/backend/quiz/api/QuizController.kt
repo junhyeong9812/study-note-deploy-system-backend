@@ -176,7 +176,9 @@ class QuizController(
     ): ResponseEntity<Map<String, Any?>> {
         val requestId = requestLog.acceptOrIssue(incomingId)
         val counts = quizService.recordCounts(requestId, visitorToken, chatSession)
-        return ResponseEntity.ok(Envelope.ok(mapOf("quiz_attempts" to counts.quizAttempts, "chat_history" to counts.chatHistory)))
+        return ResponseEntity.ok(Envelope.ok(mapOf(
+            "quiz_attempts" to counts.quizAttempts, "chat_history" to counts.chatHistory, "reading_marks" to counts.readingMarks,
+        )))
     }
 
     /** 하나라도 실패하면 503 + 무엇이 지워졌고 무엇이 남았는지. 지운 쪽의 쿠키만 만료시킨다 */
@@ -192,6 +194,7 @@ class QuizController(
             "quiz_records" to deletion.quiz.name.lowercase(),
             "deleted_attempts" to deletion.deletedAttempts,
             "chat_history" to deletion.chatHistory.name.lowercase(),
+            "reading_marks" to deletion.readingMarks,
         )
         val expired = buildList<ResponseCookie> {
             if (deletion.quiz == PartDeletion.DELETED) add(VisitorCookie.expire())

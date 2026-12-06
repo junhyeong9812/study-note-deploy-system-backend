@@ -50,7 +50,7 @@ class MyRecordsTest {
         val token = visitorWithRecords()
         val response = bed.myRecords(bed.visitorCookie(token), chatCookie())
         assertEquals(200, response.status, response.contentAsString)
-        assertEquals(mapOf("quiz_attempts" to 3, "chat_history" to true), bed.data(response))
+        assertEquals(mapOf("quiz_attempts" to 3, "chat_history" to true, "reading_marks" to 0), bed.data(response))  // 조각 2: 지금 "읽음"인 주제의 수(reading_marks)가 더해진다
         assertEquals(3, bed.fake.attempts.size)
         assertEquals(setOf(session), bed.chatHistory.sessionsWithHistory)
         assertEquals(emptyList<String>(), response.getHeaders("Set-Cookie"))
@@ -67,7 +67,7 @@ class MyRecordsTest {
     fun `쿠키가 없으면 0 과 false 이고 저장소와 Redis 에 닿지 않는다`() {
         val response = bed.myRecords()
         assertEquals(200, response.status, response.contentAsString)
-        assertEquals(mapOf("quiz_attempts" to 0, "chat_history" to false), bed.data(response))
+        assertEquals(mapOf("quiz_attempts" to 0, "chat_history" to false, "reading_marks" to 0), bed.data(response))  // 조각 2: 지금 "읽음"인 주제의 수(reading_marks)가 더해진다
         assertEquals(emptyList<String>(), bed.fake.calls)
         assertEquals(emptyList<Pair<String, String>>(), bed.chatHistory.calls)
     }
@@ -76,14 +76,14 @@ class MyRecordsTest {
     fun `확인할 수 없는 쪽은 null 로 답한다 - 조용히 0 이나 false 로 보이지 않는다`() {
         val token = visitorWithRecords()
         bed.fake.failing += "countAttempts"
-        assertEquals(mapOf("quiz_attempts" to null, "chat_history" to true),
+        assertEquals(mapOf("quiz_attempts" to null, "chat_history" to true, "reading_marks" to null),  // 조각 2: 지금 "읽음"인 주제의 수(reading_marks)가 더해진다
             bed.data(bed.myRecords(bed.visitorCookie(token), chatCookie())))
 
         bed.fake.failing.clear()
         bed.chatHistory.failing += "hasHistory"
         val response = bed.myRecords(bed.visitorCookie(token), chatCookie())
         assertEquals(200, response.status)
-        assertEquals(mapOf("quiz_attempts" to 3, "chat_history" to null), bed.data(response))
+        assertEquals(mapOf("quiz_attempts" to 3, "chat_history" to null, "reading_marks" to 0), bed.data(response))  // 조각 2: 지금 "읽음"인 주제의 수(reading_marks)가 더해진다
         assertEquals(emptyList<String>(), response.getHeaders("Set-Cookie"))
     }
 
@@ -96,7 +96,7 @@ class MyRecordsTest {
 
         assertEquals(200, response.status, response.contentAsString)
         assertEquals(true, bed.body(response)["success"])
-        assertEquals(mapOf("quiz_records" to "deleted", "deleted_attempts" to 3, "chat_history" to "deleted"), bed.data(response))
+        assertEquals(mapOf("quiz_records" to "deleted", "deleted_attempts" to 3, "chat_history" to "deleted", "reading_marks" to 0), bed.data(response))  // 조각 2: 지금 "읽음"인 주제의 수(reading_marks)가 더해진다
         assertEquals(0, bed.fake.visitorsByHash.size)
         assertEquals(0, bed.fake.attempts.size)
         assertEquals(listOf("deleteHistory" to session), bed.chatHistory.calls.filter { it.first == "deleteHistory" })
@@ -115,7 +115,7 @@ class MyRecordsTest {
         assertEquals(503, response.status, response.contentAsString)
         assertEquals(false, bed.body(response)["success"])
         assertEquals("not_fully_deleted", bed.errorCode(response))
-        assertEquals(mapOf("quiz_records" to "deleted", "deleted_attempts" to 3, "chat_history" to "failed"), bed.data(response))
+        assertEquals(mapOf("quiz_records" to "deleted", "deleted_attempts" to 3, "chat_history" to "failed", "reading_marks" to 0), bed.data(response))  // 조각 2: 지금 "읽음"인 주제의 수(reading_marks)가 더해진다
         val cookies = bed.setCookies(response)
         bed.assertSameCookie(VisitorCookie.expire(), cookies[VisitorCookie.NAME])
         assertFalse(CHAT_COOKIE in cookies, cookies.toString())
@@ -131,7 +131,7 @@ class MyRecordsTest {
         assertEquals(503, response.status, response.contentAsString)
         assertEquals(false, bed.body(response)["success"])
         assertEquals("not_fully_deleted", bed.errorCode(response))
-        assertEquals(mapOf("quiz_records" to "failed", "deleted_attempts" to null, "chat_history" to "deleted"), bed.data(response))
+        assertEquals(mapOf("quiz_records" to "failed", "deleted_attempts" to null, "chat_history" to "deleted", "reading_marks" to null), bed.data(response))  // 조각 2: 지금 "읽음"인 주제의 수(reading_marks)가 더해진다
         val cookies = bed.setCookies(response)
         assertFalse(VisitorCookie.NAME in cookies, cookies.toString())
         assertExpired(cookies[CHAT_COOKIE], CHAT_COOKIE)
@@ -146,7 +146,7 @@ class MyRecordsTest {
         bed.chatHistory.failing += "deleteHistory"
         val response = bed.deleteMyRecords(bed.visitorCookie(token), chatCookie())
         assertEquals(503, response.status, response.contentAsString)
-        assertEquals(mapOf("quiz_records" to "failed", "deleted_attempts" to null, "chat_history" to "failed"), bed.data(response))
+        assertEquals(mapOf("quiz_records" to "failed", "deleted_attempts" to null, "chat_history" to "failed", "reading_marks" to null), bed.data(response))  // 조각 2: 지금 "읽음"인 주제의 수(reading_marks)가 더해진다
         assertEquals(emptyList<String>(), response.getHeaders("Set-Cookie"))
     }
 
@@ -155,7 +155,7 @@ class MyRecordsTest {
         val token = visitorWithRecords()
         val response = bed.deleteMyRecords(bed.visitorCookie(token))
         assertEquals(200, response.status, response.contentAsString)
-        assertEquals(mapOf("quiz_records" to "deleted", "deleted_attempts" to 3, "chat_history" to "none"), bed.data(response))
+        assertEquals(mapOf("quiz_records" to "deleted", "deleted_attempts" to 3, "chat_history" to "none", "reading_marks" to 0), bed.data(response))  // 조각 2: 지금 "읽음"인 주제의 수(reading_marks)가 더해진다
         assertEquals(emptyList<Pair<String, String>>(), bed.chatHistory.calls)
         assertEquals(setOf(session), bed.chatHistory.sessionsWithHistory)
         bed.assertSameCookie(VisitorCookie.expire(), bed.setCookies(response)[VisitorCookie.NAME])
@@ -166,7 +166,7 @@ class MyRecordsTest {
         visitorWithRecords()
         val response = bed.deleteMyRecords(chatCookie())
         assertEquals(200, response.status, response.contentAsString)
-        assertEquals(mapOf("quiz_records" to "none", "deleted_attempts" to 0, "chat_history" to "deleted"), bed.data(response))
+        assertEquals(mapOf("quiz_records" to "none", "deleted_attempts" to 0, "chat_history" to "deleted", "reading_marks" to 0), bed.data(response))  // 조각 2: 지금 "읽음"인 주제의 수(reading_marks)가 더해진다
         assertEquals(emptyList<String>(), bed.fake.calls)
         assertEquals(3, bed.fake.attempts.size)
         assertExpired(bed.setCookies(response)[CHAT_COOKIE], CHAT_COOKIE)

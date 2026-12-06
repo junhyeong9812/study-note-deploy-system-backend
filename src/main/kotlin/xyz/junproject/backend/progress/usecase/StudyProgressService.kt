@@ -39,14 +39,28 @@ sealed interface GradeOutcome {
     data object StorageUnavailable : GradeOutcome
 }
 
+/** [readingMarks] = 지금 "읽음"인 서로 다른 주제의 수 */
 sealed interface CountOutcome {
-    data class Counted(val attempts: Int) : CountOutcome
+    data class Counted(val attempts: Int, val readingMarks: Int = 0) : CountOutcome
     data object StorageUnavailable : CountOutcome
 }
 
+/** [readingMarks] = 지우기 전에 지금 "읽음"이던 서로 다른 주제의 수 */
 sealed interface DeleteOutcome {
-    data class Deleted(val attempts: Int) : DeleteOutcome
+    data class Deleted(val attempts: Int, val readingMarks: Int = 0) : DeleteOutcome
     data object StorageUnavailable : DeleteOutcome
+}
+
+/** 읽음 표시를 낸 결과 */
+sealed interface ReadingOutcome {
+    /** 새 표시를 넣음 — [cookieToken]: 쿠키로 내보낼 토큰 원문(새 방문자면 새로 만든 것, 아는 방문자면 제시된 것) */
+    data class Saved(val read: Boolean, val markedAt: Instant, val cookieToken: String, val newVisitor: Boolean) : ReadingOutcome
+    /** 이미 그 상태 — 넣지 않음(방문자를 만들지도 않는다). [markedAt] 은 그 상태를 만든 표시의 시각(표시가 없으면 null) */
+    data class Unchanged(val read: Boolean, val markedAt: Instant?) : ReadingOutcome
+    data object DailyLimitReached : ReadingOutcome
+    /** 모르는 방문자의 첫 읽음인데 새 방문자 발급의 상한에 닿음 — 저장하지 않고 토큰도 만들지 않는다 */
+    data object NewVisitorRateLimited : ReadingOutcome
+    data object StorageUnavailable : ReadingOutcome
 }
 
 /** 방문자의 시도 목록 — 모르는 방문자는 빈 목록 */
@@ -67,7 +81,16 @@ sealed interface VisitorRead<out T> {
  * 방문자 ID 는 1 · 2 · … 로 느는 수라 방문자 수가 드러나 쓰지 않는다), [questions] = 질문 하나로 접은 시도와 그 마지막 채점된 시도의 낸 시각,
  * [days] = 기간 안의 (한국 날짜, 주제)마다의 수
  */
-data class LearningHistoryRecords(val visitorLabel: String, val questions: List<GradedQuestionAttempts>, val days: List<TopicDayAttempts>)
+data class LearningHistoryRecords(
+    val visitorLabel: String,
+    val questions: List<GradedQuestionAttempts>,
+    val days: List<TopicDayAttempts>,
+    /** 지금 "읽음"인 주제와 그 표시의 시각(기간을 거르지 않는다 — 끝낸 주제 · 이어서 공부도 쓴다) */
+    val readingMarks: List<ReadingMark>,
+)
+
+/** 학습 경로의 상태가 읽는 것 — 질문 하나로 접은 시도와 지금 "읽음"인 주제 */
+data class LearningRecords(val questions: List<QuestionAttempts>, val readingMarks: List<ReadingMark>)
 
 sealed interface PurgeOutcome {
     /** remaining: 한 실행의 총량 상한에서 멈춰 아직 남은 수(다 지웠으면 0) */
@@ -95,6 +118,8 @@ class StudyProgressService(
         const val PURGE_MAX_PER_RUN = 50_000
         /** 화면에 내는 방문자 표시의 길이 */
         const val VISITOR_LABEL_CHARS = 6
+        /** 방문자 하나가 한국 날짜 하루에 남기는 읽음 표시(읽음 · 취소 모두)의 상한 */
+        const val DAILY_READING_MARK_LIMIT = 300
     }
 
     private fun today() = ReviewSchedule.dateOf(clock.instant())
@@ -203,6 +228,70 @@ class StudyProgressService(
         }
     }
 
+    /**
+     * 읽음 표시를 덧붙인다(⑩ S4 조각 2) — 주제가 경로의 읽을 주제인지는 부르는 쪽이 먼저 본다.
+     * 아는 방문자: 저장소가 방문자 줄을 잠근 채 같은 상태면 넣지 않고, 그날(한국 날짜)의 표시가 [DAILY_READING_MARK_LIMIT] 에 닿았으면 넣지 않는다.
+     * 모르는 방문자(쿠키 없음 · 모르는 토큰): "읽음"이면 첫 답과 같은 길로 방문자를 만든다 — [admitNewVisitor] 의 칸을 받은 뒤 방문자 줄과 표시를
+     * 한 묶음으로 넣고, 저장하지 못하면 [releaseNewVisitor] 로 칸을 돌려준다. "안 읽음"이면 이미 그 상태라 아무것도 만들지 않는다.
+     * 확인 불가(DB 오류)면 발급하지 않는다. 로그에는 주제 · 상태 · 결과만 — 토큰은 쓰지 않는다.
+     */
+    fun markReading(
+        requestId: String,
+        presentedToken: String?,
+        topicPath: String,
+        read: Boolean,
+        admitNewVisitor: () -> Boolean = { true },
+        releaseNewVisitor: () -> Unit = {},
+    ): ReadingOutcome {
+        val subject = "topic=$topicPath read=$read"
+        val now = clock.instant()
+        val today = ReviewSchedule.dateOf(now)
+        try {
+            val visitor = when (val lookup = identify(requestId, presentedToken)) {
+                is VisitorLookup.Found -> lookup.visitor
+                VisitorLookup.Unavailable -> return ReadingOutcome.StorageUnavailable
+                VisitorLookup.Unknown -> {
+                    if (!read) {
+                        requestLog.log(requestId, "progress reading mark unchanged(no visitor) $subject")
+                        return ReadingOutcome.Unchanged(false, null)
+                    }
+                    if (!admitNewVisitor()) {
+                        requestLog.log(requestId, "progress reading mark rejected(new visitor rate limited) $subject", "warning")
+                        return ReadingOutcome.NewVisitorRateLimited
+                    }
+                    val token = issueToken()
+                    val markedAt = try {
+                        records.recordFirstReadingMark(VisitorToken.hash(token), today, topicPath, now)
+                    } catch (error: DataAccessException) {
+                        releaseNewVisitor()
+                        throw error
+                    }
+                    requestLog.log(requestId, "progress reading mark saved $subject newVisitor=true")
+                    return ReadingOutcome.Saved(true, markedAt, token, newVisitor = true)
+                }
+            }
+            val dayStart = today.atStartOfDay(ReviewSchedule.ZONE).toInstant()
+            val dayEnd = today.plusDays(1).atStartOfDay(ReviewSchedule.ZONE).toInstant()
+            return when (val written = records.recordReadingMark(visitor.id, topicPath, read, now, dayStart, dayEnd, DAILY_READING_MARK_LIMIT)) {
+                is ReadingMarkWrite.Saved -> {
+                    requestLog.log(requestId, "progress reading mark saved $subject newVisitor=false")
+                    ReadingOutcome.Saved(read, written.markedAt, presentedToken!!, newVisitor = false)     // Found 는 꼴이 맞는 제시된 토큰에서만 나온다
+                }
+                is ReadingMarkWrite.Unchanged -> {
+                    requestLog.log(requestId, "progress reading mark unchanged $subject")
+                    ReadingOutcome.Unchanged(read, written.markedAt)
+                }
+                ReadingMarkWrite.DailyLimitReached -> {
+                    requestLog.log(requestId, "progress reading mark rejected(daily limit) $subject", "warning")
+                    ReadingOutcome.DailyLimitReached
+                }
+            }
+        } catch (error: DataAccessException) {
+            logStorageFailure(requestId, "reading mark($subject)", error)
+            return ReadingOutcome.StorageUnavailable
+        }
+    }
+
     /** 방문자의 시도 목록(낸 시각 차례) — 쿠키 없음 · 모르는 토큰은 빈 목록이고 방문자를 만들지 않는다. DB 오류는 결과로(명세 15) */
     fun attempts(requestId: String, presentedToken: String?): AttemptsOutcome {
         val visitor = when (val lookup = identify(requestId, presentedToken)) {
@@ -253,6 +342,12 @@ class StudyProgressService(
     fun questionAttempts(requestId: String, presentedToken: String?, limit: Int): VisitorRead<List<QuestionAttempts>> =
         readFor(requestId, presentedToken, "list question attempts summary") { visitor -> records.questionAttemptsOf(visitor.id, limit) }
 
+    /** 학습 경로의 주제 상태 · 이어서 공부 — 한 번의 식별로 질문 하나로 접은 시도 [limit] 줄까지와 지금 "읽음"인 주제 */
+    fun learningRecords(requestId: String, presentedToken: String?, limit: Int): VisitorRead<LearningRecords> =
+        readFor(requestId, presentedToken, "list learning records") { visitor ->
+            LearningRecords(records.questionAttemptsOf(visitor.id, limit), records.readingMarksOf(visitor.id))
+        }
+
     /**
      * 학습 기록의 히스토리 — 한 번의 식별로 질문 하나로 접은 시도 [questionLimit] 줄까지와 [from, until) 에 낸 시도의 (한국 날짜, 주제)마다의 수를 읽는다.
      * 접은 시도를 먼저 읽는다 — 시도는 덧붙이기만 하므로 뒤에 읽는 날짜별 수에는 접은 줄이 가리키는 시도가 모두 들어 있다
@@ -261,8 +356,9 @@ class StudyProgressService(
         readFor(requestId, presentedToken, "list learning history") { visitor ->
             val questions = records.gradedQuestionAttemptsOf(visitor.id, questionLimit)
             val days = records.topicDayAttemptsOf(visitor.id, from, until)
+            val readingMarks = records.readingMarksOf(visitor.id)
             // 식별을 지난 토큰은 꼴이 맞는 제시된 토큰이다(Found 는 그때만 나온다)
-            LearningHistoryRecords(VisitorToken.hash(presentedToken!!).take(VISITOR_LABEL_CHARS), questions, days)
+            LearningHistoryRecords(VisitorToken.hash(presentedToken!!).take(VISITOR_LABEL_CHARS), questions, days, readingMarks)
         }
 
     /** 스스로 고른 결과를 그 시도에 덧붙인다 — 모르는 방문자는 만들지 않는다 */
@@ -291,14 +387,14 @@ class StudyProgressService(
             VisitorLookup.Unavailable -> return CountOutcome.StorageUnavailable
         }
         return try {
-            CountOutcome.Counted(records.countAttempts(visitor.id))
+            CountOutcome.Counted(records.countAttempts(visitor.id), records.readingMarksOf(visitor.id).size)
         } catch (error: DataAccessException) {
             logStorageFailure(requestId, "count", error)
             CountOutcome.StorageUnavailable
         }
     }
 
-    /** 그 방문자의 시도 · 채점 · 방문자 줄을 지운다 — 모르는 방문자는 지울 것이 없다(0) */
+    /** 그 방문자의 시도 · 채점 · 읽음 표시 · 방문자 줄을 지운다 — 모르는 방문자는 지울 것이 없다(0) */
     fun deleteMine(requestId: String, presentedToken: String?): DeleteOutcome {
         val visitor = when (val lookup = identify(requestId, presentedToken)) {
             is VisitorLookup.Found -> lookup.visitor
@@ -306,9 +402,11 @@ class StudyProgressService(
             VisitorLookup.Unavailable -> return DeleteOutcome.StorageUnavailable
         }
         return try {
+            // 단순화: 지우기 전에 따로 센다(지우기와 한 문장이 아니다) — 그 사이에 남긴 표시는 수에 빠질 수 있다(지우기는 그 표시까지 지운다)
+            val readingMarks = records.readingMarksOf(visitor.id).size
             val deleted = records.deleteVisitor(visitor.id)
-            requestLog.log(requestId, "progress visitor deleted attempts=$deleted")
-            DeleteOutcome.Deleted(deleted)
+            requestLog.log(requestId, "progress visitor deleted attempts=$deleted readingMarks=$readingMarks")
+            DeleteOutcome.Deleted(deleted, readingMarks)
         } catch (error: DataAccessException) {
             logStorageFailure(requestId, "delete", error)
             DeleteOutcome.StorageUnavailable
