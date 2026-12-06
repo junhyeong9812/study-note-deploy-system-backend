@@ -158,6 +158,15 @@ class LearningPathService(
         fun isWellFormedId(value: String): Boolean =
             value.length <= ID_MAX_CHARS && value.none(Char::isISOControl) && PathGuard.isSafeMarkdownPath("$value/README.md")
 
+        /**
+         * 로그에 넣는 사용자 글자 — 앞 [LOGGED_ID_CHARS] 자만, 제어 글자와 줄 · 문단 구분(U+2028 · U+2029 · 그 밖의 Zl · Zp)은 `?` 로
+         * (꼴의 검사를 지난 값이라도 로그의 한 줄을 여러 줄로 보이게 하지 못하게)
+         */
+        fun loggable(value: String): String = value.take(LOGGED_ID_CHARS).map { character ->
+            val type = Character.getType(character).toByte()
+            if (character.isISOControl() || type == Character.LINE_SEPARATOR || type == Character.PARAGRAPH_SEPARATOR) '?' else character
+        }.joinToString("")
+
         /** 읽음 표시의 주제 경로의 꼴 — 경로 id 의 꼴에 역슬래시도 뺀다(폴더 이름에 없는 글자 · 다른 구분자로 읽힐 수 있다) */
         fun isWellFormedTopic(value: String): Boolean = isWellFormedId(value) && '\\' !in value
     }
@@ -197,6 +206,14 @@ class LearningPathService(
         val topics: List<AreaTopic> get() = groups.flatMap { (_, areas) -> areas.flatMap { area -> area.topics } }
         /** 질문을 읽어 셀 주제 — quiz 주제만(reading 주제는 git 으로 읽지 않는다) */
         val quizTopics: List<String> get() = topics.filter { it.quiz }.map { it.path }
+        /** 지금 판의 경로 안 reading 주제 — 읽음 표시는 이 주제의 것만 쓴다 */
+        val readingTopics: Set<String> by lazy { topics.filterNot { it.quiz }.map { it.path }.toSet() }
+
+        /**
+         * 쓰이는 읽음 표시 — 지금 판의 경로 안 reading 주제의 것만(선검증 4항: 퀴즈가 생긴 주제 · 경로에서 빠진 주제의 옛 "읽음"은
+         * 히스토리 · 끝낸 주제 · 이어서 공부에 쓰지 않는다. 표시는 지우지 않는다)
+         */
+        fun usedMarks(marks: List<ReadingMark>): List<ReadingMark> = marks.filter { it.topicPath in readingTopics }
     }
 
     /** 경로 안의 주제 하나 — [name] 은 영역에서부터의 상대 경로, [quiz] = 주제 폴더에 질문 글이 있다(트리의 doc_kind question) */
@@ -481,7 +498,7 @@ class LearningPathService(
         }
         val visitor = visitorProgressOf(requestId, presentedToken)
         val groups = groupsOf(layout, questions, visitor.rows, visitor.readAt)
-        val resume = resumeOf(groups, visitor.rows, visitor.readingMarks)
+        val resume = resumeOf(groups, visitor.rows, layout.usedMarks(visitor.readingMarks))
         requestLog.log(requestId, "learning paths progress=${visitor.load.name.lowercase()} paths=${groups.sumOf { it.paths.size }} " +
             "topics=${layout.topics.size} resume=${resume?.pathId ?: "-"}")
         return LearningOutcome.Done(PathList(visitor.load, layout.sha, resume, groups))
@@ -499,8 +516,8 @@ class LearningPathService(
             return contentFailure(requestId, "path", failure)
         }
         if (area == null) {
-            // 꼴을 통과한 id(제어 문자 없음)라도 앞 [LOGGED_ID_CHARS] 자만 남긴다
-            requestLog.log(requestId, "learning path rejected(not_found) id=${id.take(LOGGED_ID_CHARS)} length=${id.length}", "warning")
+            // 꼴을 통과한 id 라도 줄 구분 글자를 바꾸고 앞 [LOGGED_ID_CHARS] 자만 남긴다([loggable])
+            requestLog.log(requestId, "learning path rejected(not_found) id=${loggable(id)} length=${id.length}", "warning")
             return LearningOutcome.Rejected(LearningRejection.NOT_FOUND)
         }
         val questions = try {
@@ -539,24 +556,34 @@ class LearningPathService(
             requestLog.log(requestId, "learning history progress=${load.name.lowercase()} days=$days")
             return LearningOutcome.Done(LearningHistory(load, today, null, null, emptyList()))
         }
-        val content = try {
-            layout(requestId).let { layout -> layout to questionsOf(requestId, layout) }
+        val layout = try {
+            layout(requestId)
         } catch (failure: ContentUnavailable) {
-            requestLog.log(requestId, "learning history content unavailable — days without completed topics: ${failure.cause?.javaClass?.simpleName}", "warning")
+            requestLog.log(requestId, "learning history tree unavailable — days without completed topics and reading marks: ${failure.cause?.javaClass?.simpleName}", "warning")
             null
         }
-        val readAt = records.readingMarks.associate { it.topicPath to it.markedAt }
+        val content = layout?.let {
+            try {
+                layout to questionsOf(requestId, layout)
+            } catch (failure: ContentUnavailable) {
+                requestLog.log(requestId, "learning history content unavailable — days without completed topics: ${failure.cause?.javaClass?.simpleName}", "warning")
+                null
+            }
+        }
+        // 트리를 읽지 못하면 어느 표시가 지금 판의 reading 주제의 것인지 몰라 읽음을 세지 않는다
+        val readingMarks = layout?.usedMarks(records.readingMarks).orEmpty()
+        val readAt = readingMarks.associate { it.topicPath to it.markedAt }
         val groups = content?.let { (layout, questions) ->
             groupsOf(layout, questions, records.questions.map { it.question }, readAt, records.questions.associate { it.question to it.lastGradedSubmittedAt })
         }
-        val currentPath = groups?.let { resumeOf(it, records.questions.map { row -> row.question }, records.readingMarks) }
+        val currentPath = groups?.let { resumeOf(it, records.questions.map { row -> row.question }, readingMarks) }
             ?.let { found -> groups.flatMap { it.paths }.first { it.id == found.pathId } }
         val completedByDay = groups.orEmpty().flatMap { group -> group.paths.flatMap { it.topics } }
             .filter { it.completedAt != null }
             .sortedBy { it.completedAt }
             .groupBy { ReviewSchedule.dateOf(it.completedAt!!) }
         val attemptsByDay = records.days.groupBy { it.day }
-        val readByDay = records.readingMarks.filter { !it.markedAt.isBefore(from) && it.markedAt.isBefore(until) }.groupBy { ReviewSchedule.dateOf(it.markedAt) }
+        val readByDay = readingMarks.filter { !it.markedAt.isBefore(from) && it.markedAt.isBefore(until) }.groupBy { ReviewSchedule.dateOf(it.markedAt) }
         val historyDays = (attemptsByDay.keys + readByDay.keys).sortedDescending().map { date ->
             val dayRows = attemptsByDay[date].orEmpty()
             HistoryDay(
@@ -592,11 +619,11 @@ class LearningPathService(
             return contentFailure(requestId, "reading", failure)
         }
         if (found == null) {
-            requestLog.log(requestId, "learning reading rejected(not_found) topic=${topic.take(LOGGED_ID_CHARS)} length=${topic.length}", "warning")
+            requestLog.log(requestId, "learning reading rejected(not_found) topic=${loggable(topic)} length=${topic.length}", "warning")
             return LearningOutcome.Rejected(LearningRejection.NOT_FOUND)
         }
         if (found.quiz) {
-            requestLog.log(requestId, "learning reading rejected(quiz_topic) topic=$topic", "warning")
+            requestLog.log(requestId, "learning reading rejected(quiz_topic) topic=${loggable(topic)}", "warning")
             return LearningOutcome.Rejected(LearningRejection.QUIZ_TOPIC)
         }
         val (admitNewVisitor, releaseNewVisitor) = newVisitorLimit.forRequest()

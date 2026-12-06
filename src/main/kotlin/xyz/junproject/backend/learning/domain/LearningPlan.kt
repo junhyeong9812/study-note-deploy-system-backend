@@ -49,21 +49,30 @@ data class LearningPlan(
         /** 차례에 적는 이름 — 폴더 하나이되 한글 이름(`99-그-뒤` · `01-관계형-시대`)도 받는다(글자 · 숫자로 시작, 그 뒤 글자 · 숫자 · `.` `_` `-`) */
         private val ORDERED_NAME = Regex("[\\p{L}\\p{N}][\\p{L}\\p{N}._-]{0,199}")
 
+        /** 칸마다 받는 이름 — 이 밖의 칸은 뜰 때 실패(철자가 틀린 칸이 조용히 무시되지 않게) */
+        private val TOP_FIELDS = setOf("groups", "bundles", "orders", "bundle_orders")
+        private val GROUP_FIELDS = setOf("id", "title", "parallel", "root", "section", "areas")
+        private val BUNDLE_FIELDS = setOf("area", "folder", "after")
+        private val ORDER_FIELDS = setOf("path", "topics")
+        private val BUNDLE_ORDER_FIELDS = setOf("path", "folders")
+
         /**
-         * 설정을 읽는다 — 꼴이 틀리거나 같은 경로 id · 같은 묶음 id 가 둘이거나 모르는 갈래 · 설정에 없는 경로를 가리키는 차례가 있으면
-         * 뜰 때 실패한다(함께 배포되는 파일이라 고쳐서 다시 낸다). 트리에 없는 영역 · 이름은 여기서 보지 않는다(서비스가 빼고 WARN)
+         * 설정을 읽는다 — 모르는 칸 · 빠진 칸 · 꼴이 틀린 값(어느 항목인지 말한다 — 예 `orders[1].topics[0]`), 같은 경로 id · 같은 묶음 id,
+         * 모르는 갈래, 설정에 없는 경로를 가리키는 차례가 있으면 뜰 때 실패한다(함께 배포되는 파일이라 고쳐서 다시 낸다).
+         * 트리에 없는 영역 · 이름은 여기서 보지 않는다(서비스가 빼고 WARN)
          */
-        @Suppress("UNCHECKED_CAST")
         fun read(input: InputStream): LearningPlan {
-            val root = JsonMapper.builder().build().readValue(input, Map::class.java) as Map<String, Any?>
-            val groups = (root["groups"] as List<Map<String, Any?>>).map { group ->
+            val root = objectAt(JsonMapper.builder().build().readValue(input, Any::class.java), "(설정)", TOP_FIELDS)
+            val groups = listAt(root, "groups", "").mapIndexed { index, item ->
+                val where = "groups[$index]"
+                val group = objectAt(item, where, GROUP_FIELDS)
                 PlanGroup(
-                    id = group["id"] as String,
-                    title = group["title"] as String,
-                    parallel = group["parallel"] as Boolean,
-                    areas = group["areas"] as List<String>,
-                    root = group["root"] as String? ?: CS,
-                    section = group["section"] as String? ?: CS,
+                    id = stringAt(group, "id", where),
+                    title = stringAt(group, "title", where),
+                    parallel = group["parallel"] as? Boolean ?: throw IllegalArgumentException("$where.parallel 은 참거짓이어야 한다"),
+                    areas = stringsAt(group, "areas", where),
+                    root = if ("root" in group) stringAt(group, "root", where) else CS,
+                    section = if ("section" in group) stringAt(group, "section", where) else CS,
                 )
             }
             require(groups.all { AREA_NAME.matches(it.root) }) { "뿌리 폴더 이름의 꼴이 틀렸다: ${groups.map { it.root }}" }
@@ -72,30 +81,53 @@ data class LearningPlan(
             require(areas.all(AREA_NAME::matches)) { "영역 이름의 꼴이 틀렸다: $areas" }
             val pathIds = groups.flatMap { group -> group.areas.map(group::pathIdOf) }
             require(pathIds.size == pathIds.toSet().size) { "같은 경로가 두 번 있다: $pathIds" }
-            require(groups.size == groups.map { it.id }.toSet().size) { "같은 묶음 id 가 두 번 있다" }
-            val bundles = (root["bundles"] as List<Map<String, Any?>>? ?: emptyList()).map { bundle ->
-                PlanBundle(area = bundle["area"] as String, folder = bundle["folder"] as String, after = bundle["after"] as String)
+            require(groups.size == groups.map { it.id }.toSet().size) { "같은 묶음 id 가 두 번 있다: ${groups.map { it.id }}" }
+            val bundles = optionalListAt(root, "bundles").mapIndexed { index, item ->
+                val where = "bundles[$index]"
+                val bundle = objectAt(item, where, BUNDLE_FIELDS)
+                PlanBundle(area = stringAt(bundle, "area", where), folder = stringAt(bundle, "folder", where), after = stringAt(bundle, "after", where))
             }
             require(bundles.all { it.pathId in pathIds }) { "묶음의 영역이 설정에 없다: ${bundles.map { it.area }}" }
             require(bundles.all { FOLDER_NAME.matches(it.folder) && FOLDER_NAME.matches(it.after) }) { "묶음 · 주제 폴더 이름의 꼴이 틀렸다" }
             require(bundles.size == bundles.map { it.pathId to it.folder }.toSet().size) { "같은 묶음이 두 번 있다" }
-            val orders = readOrders(root["orders"] as List<Map<String, Any?>>?, "topics", pathIds)
-            val bundleOrders = readOrders(root["bundle_orders"] as List<Map<String, Any?>>?, "folders", pathIds)
+            val orders = readOrders(root, "orders", "topics", ORDER_FIELDS, pathIds)
+            val bundleOrders = readOrders(root, "bundle_orders", "folders", BUNDLE_ORDER_FIELDS, pathIds)
             return LearningPlan(groups, bundles, orders, bundleOrders)
         }
 
         /** 차례의 목록 `[{"path", "<names>": [...]}]` → 경로 id → 이름들. 같은 경로가 둘 · 한 목록 안의 같은 이름 · 설정에 없는 경로 · 이름의 꼴이면 실패 */
-        @Suppress("UNCHECKED_CAST")
-        private fun readOrders(entries: List<Map<String, Any?>>?, namesField: String, pathIds: List<String>): Map<String, List<String>> {
-            val read = entries.orEmpty().map { entry -> (entry["path"] as String) to (entry[namesField] as List<String>) }
-            require(read.size == read.map { it.first }.toSet().size) { "차례($namesField)에 같은 경로가 두 번 있다: ${read.map { it.first }}" }
-            read.forEach { (path, names) ->
-                require(path in pathIds) { "차례($namesField)가 설정에 없는 경로를 가리킨다: $path" }
-                require(names.all(ORDERED_NAME::matches)) { "차례($namesField)의 이름의 꼴이 틀렸다: $path" }
-                require(names.size == names.toSet().size) { "차례($namesField)의 한 목록에 같은 이름이 두 번 있다: $path" }
+        private fun readOrders(root: Map<String, Any?>, field: String, namesField: String, fields: Set<String>, pathIds: List<String>): Map<String, List<String>> {
+            val read = optionalListAt(root, field).mapIndexed { index, item ->
+                val where = "$field[$index]"
+                val entry = objectAt(item, where, fields)
+                val path = stringAt(entry, "path", where)
+                val names = stringsAt(entry, namesField, where)
+                require(path in pathIds) { "$where.path 가 설정에 없는 경로를 가리킨다: $path" }
+                names.forEachIndexed { position, name -> require(ORDERED_NAME.matches(name)) { "$where.$namesField[$position] 의 꼴이 틀렸다(폴더 하나)" } }
+                require(names.size == names.toSet().size) { "$where.$namesField 에 같은 이름이 두 번 있다" }
+                path to names
             }
+            require(read.size == read.map { it.first }.toSet().size) { "$field 에 같은 경로가 두 번 있다: ${read.map { it.first }}" }
             return read.toMap()
         }
+
+        @Suppress("UNCHECKED_CAST")
+        private fun objectAt(value: Any?, where: String, fields: Set<String>): Map<String, Any?> {
+            val map = value as? Map<String, Any?> ?: throw IllegalArgumentException("$where 는 객체여야 한다")
+            map.keys.firstOrNull { it !in fields }?.let { throw IllegalArgumentException("$where 에 모르는 칸이 있다: $it") }
+            return map
+        }
+
+        private fun stringAt(map: Map<String, Any?>, field: String, where: String): String =
+            map[field] as? String ?: throw IllegalArgumentException("$where.$field 는 글자여야 한다")
+
+        private fun listAt(map: Map<String, Any?>, field: String, where: String): List<Any?> =
+            map[field] as? List<Any?> ?: throw IllegalArgumentException("${if (where.isEmpty()) field else "$where.$field"} 는 배열이어야 한다")
+
+        private fun optionalListAt(map: Map<String, Any?>, field: String): List<Any?> = if (field in map) listAt(map, field, "") else emptyList()
+
+        private fun stringsAt(map: Map<String, Any?>, field: String, where: String): List<String> =
+            listAt(map, field, where).mapIndexed { index, item -> item as? String ?: throw IllegalArgumentException("$where.$field[$index] 는 글자여야 한다") }
     }
 
     /** cs 영역의 묶음 폴더 → 끼울 자리(바로 아래의 주제 폴더 이름) */

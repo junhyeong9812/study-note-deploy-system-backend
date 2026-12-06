@@ -35,6 +35,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * 실제 PostgreSQL — 서비스를 거친 읽음 표시의 쓰기와 읽기(⑩ S4 조각 2 · T3 의 4 · 5 · 6 · 7 과 "설계 선검증의 반영" 2 · 3 · 8).
@@ -135,17 +136,34 @@ class ReadingMarkWriteEngineTest {
     }
 
     @Test
-    fun `하루 상한은 동시 요청으로도 넘지 못한다`() {
-        val (_, visitorId) = newVisitor("history/java/jdk-1.1")
-        // 오늘(한국 날짜) 이미 넣은 표시 298 — 첫 표시를 더해 299 줄(서로 다른 주제의 읽음)
-        (1..298).forEach { index -> jdbc.update("INSERT INTO reading_mark (visitor_id, topic_path, is_read, marked_at) VALUES (?, ?, true, ?)",
-            visitorId, "history/filler/$index", Timestamp.from(now)) }
-        val outcomes = concurrently(8) { index ->
-            store.recordReadingMark(visitorId, "history/java/topic-$index", true, now, dayStart, dayEnd, StudyProgressService.DAILY_READING_MARK_LIMIT)
+    fun `하루 상한은 방문자 줄의 잠금 아래에서 센다 - 잠금을 쥔 쪽이 300 번째를 넣는 동안 기다렸다가 거절한다`() {
+        val visitorId = store.createVisitor("h1", today, now).id
+        jdbc.update("INSERT INTO reading_mark (visitor_id, topic_path, is_read, marked_at) SELECT ?, 'history/filler/' || n, true, ? FROM generate_series(1, 299) n",
+            visitorId, Timestamp.from(now))
+        pool.connection.use { holder ->
+            holder.autoCommit = false
+            holder.prepareStatement("SELECT id FROM study_visitor WHERE id = ? FOR UPDATE").use { it.setLong(1, visitorId); it.executeQuery().close() }
+            holder.prepareStatement("INSERT INTO reading_mark (visitor_id, topic_path, is_read, marked_at) VALUES (?, 'history/filler/300', true, ?)").use {
+                it.setLong(1, visitorId); it.setTimestamp(2, Timestamp.from(now)); it.executeUpdate()
+            }
+            val executor = Executors.newSingleThreadExecutor()
+            try {
+                val write = executor.submit(Callable {
+                    store.recordReadingMark(visitorId, "history/java/x", true, now, dayStart, dayEnd, StudyProgressService.DAILY_READING_MARK_LIMIT)
+                })
+                val waited = try {
+                    write.get(700, TimeUnit.MILLISECONDS)
+                    false
+                } catch (_: TimeoutException) {
+                    true
+                }
+                holder.commit()
+                assertTrue(waited, "쓰기가 방문자 줄의 잠금을 기다리지 않았다")
+                assertEquals(ReadingMarkWrite.DailyLimitReached, write.get(30, TimeUnit.SECONDS))
+            } finally {
+                executor.shutdownNow()
+            }
         }
-
-        assertEquals(1, outcomes.count { it is ReadingMarkWrite.Saved }, outcomes.toString())
-        assertEquals(7, outcomes.count { it == ReadingMarkWrite.DailyLimitReached }, outcomes.toString())
         assertEquals(StudyProgressService.DAILY_READING_MARK_LIMIT, rows(visitorId).size)
     }
 
