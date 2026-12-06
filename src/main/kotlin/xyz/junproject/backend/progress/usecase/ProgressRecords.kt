@@ -71,9 +71,22 @@ data class GradedQuestionAttempts(val question: QuestionAttempts, val lastGraded
 /** 한국 날짜 하루 · 주제 하나에 낸 시도의 수 — [answered] = 낸 시도(채점 전 · 옛 판도), [correct] = 그 가운데 채점이 맞음인 것(낸 날에 센다) */
 data class TopicDayAttempts(val day: LocalDate, val topicPath: String, val answered: Int, val correct: Int)
 
+/** 지금 "읽음"인 주제 하나 — 그 주제의 가장 나중의 표시가 읽음이고 [markedAt] 은 그 표시의 시각 */
+data class ReadingMark(val topicPath: String, val markedAt: Instant)
+
+/** 읽음 표시를 넣은 결과 */
+sealed interface ReadingMarkWrite {
+    /** 새 줄을 넣음 — [markedAt] 은 넣은 표시의 시각 */
+    data class Saved(val markedAt: Instant) : ReadingMarkWrite
+    /** 가장 나중의 상태가 이미 그 상태 — 넣지 않음. [markedAt] 은 그 상태를 만든 표시의 시각(표시가 없는 "안 읽음"이면 null) */
+    data class Unchanged(val markedAt: Instant?) : ReadingMarkWrite
+    /** 그날의 표시가 상한에 닿음 — 넣지 않음 */
+    data object DailyLimitReached : ReadingMarkWrite
+}
+
 /**
- * 방문자 · 시도 · 채점의 저장소. DB 오류는 예외(스프링의 DataAccessException)로 던진다 — "없음"과 "확인 불가"를 가른다.
- * 시도와 채점은 덧붙이기만 한다(어느 줄도 고치지 않는다).
+ * 방문자 · 시도 · 채점 · 읽음 표시의 저장소. DB 오류는 예외(스프링의 DataAccessException)로 던진다 — "없음"과 "확인 불가"를 가른다.
+ * 시도와 채점 · 읽음 표시는 덧붙이기만 한다(어느 줄도 고치지 않는다 — 지워지는 것은 방문자의 삭제에 딸려서뿐).
  */
 interface ProgressRecords {
     /** 표 만들기 — 여러 번 · 두 자리가 동시에 돌아도 안전하다 */
@@ -131,4 +144,17 @@ interface ProgressRecords {
     fun deleteVisitorsLastVisitedBefore(cutoff: LocalDate, limit: Int): Int
     /** 마지막 방문이 cutoff 보다 앞선 방문자의 수 — 보관 삭제가 총량 상한에서 멈췄을 때 남은 수 */
     fun countVisitorsLastVisitedBefore(cutoff: LocalDate): Int
+    /**
+     * 읽음 표시를 덧붙인다 — 한 트랜잭션 안에서 방문자 줄을 잠그고(같은 방문자의 쓰기가 한 줄로 선다) 그 주제의 가장 나중의 상태(표시 번호의 차례)가
+     * 이미 [read] 면 넣지 않고([ReadingMarkWrite.Unchanged] — 표시가 없으면 "안 읽음"), [dayStart, dayEnd) 의 표시가 [dailyLimit] 에 닿았으면
+     * 넣지 않고([ReadingMarkWrite.DailyLimitReached]), 아니면 넣는다. 방문자 줄이 없으면(그 사이 지워짐) DataAccessException
+     */
+    fun recordReadingMark(visitorId: Long, topicPath: String, read: Boolean, markedAt: Instant, dayStart: Instant, dayEnd: Instant, dailyLimit: Int): ReadingMarkWrite
+    /**
+     * 첫 읽음(쿠키 없음 · 모르는 토큰) — 방문자 줄과 "읽음" 표시 하나를 한 트랜잭션으로 넣고 저장된 표시의 시각을 돌려준다.
+     * DB 오류면 아무것도 남기지 않고 DataAccessException
+     */
+    fun recordFirstReadingMark(tokenHash: String, today: LocalDate, topicPath: String, markedAt: Instant): Instant
+    /** 이 방문자의 지금 "읽음"인 주제들(주제마다 가장 나중의 표시가 읽음인 것 — 그 표시의 시각과) — 주제 경로의 차례 */
+    fun readingMarksOf(visitorId: Long): List<ReadingMark>
 }

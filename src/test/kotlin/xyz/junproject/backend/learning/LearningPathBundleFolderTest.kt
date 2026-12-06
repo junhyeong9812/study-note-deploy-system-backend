@@ -304,7 +304,8 @@ class LearningPathBundleFolderTest {
 
         val os = pathSummary(okData(paths(cookie)), "cs/os")
         assertEquals(3, os["topics_completed"], os.toString())
-        assertEquals(pointer(DEEP, "02-basic/02-more/01-deep"), os["next_topic"], "깊은 묶음 안의 주제가 남았다")
+        // 조각 2: 질문 글이 없는 04-reading 은 reading 주제라 묶음 안의 주제보다 앞의 다음 주제다
+        assertEquals(pointer(READING, "04-reading"), os["next_topic"], "읽기 전의 reading 주제가 남았다")
     }
 
     @Test
@@ -313,7 +314,8 @@ class LearningPathBundleFolderTest {
         listOf(PROCESS, INTRO, DEEP, THREAD).forEachIndexed { index, topic -> completeTopic(visitor, topic, index * 10L) }
 
         val os = pathSummary(okData(paths(cookie)), "cs/os")
-        assertTrue(os.containsKey("next_topic") && os["next_topic"] == null, os.toString())
+        // 조각 2: 퀴즈 주제를 모두 끝내도 읽기 전의 reading 주제 04-reading 이 다음 주제로 남는다
+        assertEquals(pointer(READING, "04-reading"), os["next_topic"], os.toString())
         assertEquals(4, os["topics_completed"], os.toString())
     }
 
@@ -334,6 +336,7 @@ class LearningPathBundleFolderTest {
         completeTopic(visitor, PROCESS, 0)
         completeTopic(visitor, THREAD, 10)                       // 가장 최근 — cs/os 의 바로 아래 주제는 다 끝남
 
-        assertEquals(mapOf("path_id" to "cs/os", "topic" to INTRO, "name" to "02-basic/01-intro"), okData(paths(cookie))["resume"])
+        // 조각 2: 읽기 전의 reading 주제 04-reading 이 묶음보다 앞의 다음 주제다
+        assertEquals(mapOf("path_id" to "cs/os", "topic" to READING, "name" to "04-reading"), okData(paths(cookie))["resume"])
     }
 }

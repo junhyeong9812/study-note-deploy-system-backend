@@ -102,14 +102,54 @@ data class ReviewList(
     val missingQuestions: Int,
 )
 
-/** 지워질 수 — 확인하지 못한 쪽은 null(0 이나 false 로 보이지 않게) */
-data class RecordCounts(val quizAttempts: Int?, val chatHistory: Boolean?)
+/** 지워질 수 — 확인하지 못한 쪽은 null(0 이나 false 로 보이지 않게). [readingMarks] = 지금 "읽음"인 서로 다른 주제의 수 */
+data class RecordCounts(val quizAttempts: Int?, val chatHistory: Boolean?, val readingMarks: Int?)
 
 enum class PartDeletion { NONE, DELETED, FAILED }
 
 /** 내 기록 지우기의 결과 — 쪽마다 지웠나 · 지울 것이 없었나(쿠키 없음) · 실패했나 */
-data class RecordDeletion(val quiz: PartDeletion, val deletedAttempts: Int?, val chatHistory: PartDeletion) {
+data class RecordDeletion(val quiz: PartDeletion, val deletedAttempts: Int?, val chatHistory: PartDeletion, val readingMarks: Int?) {
     val complete: Boolean get() = quiz != PartDeletion.FAILED && chatHistory != PartDeletion.FAILED
+}
+
+/**
+ * 새 방문자(쿠키 없이 처음 저장하는 요청 — 퀴즈의 첫 답 · 첫 읽음 표시)의 앱 전체 분당 상한(명세 18.2). 두 길이 이 하나를 함께 쓴다.
+ * 칸을 먼저 받고([reserve]) 저장에 실패하면 [release] 로 돌려준다 — 동시에 몰려도 상한을 넘지 않는다.
+ * 단순화: 이 앱 하나의 메모리에서 센다 — 두 자리(blue · green)가 함께 받으면 앱 전체로는 분당 상한의 2배까지, 창의 경계 앞뒤로
+ * 몰리면 1분 안에 다시 2배까지 받는다. 정확히 막아야 하면 DB(또는 Redis)의 한 곳에서 센다.
+ */
+class NewVisitorLimit(private val clock: Clock, private val perMinute: Int = QuizService.NEW_VISITORS_PER_MINUTE) {
+    private val lock = Any()
+    private var minute = Long.MIN_VALUE
+    private var admittedThisMinute = 0
+
+    /** 시계의 분(고정 창)마다 [perMinute] 칸까지. 받으면 그 분을, 다 찼으면 null */
+    fun reserve(): Long? = synchronized(lock) {
+        val current = Math.floorDiv(clock.instant().epochSecond, 60L)
+        if (current != minute) {
+            minute = current
+            admittedThisMinute = 0
+        }
+        if (admittedThisMinute >= perMinute) return null
+        admittedThisMinute += 1
+        current
+    }
+
+    /** 받은 칸을 돌려준다 — 그 칸을 받은 분이 지금도 세는 분일 때만(다음 분의 칸을 건드리지 않는다) */
+    fun release(reservedMinute: Long) = synchronized(lock) {
+        if (reservedMinute == minute && admittedThisMinute > 0) admittedThisMinute -= 1
+    }
+
+    /** 요청 하나의 받기 · 돌려주기 — 받은 분을 쥐고 저장에 실패하면 그 칸만 돌려준다(저장소 서비스의 admit · release 자리에 넘긴다) */
+    fun forRequest(): Pair<() -> Boolean, () -> Unit> {
+        var reservedMinute: Long? = null
+        val admit = { reserve().also { minute -> reservedMinute = minute } != null }
+        val release = {
+            reservedMinute?.let(::release)
+            reservedMinute = null
+        }
+        return admit to release
+    }
 }
 
 /**
@@ -129,6 +169,8 @@ class QuizService(
     private val reviewAttemptLimit: Int = REVIEW_ATTEMPT_LIMIT,
     /** 쪼갠 결과를 (판의 SHA, 주제)로 기억하는 수의 상한(명세 23 — 오래 안 쓴 것부터 버린다) */
     private val contentCacheSize: Int = CONTENT_CACHE_SIZE,
+    /** 새 방문자의 분당 상한 — 앱은 읽음 표시와 함께 쓰는 하나를 넘긴다(설정) */
+    private val newVisitorLimit: NewVisitorLimit = NewVisitorLimit(clock, newVisitorsPerMinute),
 ) {
     companion object {
         const val NEW_VISITORS_PER_MINUTE = 30
@@ -159,32 +201,6 @@ class QuizService(
          */
         fun isCurrentAttempt(question: QuizQuestion, questionNumber: Int, questionHash: String): Boolean =
             questionNumber == question.number && questionHash == question.hash
-    }
-
-    private val newVisitorLock = Any()
-    private var newVisitorMinute = Long.MIN_VALUE
-    private var newVisitorsThisMinute = 0
-
-    /**
-     * 새 방문자의 칸을 하나 받는다 — 시계의 분(고정 창)마다 [newVisitorsPerMinute] 칸까지. 받으면 그 분을, 다 찼으면 null.
-     * 칸을 먼저 받고 저장에 실패하면 [releaseNewVisitor] 로 돌려준다 — 동시에 몰려도 상한을 넘지 않는다.
-     * 단순화: 이 앱 하나의 메모리에서 센다 — 두 자리(blue · green)가 함께 받으면 앱 전체로는 분당 상한의 2배까지, 창의 경계 앞뒤로
-     * 몰리면 1분 안에 다시 2배까지 받는다. 정확히 막아야 하면 DB(또는 Redis)의 한 곳에서 센다.
-     */
-    private fun reserveNewVisitor(): Long? = synchronized(newVisitorLock) {
-        val minute = Math.floorDiv(clock.instant().epochSecond, 60L)
-        if (minute != newVisitorMinute) {
-            newVisitorMinute = minute
-            newVisitorsThisMinute = 0
-        }
-        if (newVisitorsThisMinute >= newVisitorsPerMinute) return null
-        newVisitorsThisMinute += 1
-        minute
-    }
-
-    /** 받은 칸을 돌려준다 — 그 칸을 받은 분이 지금도 세는 분일 때만(다음 분의 칸을 건드리지 않는다) */
-    private fun releaseNewVisitor(reservedMinute: Long) = synchronized(newVisitorLock) {
-        if (reservedMinute == newVisitorMinute && newVisitorsThisMinute > 0) newVisitorsThisMinute -= 1
     }
 
     private fun today() = ReviewSchedule.dateOf(clock.instant())
@@ -371,12 +387,7 @@ class QuizService(
 
         val submission = AnswerSubmission(attemptId, topic, number, answer, versionSha, questionHash)
         val notSaved = { reason: NotSavedReason -> QuizOutcome.Done(AnswerResult(null, reason, correctAnswer, null)) }
-        var reservedMinute: Long? = null
-        val admitThisVisitor = { reserveNewVisitor().also { minute -> reservedMinute = minute } != null }
-        val releaseThisVisitor = {
-            reservedMinute?.let { minute -> releaseNewVisitor(minute) }
-            reservedMinute = null
-        }
+        val (admitThisVisitor, releaseThisVisitor) = newVisitorLimit.forRequest()
         return when (val outcome = progress.submitAnswer(requestId, presentedToken, submission, admitThisVisitor, releaseThisVisitor)) {
             is SubmitOutcome.Saved -> {
                 val stored = outcome.attempt
@@ -492,10 +503,7 @@ class QuizService(
     private fun chatSessionOf(value: String?): String? = value?.takeIf(ChatService::isSessionId)
 
     fun recordCounts(requestId: String, visitorToken: String?, chatSessionValue: String?): RecordCounts {
-        val quizAttempts = when (val counted = progress.countForDeletion(requestId, visitorToken)) {
-            is CountOutcome.Counted -> counted.attempts
-            CountOutcome.StorageUnavailable -> null
-        }
+        val counted = progress.countForDeletion(requestId, visitorToken) as? CountOutcome.Counted     // 아니면 확인 불가(StorageUnavailable)
         val session = chatSessionOf(chatSessionValue)
         val chat: Boolean? = if (session == null) false else try {
             chatHistory.hasHistory(session)
@@ -503,16 +511,21 @@ class QuizService(
             requestLog.log(requestId, "quiz my records chat history check failed: ${error.javaClass.simpleName}", "error")
             null
         }
-        return RecordCounts(quizAttempts, chat)
+        return RecordCounts(counted?.attempts, chat, counted?.readingMarks)
     }
 
     /** 퀴즈 기록(방문자 줄째)과 대화 이력을 함께 지운다 — 한쪽이 실패해도 다른 쪽은 지우고, 무엇이 남았는지 결과에 싣는다 */
     fun deleteMyRecords(requestId: String, visitorToken: String?, chatSessionValue: String?): RecordDeletion {
-        val (quiz, deletedAttempts) = if (visitorToken == null) PartDeletion.NONE to 0 else {
-            when (val deleted = progress.deleteMine(requestId, visitorToken)) {
-                is DeleteOutcome.Deleted -> PartDeletion.DELETED to deleted.attempts
-                DeleteOutcome.StorageUnavailable -> PartDeletion.FAILED to null
-            }
+        val deleted = if (visitorToken == null) null else progress.deleteMine(requestId, visitorToken)
+        val quiz = when (deleted) {
+            null -> PartDeletion.NONE
+            is DeleteOutcome.Deleted -> PartDeletion.DELETED
+            DeleteOutcome.StorageUnavailable -> PartDeletion.FAILED
+        }
+        val (deletedAttempts, readingMarks) = when (deleted) {
+            null -> 0 to 0
+            is DeleteOutcome.Deleted -> deleted.attempts to deleted.readingMarks
+            DeleteOutcome.StorageUnavailable -> null to null
         }
         val session = chatSessionOf(chatSessionValue)
         val chat = if (session == null) PartDeletion.NONE else try {
@@ -522,8 +535,8 @@ class QuizService(
             requestLog.log(requestId, "quiz my records chat history delete failed: ${error.javaClass.simpleName}", "error")
             PartDeletion.FAILED
         }
-        val result = RecordDeletion(quiz, deletedAttempts, chat)
-        requestLog.log(requestId, "quiz my records deleted quiz=${quiz.name.lowercase()} attempts=$deletedAttempts chat=${chat.name.lowercase()}",
+        val result = RecordDeletion(quiz, deletedAttempts, chat, readingMarks)
+        requestLog.log(requestId, "quiz my records deleted quiz=${quiz.name.lowercase()} attempts=$deletedAttempts readingMarks=$readingMarks chat=${chat.name.lowercase()}",
             if (result.complete) "info" else "error")
         return result
     }

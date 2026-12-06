@@ -227,7 +227,9 @@ class LearningPathRulesTest {
         putAttempt(visitor, PROCESS, 1, minutes(1))
         putAttempt(visitor, "playground/java/01-hello", 1, minutes(2), Grade.CORRECT)
 
-        assertEquals(mapOf("path_id" to "cs/os", "topic" to PROCESS, "name" to "01-process"), data(mvc.paths(cookie))["resume"])
+        // 조각 2: playground/java 는 이제 경로라 그 시도가 가장 최근의 활동이다 — 그 경로를 끝냈고 같은 갈래(playground)에 뒤따를 경로가 없어 null
+        // (cs 로 넘어가지 않는다 — 갈래 밖으로 넘어가지 않는다)
+        assertNull(data(mvc.paths(cookie))["resume"])
     }
 
     @Test

@@ -1,6 +1,7 @@
 package xyz.junproject.backend.progress.infra
 
 import org.springframework.dao.DataAccessResourceFailureException
+import org.springframework.dao.EmptyResultDataAccessException
 import org.springframework.jdbc.CannotGetJdbcConnectionException
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcTemplate
@@ -11,6 +12,8 @@ import xyz.junproject.backend.progress.usecase.AttemptSummary
 import xyz.junproject.backend.progress.usecase.GradedQuestionAttempts
 import xyz.junproject.backend.progress.usecase.ProgressRecords
 import xyz.junproject.backend.progress.usecase.QuestionAttempts
+import xyz.junproject.backend.progress.usecase.ReadingMark
+import xyz.junproject.backend.progress.usecase.ReadingMarkWrite
 import xyz.junproject.backend.progress.usecase.StoredAttempt
 import xyz.junproject.backend.progress.usecase.TopicDayAttempts
 import xyz.junproject.backend.progress.usecase.Visitor
@@ -24,11 +27,11 @@ import java.time.ZoneOffset
 import java.util.UUID
 
 /**
- * PostgreSQL 저장소 — 표 study_visitor · quiz_attempt · quiz_grade(실습의 표 practice_submission · practice_baseline 도 여기서 만든다 — 쓰는 쪽은 PracticeStore).
+ * PostgreSQL 저장소 — 표 study_visitor · quiz_attempt · quiz_grade · reading_mark(실습의 표 practice_submission · practice_baseline 도 여기서 만든다 — 쓰는 쪽은 PracticeStore).
  * 표는 처음 닿을 때 만든다(만들기에 성공하기 전까지는 호출마다 다시 시도한다) — 뜬 직후의 미리 만들기는 설정이 부른다.
  * DB 에 닿지 못하면([couldNotConnect]) [unavailablePause] 동안은 DB 에 닿아 보지 않고 곧바로 실패한다(명세 15 · 16) — 요청마다 풀 대기(2초)를 치르지 않게.
  * 풀이 바닥나 기다리다 넘은 것 · SQL 오류는 그 요청만 실패한다(쉼을 걸지 않는다). 쉼은 흐른 시간([nanoTime])으로 잰다.
- * 시도 · 채점은 덧붙이기만 한다: 같은 번호는 `ON CONFLICT DO NOTHING` 뒤 다시 읽는다(고치지 않는다).
+ * 시도 · 채점은 덧붙이기만 한다: 같은 번호는 `ON CONFLICT DO NOTHING` 뒤 다시 읽는다(고치지 않는다). 읽음 표시도 덧붙이기만 한다.
  */
 class ProgressStore(
     private val jdbc: JdbcTemplate,
@@ -107,7 +110,54 @@ class ProgressStore(
                 PRIMARY KEY (problem_path, content_sha, baseline_epoch)
             )
             """,
+            // 읽음 표시(⑩ S4 조각 2) — 덧붙이기만 한다. 상태 = 주제마다 mark_id 가 가장 큰 줄(쓰기가 방문자 줄의 잠금 아래에서 매겨 커밋 차례와 같다).
+            // IF NOT EXISTS 라 이미 있는 DB 에도 다음 기동의 표 준비(또는 첫 사용)가 붙인다 — 다른 표는 건드리지 않는다
+            """
+            CREATE TABLE IF NOT EXISTS reading_mark (
+                mark_id    BIGSERIAL PRIMARY KEY,
+                visitor_id BIGINT NOT NULL REFERENCES study_visitor (id) ON DELETE CASCADE,
+                topic_path TEXT NOT NULL,
+                is_read    BOOLEAN NOT NULL,
+                marked_at  TIMESTAMPTZ NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS reading_mark_visitor_topic ON reading_mark (visitor_id, topic_path)",
         )
+
+        /** 주제마다 가장 나중의 표시(mark_id 의 차례) 가운데 "읽음"인 것 — 방문자 조건은 색인 (visitor_id, topic_path) 로 찾는다 */
+        const val READING_MARKS = """
+            SELECT topic_path, marked_at FROM (
+                SELECT DISTINCT ON (topic_path) topic_path, is_read, marked_at
+                FROM reading_mark WHERE visitor_id = ?
+                ORDER BY topic_path, mark_id DESC
+            ) latest
+            WHERE is_read
+            ORDER BY topic_path"""
+
+        val readingMarkRow = RowMapper { row, _ -> ReadingMark(row.getString("topic_path"), row.getObject("marked_at", OffsetDateTime::class.java).toInstant()) }
+
+        const val INSERT_READING_MARK = "INSERT INTO reading_mark (visitor_id, topic_path, is_read, marked_at) VALUES (?, ?, ?, ?) RETURNING marked_at"
+
+        /** 표시 한 줄을 넣고 저장된 시각을 돌려준다(DB 의 정밀도 — 뒤에 읽는 값과 같다) */
+        fun insertReadingMark(connection: Connection, visitorId: Long, topicPath: String, read: Boolean, markedAt: Instant): Instant =
+            connection.prepareStatement(INSERT_READING_MARK).use { statement ->
+                statement.setLong(1, visitorId)
+                statement.setString(2, topicPath)
+                statement.setBoolean(3, read)
+                statement.setObject(4, timestamp(markedAt))
+                statement.executeQuery().use { result -> result.next(); result.getObject(1, OffsetDateTime::class.java).toInstant() }
+            }
+
+        const val INSERT_VISITOR = "INSERT INTO study_visitor (token_hash, last_visit_on, created_at) VALUES (?, ?, ?) RETURNING id"
+
+        /** 방문자 줄을 넣고 그 id 를 돌려준다(트랜잭션 안에서 — 첫 답 · 첫 읽음) */
+        fun insertVisitor(connection: Connection, tokenHash: String, today: LocalDate, createdAt: Instant): Long =
+            connection.prepareStatement(INSERT_VISITOR).use { statement ->
+                statement.setString(1, tokenHash)
+                statement.setObject(2, today)
+                statement.setObject(3, timestamp(createdAt))
+                statement.executeQuery().use { result -> result.next(); result.getLong(1) }
+            }
 
         /** 상태 계산용 — 답 본문 칸을 읽지 않는다(명세 16) */
         const val SUMMARY_COLUMNS = """
@@ -402,7 +452,7 @@ class ProgressStore(
     override fun countAttempts(visitorId: Long): Int =
         reach { database -> database.queryForObject("SELECT count(*) FROM quiz_attempt WHERE visitor_id = ?", Int::class.java, visitorId)!! }
 
-    /** 한 문장 — 바깥 SELECT 는 지우기 전의 스냅숏을 보므로 지운 방문자의 시도 수가 나온다(시도 · 채점은 ON DELETE CASCADE) */
+    /** 한 문장 — 바깥 SELECT 는 지우기 전의 스냅숏을 보므로 지운 방문자의 시도 수가 나온다(시도 · 채점 · 읽음 표시는 ON DELETE CASCADE) */
     override fun deleteVisitor(visitorId: Long): Int =
         reach { database -> database.queryForObject(
             """
@@ -418,14 +468,7 @@ class ProgressStore(
     override fun recordFirstAttempt(tokenHash: String, today: LocalDate, submission: AnswerSubmission, submittedAt: Instant): StoredAttempt? =
         reach { database ->
             inTransaction(database) { connection ->
-                val visitorId = connection.prepareStatement(
-                    "INSERT INTO study_visitor (token_hash, last_visit_on, created_at) VALUES (?, ?, ?) RETURNING id",
-                ).use { statement ->
-                    statement.setString(1, tokenHash)
-                    statement.setObject(2, today)
-                    statement.setObject(3, timestamp(submittedAt))
-                    statement.executeQuery().use { result -> result.next(); result.getLong(1) }
-                }
+                val visitorId = insertVisitor(connection, tokenHash, today, submittedAt)
                 insertAttempt(connection, visitorId, submission, submittedAt)
                 val stored = readAttempt(connection, visitorId, submission.attemptId)
                 if (stored == null) connection.rollback()        // 남의 번호 — 방금 만든 방문자 줄까지 되돌린다
@@ -449,4 +492,52 @@ class ProgressStore(
                 }
             }
         }
+
+    /**
+     * 차례: 방문자 줄의 잠금(FOR UPDATE — 같은 방문자의 읽음 쓰기가 여기서 한 줄로 선다) → 그 주제의 가장 나중의 상태 → 그날의 건수 → 넣기.
+     * 같은 상태의 재요청은 건수를 보기 전에 끝난다(상한에 닿았어도 넣지 않고 그 상태를 돌려준다). 고치거나 지우는 SQL 이 없다
+     */
+    override fun recordReadingMark(
+        visitorId: Long, topicPath: String, read: Boolean, markedAt: Instant, dayStart: Instant, dayEnd: Instant, dailyLimit: Int,
+    ): ReadingMarkWrite =
+        reach { database ->
+            inTransaction(database) { connection ->
+                val locked = connection.prepareStatement("SELECT id FROM study_visitor WHERE id = ? FOR UPDATE").use { statement ->
+                    statement.setLong(1, visitorId)
+                    statement.executeQuery().use { result -> result.next() }
+                }
+                if (!locked) throw EmptyResultDataAccessException("study visitor gone before the reading mark", 1)
+                val latest = connection.prepareStatement(
+                    "SELECT is_read, marked_at FROM reading_mark WHERE visitor_id = ? AND topic_path = ? ORDER BY mark_id DESC LIMIT 1",
+                ).use { statement ->
+                    statement.setLong(1, visitorId)
+                    statement.setString(2, topicPath)
+                    statement.executeQuery().use { result ->
+                        if (result.next()) result.getBoolean("is_read") to result.getObject("marked_at", OffsetDateTime::class.java).toInstant() else null
+                    }
+                }
+                // 표시가 없는 주제는 "안 읽음" — 그 상태의 재요청(read=false)도 넣지 않는다
+                if ((latest?.first ?: false) == read) return@inTransaction ReadingMarkWrite.Unchanged(latest?.second)
+                val marksToday = connection.prepareStatement(
+                    "SELECT count(*) FROM reading_mark WHERE visitor_id = ? AND marked_at >= ? AND marked_at < ?",
+                ).use { statement ->
+                    statement.setLong(1, visitorId)
+                    statement.setObject(2, timestamp(dayStart))
+                    statement.setObject(3, timestamp(dayEnd))
+                    statement.executeQuery().use { result -> result.next(); result.getInt(1) }
+                }
+                if (marksToday >= dailyLimit) return@inTransaction ReadingMarkWrite.DailyLimitReached
+                ReadingMarkWrite.Saved(insertReadingMark(connection, visitorId, topicPath, read, markedAt))
+            }
+        }
+
+    override fun recordFirstReadingMark(tokenHash: String, today: LocalDate, topicPath: String, markedAt: Instant): Instant =
+        reach { database ->
+            inTransaction(database) { connection ->
+                insertReadingMark(connection, insertVisitor(connection, tokenHash, today, markedAt), topicPath, true, markedAt)
+            }
+        }
+
+    override fun readingMarksOf(visitorId: Long): List<ReadingMark> =
+        reach { database -> database.query(READING_MARKS.trimIndent(), readingMarkRow, visitorId) }
 }

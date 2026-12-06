@@ -498,7 +498,8 @@ class LearningHistoryApiTest {
 
         val today = day(okData(history(cookie)), TODAY)
         assertEquals(2, topicsOf(today).size, today.toString())
-        assertEquals(emptyList<Any?>(), completedOf(today))
+        // 조각 2: playground/java 는 이제 경로라 끝낸 그 주제가 실린다(경로 밖은 설정 밖의 cs/foundations 뿐)
+        assertEquals(listOf(mapOf("topic" to PLAYGROUND, "name" to "01-hello")), completedOf(today))
     }
 
     @Test
@@ -528,7 +529,8 @@ class LearningHistoryApiTest {
         completeTopic(visitor, THREAD, kst(TODAY, 10))
 
         val today = day(okData(history(cookie)), TODAY)
-        assertEquals(setOf("date", "answered", "correct", "topics", "completed"), today.keys, today.toString())
+        // 조각 2: 날마다 읽음 수(read)가 더해진다
+        assertEquals(setOf("date", "answered", "correct", "read", "topics", "completed"), today.keys, today.toString())
         topicsOf(today).forEach { assertEquals(setOf("topic", "name", "answered", "correct"), it.keys, it.toString()) }
         completedOf(today).forEach { assertEquals(setOf("topic", "name"), it.keys, it.toString()) }
     }
@@ -554,7 +556,8 @@ class LearningHistoryApiTest {
 
         val data = okData(history(cookie))
         assertEquals("loaded", data["progress"])
-        assertTrue(data.containsKey("current_path") && data["current_path"] == null, data.toString())
+        // 조각 2: playground/java 는 이제 경로라 그 시도의 경로가 current_path 다
+        assertEquals(mapOf("id" to "playground/java", "name" to "java", "topics_total" to 1, "topics_completed" to 0), data["current_path"], data.toString())
         assertEquals(1, daysOf(data).size, "경로 밖의 시도도 days 에는 실린다")
     }
 

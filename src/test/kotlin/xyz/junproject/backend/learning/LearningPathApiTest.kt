@@ -305,9 +305,10 @@ class LearningPathApiTest {
         assertEquals(sha, data["content_sha"])
 
         val groups = groupsOf(data)
-        assertEquals(EXPECTED_GROUPS.map { it.first }, groups.map { it["id"] }, data.toString())
-        assertEquals((0..7).map { "Part $it" }, groups.map { it["title"] })
-        assertEquals(listOf(true) + List(7) { false }, groups.map { it["parallel"] }, "Part 0 만 병행이다")
+        // 조각 2: 설정에 playground 묶음(병행)이 더해져 트리에 있는 playground/java 가 경로가 된다(history 는 이 트리에 없어 빠진다)
+        assertEquals(EXPECTED_GROUPS.map { it.first } + "playground", groups.map { it["id"] }, data.toString())
+        assertEquals((0..7).map { "Part $it" } + "Playground", groups.map { it["title"] })
+        assertEquals(listOf(true) + List(7) { false } + true, groups.map { it["parallel"] }, "Part 0 과 Playground 만 병행이다")
         EXPECTED_GROUPS.zip(groups).forEach { (expected, group) ->
             assertEquals(expected.second.map { "cs/$it" }, pathsOf(group).map { it["id"] }, "${expected.first} 의 경로와 차례")
             assertEquals(expected.second, pathsOf(group).map { it["name"] }, "${expected.first} 의 경로 이름")
@@ -319,7 +320,8 @@ class LearningPathApiTest {
         val data = okData(paths())
         val ids = groupsOf(data).flatMap(::pathsOf).map { it["id"] }
         assertFalse(ids.contains("cs/foundations"), ids.toString())
-        assertTrue(ids.all { it.toString().startsWith("cs/") }, ids.toString())
+        // 조각 2: cs 밖의 경로는 설정의 뿌리(history · playground)의 것뿐 — 이 트리에서는 playground/java 하나
+        assertEquals(listOf("playground/java"), ids.filterNot { it.toString().startsWith("cs/") }, ids.toString())
 
         val response = path("cs/foundations")
         assertEquals(404, response.status, response.contentAsString)
@@ -332,7 +334,8 @@ class LearningPathApiTest {
         val data = okData(response)
         val ids = groupsOf(data).flatMap(::pathsOf).map { it["id"] }
         assertFalse(ids.contains("cs/language"), ids.toString())
-        assertEquals(EXPECTED_GROUPS.sumOf { it.second.size }, ids.size, ids.toString())
+        // 조각 2: playground/java 경로 하나가 더해진다
+        assertEquals(EXPECTED_GROUPS.sumOf { it.second.size } + 1, ids.size, ids.toString())
         assertTrue(logs.lines.any { it.startsWith("WARN") && it.contains("language") },
             "트리에 없는 영역(language)의 WARN 이 없다: ${logs.lines.filter { it.startsWith("WARN") }}")
     }
@@ -363,7 +366,8 @@ class LearningPathApiTest {
         }
         val data = okData(path("cs/os", cookie))
         topicsOf(data).forEach { item ->
-            assertEquals(setOf("topic", "name", "state", "questions_total", "questions_answered", "questions_correct"), item.keys, item.toString())
+            // 조각 2: 주제마다 종류(kind)가 더해진다
+            assertEquals(setOf("topic", "name", "kind", "state", "questions_total", "questions_answered", "questions_correct"), item.keys, item.toString())
         }
     }
 
@@ -384,7 +388,8 @@ class LearningPathApiTest {
         assertTrue(records.visitorsByHash.isEmpty(), "방문자 표가 그대로여야 한다: ${records.visitorsByHash}")
         assertFalse(records.calls.any { it in setOf("createVisitor", "recordFirstAttempt", "recordAttempt") }, records.calls.toString())
 
-        assertEquals(listOf("not_started", "not_started", "no_quiz", "no_quiz", "not_started", "not_started"), topicsOf(single).map { it["state"] })
+        // 조각 2: 질문 글이 없는 03-reading 은 reading 주제라 not_started(no_quiz 는 질문 글은 있는데 쪼갤 수 없는 04-broken 뿐)
+        assertEquals(listOf("not_started", "not_started", "not_started", "no_quiz", "not_started", "not_started"), topicsOf(single).map { it["state"] })
         assertEquals(3, topic(single, PROCESS)["questions_total"], "질문 수는 쿠키와 상관없이 지금 판의 글에서 센다")
         assertEquals(0, topic(single, PROCESS)["questions_answered"])
         assertEquals(0, topic(single, PROCESS)["questions_correct"])
@@ -596,7 +601,8 @@ class LearningPathApiTest {
         val (cookie, visitor) = knownVisitor()
         putAttempt(visitor, PROCESS, 1, 1, Grade.CORRECT)
         val data = okData(path("cs/os", cookie))
-        assertEquals("no_quiz", topic(data, READING)["state"], "요약만 있는 주제")
+        // 조각 2: 요약만 있는 주제는 reading 주제 — 읽음 표시가 없으면 not_started
+        assertEquals("not_started", topic(data, READING)["state"], "요약만 있는 주제")
         assertEquals("no_quiz", topic(data, BROKEN)["state"], "정답이 모자라 쪼갤 수 없는 주제")
     }
 
@@ -613,8 +619,9 @@ class LearningPathApiTest {
 
         completeTopic(visitor, PROCESS, 20)
         val data = okData(path("cs/os", cookie))
-        assertEquals(nextTopic(SCHEDULING), data["next_topic"], "no_quiz 인 03 · 04 는 건너뛴다")
-        assertEquals(nextTopic(SCHEDULING), pathSummary(okData(paths(cookie)), "cs/os")["next_topic"], "목록의 next_topic 도 같다")
+        // 조각 2: 03-reading 은 reading 주제라 다음 주제가 된다(no_quiz 인 04 만 건너뛴다)
+        assertEquals(nextTopic(READING), data["next_topic"], "reading 인 03 이 다음 주제다")
+        assertEquals(nextTopic(READING), pathSummary(okData(paths(cookie)), "cs/os")["next_topic"], "목록의 next_topic 도 같다")
     }
 
     @Test
@@ -625,9 +632,10 @@ class LearningPathApiTest {
         completeTopic(visitor, SCHEDULING, 20)
 
         val single = okData(path("cs/os", cookie))
-        assertEquals(mapOf("topic" to "cs/os/06-group/01-nested", "name" to "06-group/01-nested"), single["next_topic"], "묶음 06-group 안의 주제가 남았다")
+        // 조각 2: 읽기 전의 reading 주제 03-reading 이 묶음 안의 주제보다 앞의 다음 주제다
+        assertEquals(nextTopic(READING), single["next_topic"], "reading 인 03-reading 이 남았다")
         val summary = pathSummary(okData(paths(cookie)), "cs/os")
-        assertEquals(mapOf("topic" to "cs/os/06-group/01-nested", "name" to "06-group/01-nested"), summary["next_topic"], "묶음 06-group 안의 주제가 남았다")
+        assertEquals(nextTopic(READING), summary["next_topic"], "reading 인 03-reading 이 남았다")
         assertEquals(6, summary["topics_total"])
         assertEquals(3, summary["topics_completed"])
         assertEquals(3, summary["topics_started"])
@@ -693,7 +701,8 @@ class LearningPathApiTest {
 
         val data = okData(paths(cookie))
         assertEquals("loaded", data["progress"])
-        assertTrue(data.containsKey("resume") && data["resume"] == null, data.toString())
+        // 조각 2: playground/java 는 이제 경로다 — 그 시도가 가장 최근의 활동(경로 밖은 설정 밖의 cs/foundations 뿐)
+        assertEquals(mapOf("path_id" to "playground/java", "topic" to "playground/java/01-hello", "name" to "01-hello"), data["resume"], data.toString())
     }
 
     // ── 기록을 읽지 못함 ───────────────────────────────────
@@ -707,7 +716,8 @@ class LearningPathApiTest {
         val listResponse = paths(cookie)
         val list = okData(listResponse)
         assertEquals("unavailable", list["progress"])
-        assertEquals(EXPECTED_GROUPS.map { it.first }, groupsOf(list).map { it["id"] })
+        // 조각 2: playground 묶음이 더해진다
+        assertEquals(EXPECTED_GROUPS.map { it.first } + "playground", groupsOf(list).map { it["id"] })
         val os = pathSummary(list, "cs/os")
         assertEquals(6, os["topics_total"])
         assertEquals(0, os["topics_completed"])
@@ -755,7 +765,8 @@ class LearningPathApiTest {
 
     @Test
     fun `설정에 없는 경로의 id 는 404 not_found 다`() {
-        listOf("cs/nothing", "cs/os/01-process", "playground/java", "cs/" + "a".repeat(253)).forEach { id ->
+        // 조각 2: playground/java 는 이제 설정의 경로라 뺐다 — 설정에 없는 playground 의 갈래로 바꾼다
+        listOf("cs/nothing", "cs/os/01-process", "playground/kotlin", "cs/" + "a".repeat(253)).forEach { id ->
             val response = path(id)
             assertEquals(404, response.status, "$id: ${response.contentAsString}")
             assertEquals("not_found", errorCode(response), id)

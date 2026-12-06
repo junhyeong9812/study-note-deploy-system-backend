@@ -7,8 +7,11 @@ import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
 
+/** 가짜 저장소의 읽음 표시 한 줄 — [markId] 는 넣은 차례(표의 mark_id) */
+data class StoredReadingMark(val markId: Long, val visitorId: Long, val topicPath: String, val read: Boolean, val markedAt: Instant)
+
 /**
- * 메모리 저장소 — [ProgressRecords] 의 계약(같은 번호는 한 줄 · 첫 채점이 남음 · 남의 것은 null)을 그대로 흉내 낸다.
+ * 메모리 저장소 — [ProgressRecords] 의 계약(같은 번호는 한 줄 · 첫 채점이 남음 · 남의 것은 null · 읽음 표시는 덧붙이기만 · 방문자를 지우면 그 표시도)을 그대로 흉내 낸다.
  * [failing] 에 든 함수 이름은 DB 오류(DataAccessException)로 실패한다. 부른 것은 [calls] 에 남는다.
  */
 class FakeProgressRecords : ProgressRecords {
@@ -19,7 +22,10 @@ class FakeProgressRecords : ProgressRecords {
     val attempts = linkedMapOf<UUID, StoredAttempt>()
     val touches = mutableListOf<Pair<Long, LocalDate>>()
     val purgeCutoffs = mutableListOf<LocalDate>()
+    /** 읽음 표시 — 넣은 차례 */
+    val readingMarks = mutableListOf<StoredReadingMark>()
     private var nextVisitorId = 1L
+    private var nextMarkId = 1L
 
     private fun call(name: String) {
         calls += name
@@ -145,6 +151,7 @@ class FakeProgressRecords : ProgressRecords {
         call("deleteVisitor")
         val owned = ownedBy(visitorId)
         owned.forEach { attempts.remove(it.attemptId); attemptOwners.remove(it.attemptId) }
+        synchronized(readingMarks) { readingMarks.removeIf { it.visitorId == visitorId } }
         visitorsByHash.entries.removeIf { it.value.id == visitorId }
         return owned.size
     }
@@ -170,6 +177,7 @@ class FakeProgressRecords : ProgressRecords {
         val expired = visitorsByHash.values.filter { it.lastVisitOn.isBefore(cutoff) }.take(limit)
         expired.forEach { visitor ->
             ownedBy(visitor.id).forEach { attempts.remove(it.attemptId); attemptOwners.remove(it.attemptId) }
+            synchronized(readingMarks) { readingMarks.removeIf { it.visitorId == visitor.id } }
             visitorsByHash.entries.removeIf { it.value.id == visitor.id }
         }
         return expired.size
@@ -178,6 +186,40 @@ class FakeProgressRecords : ProgressRecords {
     override fun countVisitorsLastVisitedBefore(cutoff: LocalDate): Int {
         call("countVisitorsLastVisitedBefore")
         return visitorsByHash.values.count { it.lastVisitOn.isBefore(cutoff) }
+    }
+
+    /** 잠금(DB 의 방문자 줄 잠금 대신 이 목록 하나) 아래에서 가장 나중의 상태 → 그날의 건수 → 넣기 */
+    override fun recordReadingMark(
+        visitorId: Long, topicPath: String, read: Boolean, markedAt: Instant, dayStart: Instant, dayEnd: Instant, dailyLimit: Int,
+    ): ReadingMarkWrite {
+        call("recordReadingMark")
+        synchronized(readingMarks) {
+            if (visitorsByHash.values.none { it.id == visitorId }) throw DataAccessResourceFailureException("visitor gone (fake)")
+            val latest = readingMarks.filter { it.visitorId == visitorId && it.topicPath == topicPath }.maxByOrNull { it.markId }
+            if ((latest?.read ?: false) == read) return ReadingMarkWrite.Unchanged(latest?.markedAt)
+            if (readingMarks.count { it.visitorId == visitorId && !it.markedAt.isBefore(dayStart) && it.markedAt.isBefore(dayEnd) } >= dailyLimit) {
+                return ReadingMarkWrite.DailyLimitReached
+            }
+            readingMarks += StoredReadingMark(nextMarkId++, visitorId, topicPath, read, markedAt)
+            return ReadingMarkWrite.Saved(markedAt)
+        }
+    }
+
+    override fun recordFirstReadingMark(tokenHash: String, today: LocalDate, topicPath: String, markedAt: Instant): Instant {
+        call("recordFirstReadingMark")
+        synchronized(readingMarks) {
+            val visitor = Visitor(nextVisitorId++, today).also { visitorsByHash[tokenHash] = it }
+            readingMarks += StoredReadingMark(nextMarkId++, visitor.id, topicPath, true, markedAt)
+        }
+        return markedAt
+    }
+
+    override fun readingMarksOf(visitorId: Long): List<ReadingMark> {
+        call("readingMarksOf")
+        return synchronized(readingMarks) {
+            readingMarks.filter { it.visitorId == visitorId }.groupBy { it.topicPath }.values.map { marks -> marks.maxBy { it.markId } }
+                .filter { it.read }.map { ReadingMark(it.topicPath, it.markedAt) }.sortedBy { it.topicPath }
+        }
     }
 }
 

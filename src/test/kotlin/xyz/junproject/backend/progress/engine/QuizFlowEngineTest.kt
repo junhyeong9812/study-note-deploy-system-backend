@@ -96,10 +96,12 @@ class QuizFlowEngineTest {
             // 6. 지워질 수 → 지우기
             bed.chatHistory.sessionsWithHistory += session
             val chatCookie = Cookie(QuizTestBed.CHAT_COOKIE, session)
-            assertEquals(mapOf("quiz_attempts" to 1, "chat_history" to true), bed.data(bed.myRecords(cookie, chatCookie)))
+            // 조각 2: 지금 "읽음"인 주제의 수(reading_marks)가 더해진다
+            assertEquals(mapOf("quiz_attempts" to 1, "chat_history" to true, "reading_marks" to 0), bed.data(bed.myRecords(cookie, chatCookie)))
             val deleted = bed.deleteMyRecords(cookie, chatCookie)
             assertEquals(200, deleted.status, deleted.contentAsString)
-            assertEquals(mapOf("quiz_records" to "deleted", "deleted_attempts" to 1, "chat_history" to "deleted"), bed.data(deleted))
+            // 조각 2: 지운 읽음 표시의 수(reading_marks)가 더해진다
+            assertEquals(mapOf("quiz_records" to "deleted", "deleted_attempts" to 1, "chat_history" to "deleted", "reading_marks" to 0), bed.data(deleted))
             bed.assertSameCookie(VisitorCookie.expire(), bed.setCookies(deleted)[VisitorCookie.NAME])
             assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM study_visitor WHERE token_hash = ?", Int::class.java, VisitorToken.hash(token)))
 
