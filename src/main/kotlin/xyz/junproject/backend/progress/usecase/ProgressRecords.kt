@@ -84,6 +84,15 @@ sealed interface ReadingMarkWrite {
     data object DailyLimitReached : ReadingMarkWrite
 }
 
+/** 채점 의견을 쓴 모델 — 로컬 모델 · Claude(넘김). 표 · 응답에는 [word] */
+enum class OpinionSource(val word: String) { LOCAL("local"), CLAUDE("claude") }
+
+/**
+ * 시도 하나의 채점 의견(⑩ S4 조각 3) — 모델이 쓴 참고 글이다(채점이 아니다 — 진행 · 끝냄은 [Grade] 의 채점만 본다).
+ * [text] = 모델의 출력 전체(마지막의 채점 줄 포함), [suggestedGrade] = 마지막 줄이 정해진 꼴일 때만
+ */
+data class QuizOpinion(val attemptId: UUID, val text: String, val suggestedGrade: Grade?, val source: OpinionSource, val createdAt: Instant)
+
 /**
  * 방문자 · 시도 · 채점 · 읽음 표시의 저장소. DB 오류는 예외(스프링의 DataAccessException)로 던진다 — "없음"과 "확인 불가"를 가른다.
  * 시도와 채점 · 읽음 표시는 덧붙이기만 한다(어느 줄도 고치지 않는다 — 지워지는 것은 방문자의 삭제에 딸려서뿐).
@@ -157,4 +166,11 @@ interface ProgressRecords {
     fun recordFirstReadingMark(tokenHash: String, today: LocalDate, topicPath: String, markedAt: Instant): Instant
     /** 이 방문자의 지금 "읽음"인 주제들(주제마다 가장 나중의 표시가 읽음인 것 — 그 표시의 시각과) — 주제 경로의 차례 */
     fun readingMarksOf(visitorId: Long): List<ReadingMark>
+    /**
+     * 채점 의견을 한 번 넣는다 — 그 시도에 이미 의견이 있으면 넣지 않고(처음 것이 남는다 · 고치지 않는다) 거짓.
+     * 시도가 없으면(그 사이 지워짐) DataAccessException. 시도의 소유는 부르는 쪽이 이미 본 것이다
+     */
+    fun recordOpinion(opinion: QuizOpinion): Boolean
+    /** 시도 번호들의 의견 — 한 번의 조회. 의견이 없는 시도는 빠진다. 시도의 소유는 부르는 쪽이 이미 본 번호만 넘긴다 */
+    fun opinionsOf(attemptIds: Collection<UUID>): List<QuizOpinion>
 }

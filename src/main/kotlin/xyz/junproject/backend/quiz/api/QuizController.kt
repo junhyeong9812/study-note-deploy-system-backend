@@ -7,6 +7,7 @@ import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.*
 import xyz.junproject.backend.chat.api.ChatSessionCookie
 import xyz.junproject.backend.progress.api.VisitorCookie
+import xyz.junproject.backend.progress.usecase.QuizOpinion
 import xyz.junproject.backend.progress.usecase.StoredAttempt
 import xyz.junproject.backend.quiz.domain.QuizAnswer
 import xyz.junproject.backend.quiz.usecase.AnswerRequest
@@ -57,10 +58,13 @@ class QuizController(
         "submitted_at" to attempt.submittedAt.toString(), "grade" to attempt.grade?.name, "graded_at" to attempt.gradedAt?.toString(),
     )
 
-    /** 다시 보기의 내 답 한 줄 — 쓴 답의 본문은 이 경로에서만 나간다 */
-    private fun myAnswerJson(attempt: StoredAttempt): Map<String, Any?> = mapOf(
+    /** 다시 보기의 내 답 한 줄 — 쓴 답의 본문은 이 경로에서만 나간다. `opinion` 칸은 늘 있다(의견이 없으면 null) */
+    private fun myAnswerJson(attempt: StoredAttempt, opinion: QuizOpinion?): Map<String, Any?> = mapOf(
         "attempt_id" to attempt.attemptId.toString(), "answer" to attempt.answer, "submitted_at" to attempt.submittedAt.toString(),
         "grade" to attempt.grade?.name, "graded_at" to attempt.gradedAt?.toString(),
+        "opinion" to opinion?.let {
+            mapOf("text" to it.text, "suggested_grade" to it.suggestedGrade?.name, "source" to it.source.word, "created_at" to it.createdAt.toString())
+        },
     )
 
     private fun correctAnswerJson(answer: QuizAnswer?): Map<String, Any?>? =
@@ -140,8 +144,8 @@ class QuizController(
             mapOf(
                 "topic" to revisit.topic, "number" to revisit.number,
                 "correct_answer" to correctAnswerJson(revisit.correctAnswer),
-                "attempts" to revisit.attempts.map(::myAnswerJson),
-                "outdated_attempts" to revisit.outdatedAttempts.map(::myAnswerJson),
+                "attempts" to revisit.attempts.map { myAnswerJson(it, revisit.opinions[it.attemptId]) },
+                "outdated_attempts" to revisit.outdatedAttempts.map { myAnswerJson(it, revisit.opinions[it.attemptId]) },
             )
         }
     }

@@ -17,12 +17,11 @@ import xyz.junproject.backend.chat.usecase.EscalateRefusal
 import xyz.junproject.backend.chat.usecase.EscalateResult
 import xyz.junproject.backend.chat.usecase.LlmUnreachable
 import xyz.junproject.backend.content.domain.PathGuard
+import xyz.junproject.backend.progress.api.VisitorCookie
 import xyz.junproject.backend.shared.api.Envelope
 import xyz.junproject.backend.shared.infra.RequestLog
 import java.util.UUID
-import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -44,15 +43,16 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
 
     // 가상 스레드 — 대기열에 선 연결(최대 2+8)을 플랫폼 스레드 없이 붙잡는다. 동시 수 상한은 llm 대기열이 소유
     private val streamExecutor = Executors.newVirtualThreadPerTaskExecutor()
-    private val keepAliveScheduler = Executors.newSingleThreadScheduledExecutor { task ->
-        Thread(task, "chat-sse-keep-alive").apply { isDaemon = true }
-    }
+    private val keepAliveScheduler = EventStream.keepAliveScheduler("chat-sse-keep-alive")
 
     private companion object {
-        const val KEEP_ALIVE_SECONDS = 15L
-        // 한글이 변환기 기본 문자셋(ISO-8859-1)에 깨지지 않게 문자셋을 명시한다
-        val UTF8_TEXT = MediaType("text", "plain", Charsets.UTF_8)
+        val UTF8_TEXT = EventStream.UTF8_TEXT
     }
+
+    /** `study_visitor` 쿠키의 값 — 진행을 아는 채팅의 조각에만 쓴다(채팅은 방문자를 만들지 않는다 · 쿠키를 놓지 않는다) */
+    private fun visitorTokenOf(request: HttpServletRequest): String? =
+        request.cookies?.firstOrNull { it.name == VisitorCookie.NAME }?.value
+
     private fun sessionOf(request: HttpServletRequest, response: HttpServletResponse): String {
         val existing = request.cookies?.firstOrNull { it.name == ChatSessionCookie.NAME }?.value
         if (existing != null && ChatService.isSessionId(existing)) return existing
@@ -92,8 +92,8 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
         return if (accept?.contains(MediaType.TEXT_EVENT_STREAM_VALUE) == true) {
             // 주인은 스트림을 시작하기 전에 요청의 쿠키로 판정해 참/거짓만 넘긴다(서비스는 요청을 모른다)
             val owner = ownerJudge.judge(requestId, request).owner
-            chatEvents(requestId, sessionId, docPath, companionDocPath, question, response, owner, receivedAt, visitorAddressOf(request))
-        } else chatPlainText(requestId, sessionId, docPath, companionDocPath, question)   // 옛 계약의 글자 흐름은 넘기지 않는다
+            chatEvents(requestId, sessionId, docPath, companionDocPath, question, response, owner, receivedAt, visitorAddressOf(request), visitorTokenOf(request))
+        } else chatPlainText(requestId, sessionId, docPath, companionDocPath, question, visitorTokenOf(request))   // 옛 계약의 글자 흐름은 넘기지 않는다
     }
 
     /**
@@ -101,26 +101,13 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
      * 방문자 한도의 계수에만 쓰인다 — 주인 판정에 닿지 않는다(명세 불변식 9)
      */
     private fun visitorAddressOf(request: HttpServletRequest): String? {
-        val values = request.getHeaders(VisitorAddress.HEADER)?.toList().orEmpty()
-        return if (values.size == 1) VisitorAddress.normalize(values.single()) else null
+        return VisitorAddress.fromHeaderValues(request.getHeaders(VisitorAddress.HEADER)?.toList().orEmpty())
     }
 
     /** SSE — 대기(queued)·시작·토큰·오류·완료를 이벤트로. 오류도 이벤트다(본문에 글자를 섞지 않는다). */
     private fun chatEvents(requestId: String, sessionId: String, docPath: String, companionDocPath: String?, question: String,
                            response: HttpServletResponse, owner: Boolean, receivedAt: java.time.Instant,
-                           visitorAddress: String?): SseEmitter {
-        response.setHeader("X-Accel-Buffering", "no")     // 엣지 nginx가 이벤트를 모아두지 않게
-        response.setHeader("Cache-Control", "no-store")
-        response.characterEncoding = "UTF-8"              // 한글 토큰이 응답 기본 문자셋에 깨지지 않게
-        val emitter = SseEmitter(180_000L)
-        fun send(event: ChatEvent) {
-            try {
-                emitter.send(SseEmitter.event().name(event.name)
-                    .data(objectMapper.writeValueAsString(event.payload), UTF8_TEXT))
-            } catch (error: Exception) {
-                throw ClientGone(error)
-            }
-        }
+                           visitorAddress: String?, visitorToken: String?): SseEmitter {
         // 브라우저가 떠난 걸 알게 되면 스트림 작업을 깨운다 — llm 읽기가 끊기며 대기 자리·생성 슬롯이 반납된다.
         // (토큰이 안 오는 구간에는 전송 실패로 알 기회가 keep-alive뿐이다)
         val streamWorker = AtomicReference<Thread>()
@@ -129,23 +116,20 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
             clientGone.set(true)                 // 작업이 아직 시작 전이어도 시작하자마자 알 수 있게 남긴다
             streamWorker.get()?.interrupt()
         }
-        // 이벤트 사이가 길어져도(대기·첫 토큰 전) 엣지 프록시의 무응답 제한(60s)에 끊기지 않게 주석 줄을 흘린다
-        val keepAlive = keepAliveScheduler.scheduleAtFixedRate({
+        val stream = EventStream(response, objectMapper, keepAliveScheduler, ::stopStreamWorker)
+        val emitter = stream.emitter
+        fun send(event: ChatEvent) {
             try {
-                emitter.send(SseEmitter.event().comment("keep-alive"))
-            } catch (_: Exception) {
-                stopStreamWorker()
-                throw CancellationException("client gone")   // 예외로 끝내면 이 주기 작업은 다시 돌지 않는다
+                stream.send(event)
+            } catch (error: Exception) {
+                throw ClientGone(error)
             }
-        }, KEEP_ALIVE_SECONDS, KEEP_ALIVE_SECONDS, TimeUnit.SECONDS)
-        emitter.onCompletion { keepAlive.cancel(false) }
-        emitter.onTimeout { keepAlive.cancel(false); stopStreamWorker() }
-        emitter.onError { keepAlive.cancel(false); stopStreamWorker() }
+        }
         streamExecutor.execute {
             streamWorker.set(Thread.currentThread())
             if (clientGone.get()) Thread.currentThread().interrupt()   // 등록 전에 온 이탈 신호를 놓치지 않는다
             try {
-                chatService.chat(requestId, sessionId, docPath, question, owner, receivedAt, visitorAddress, companionDocPath, ::send)
+                chatService.chat(requestId, sessionId, docPath, question, owner, receivedAt, visitorAddress, companionDocPath, visitorToken, ::send)
                 emitter.complete()
             } catch (gone: ClientGone) {
                 // 던져진 예외가 llm 스트림을 닫는다 → llm이 대기 자리·생성 슬롯을 반납
@@ -171,12 +155,12 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
 
     /** 구 계약(text/plain 청크) — SSE를 요청하지 않는 구 front용. 토큰만 흘리고 오류는 기존 문구. */
     private fun chatPlainText(requestId: String, sessionId: String, docPath: String, companionDocPath: String?,
-                              question: String): ResponseBodyEmitter {
+                              question: String, visitorToken: String?): ResponseBodyEmitter {
         val emitter = ResponseBodyEmitter(180_000L)
         val failureText = "\n[오류] 응답 생성에 실패했습니다. 잠시 후 다시 시도해주세요."
         streamExecutor.execute {
             try {
-                chatService.chat(requestId, sessionId, docPath, question, companionDocPath = companionDocPath) { event ->
+                chatService.chat(requestId, sessionId, docPath, question, companionDocPath = companionDocPath, visitorToken = visitorToken) { event ->
                     when (event) {
                         is ChatEvent.Token -> emitter.send(event.text, UTF8_TEXT)
                         is ChatEvent.Error -> emitter.send(failureText, UTF8_TEXT)
@@ -227,7 +211,7 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
         }
         val sessionId = sessionOf(request, response)
         val result = try {
-            chatService.escalateAnswer(requestId, sessionId, docPath, question, companionDocPath)
+            chatService.escalateAnswer(requestId, sessionId, docPath, question, companionDocPath, visitorTokenOf(request))
         } catch (error: IllegalStateException) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                 .body(Envelope.fail("escalate_unavailable", detail = "Claude 연결 설정 없음"))

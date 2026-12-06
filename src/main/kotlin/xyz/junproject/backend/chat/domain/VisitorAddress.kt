@@ -11,6 +11,9 @@ object VisitorAddress {
     /** IPv6 의 가장 긴 글자 꼴(`ffff:…:255.255.255.255`) */
     private const val LONGEST = 45
 
+    /** 머리글 [HEADER] 의 값들 — 꼭 하나일 때 그 값의 정규화, 아니면 null(채팅 · 채점 의견의 넘김이 함께 쓴다) */
+    fun fromHeaderValues(values: List<String>): String? = if (values.size == 1) normalize(values.single()) else null
+
     fun normalize(raw: String?): String? {
         if (raw == null || raw.isEmpty() || raw.length > LONGEST) return null
         return if (raw.contains(':')) ipv6Network(raw) else raw.takeIf { ipv4Octets(it) != null }

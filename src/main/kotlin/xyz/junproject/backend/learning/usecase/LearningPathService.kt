@@ -84,6 +84,9 @@ data class PathProgress(val id: String, val name: String, val topics: List<Topic
 
 data class GroupProgress(val id: String, val title: String, val parallel: Boolean, val section: String, val paths: List<PathProgress>)
 
+/** 경로 안 주제 하나의 자리 — [pathId] 의 [position] 번째(1부터) / 전체 [total](그 경로의 주제 전부), 앞 · 다음 주제의 이름(없으면 null) */
+data class TopicPlace(val pathId: String, val position: Int, val total: Int, val previous: String?, val next: String?)
+
 /** 이어서 공부 — 그 경로의 다음 주제 */
 data class Resume(val pathId: String, val topic: TopicProgress)
 
@@ -487,6 +490,27 @@ class LearningPathService(
     private fun contentFailure(requestId: String, action: String, failure: ContentUnavailable): LearningOutcome.Rejected {
         requestLog.log(requestId, "learning $action content unavailable: ${failure.cause?.javaClass?.simpleName}", "error")
         return LearningOutcome.Rejected(LearningRejection.CONTENT_UNAVAILABLE)
+    }
+
+    /**
+     * 경로 안 quiz 주제 하나의 자리(⑩ S4 조각 3 — 진행을 아는 채팅) — 트리의 배치만 본다(판의 질문 수 계산을 부르지도 기다리지도 않는다 · git 을 읽지 않는다).
+     * 경로 안의 quiz 주제가 아니면 null, 트리를 읽지 못하면 WARN 한 줄과 null
+     */
+    fun quizTopicPlace(requestId: String, topic: String): TopicPlace? {
+        val areas = try {
+            layout(requestId).groups.flatMap { it.second }
+        } catch (failure: ContentUnavailable) {
+            requestLog.log(requestId, "learning topic place tree unavailable: ${failure.cause?.javaClass?.simpleName}", "warning")
+            return null
+        }
+        areas.forEach { area ->
+            val index = area.topics.indexOfFirst { it.path == topic }
+            if (index >= 0) {
+                if (!area.topics[index].quiz) return null
+                return TopicPlace(area.id, index + 1, area.topics.size, area.topics.getOrNull(index - 1)?.name, area.topics.getOrNull(index + 1)?.name)
+            }
+        }
+        return null
     }
 
     /** 경로 목록 — 묶음(Part) → 경로의 수 · 다음 주제, 그리고 이어서 공부 */
