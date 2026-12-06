@@ -1,11 +1,13 @@
 package xyz.junproject.backend.learning.usecase
 
 import xyz.junproject.backend.content.domain.PathGuard
+import xyz.junproject.backend.content.domain.TreeBuilder
 import xyz.junproject.backend.content.usecase.NoteSourcePort
 import xyz.junproject.backend.content.usecase.TreeService
 import xyz.junproject.backend.learning.domain.LearningPlan
 import xyz.junproject.backend.learning.domain.PlanGroup
 import xyz.junproject.backend.progress.domain.Grade
+import xyz.junproject.backend.progress.domain.ReviewSchedule
 import xyz.junproject.backend.progress.usecase.QuestionAttempts
 import xyz.junproject.backend.progress.usecase.StudyProgressService
 import xyz.junproject.backend.progress.usecase.VisitorRead
@@ -19,6 +21,7 @@ import java.io.FileNotFoundException
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
@@ -36,7 +39,11 @@ sealed interface LearningOutcome<out T> {
 /** 주제의 상태 — 저장하지 않고 시도 · 채점에서 계산한다 */
 enum class TopicState { COMPLETED, IN_PROGRESS, NOT_STARTED, NO_QUIZ }
 
-/** 주제 하나 — 경로 · 이름 · 상태 · 수만(글의 본문은 싣지 않는다). 퀴즈가 없으면 수는 모두 0 */
+/**
+ * 주제 하나 — 경로 · 이름 · 상태 · 수만(글의 본문은 싣지 않는다). 퀴즈가 없으면 수는 모두 0. [name] 은 영역에서부터의 상대 경로
+ * (영역 바로 아래의 주제는 폴더 이름). [completedAt] = 끝낸 시각 — 히스토리의 계산에서 completed 일 때만(경로 조회에서는 늘 null),
+ * 지금 판의 질문마다 "가장 나중에 낸 채점된 시도"의 낸 시각 가운데 가장 늦은 것(응답에는 히스토리의 끝낸 날로만 나간다)
+ */
 data class TopicProgress(
     val topic: String,
     val name: String,
@@ -44,6 +51,7 @@ data class TopicProgress(
     val questionsTotal: Int,
     val questionsAnswered: Int,
     val questionsCorrect: Int,
+    val completedAt: Instant? = null,
 )
 
 data class PathProgress(val id: String, val name: String, val topics: List<TopicProgress>) {
@@ -63,9 +71,25 @@ data class PathList(val progress: ProgressLoad, val contentSha: String, val resu
 
 data class PathDetail(val progress: ProgressLoad, val contentSha: String, val path: PathProgress)
 
+/** 그날 시도한 주제 하나 — [name] 은 주제 폴더의 이름(경로 밖의 주제도 싣는다) */
+data class TopicDay(val topic: String, val name: String, val answered: Int, val correct: Int)
+
+/** 한국 날짜 하루 — 낸 시도의 수 · 그 가운데 맞음의 수 · 시도한 주제 · 그날 끝낸 경로 안의 주제 */
+data class HistoryDay(val date: LocalDate, val answered: Int, val correct: Int, val topics: List<TopicDay>, val completed: List<TopicProgress>)
+
+/** 진행의 히스토리 — [currentPath] = 이어서 공부의 경로(없으면 null), [visitorLabel] = 방문자 표시(방문자의 기록을 읽었을 때만) */
+data class LearningHistory(
+    val progress: ProgressLoad,
+    val today: LocalDate,
+    val visitorLabel: String?,
+    val currentPath: PathProgress?,
+    val days: List<HistoryDay>,
+)
+
 /**
- * 학습 경로와 진행의 조회(⑩ S4 조각 1) — `GET /api/learning/paths` · `GET /api/learning/path?id=`.
- * 경로 = 설정([LearningPlan])의 cs 영역 가운데 지금 판의 트리에 있는 것, 주제 = 영역 바로 아래의 주제 폴더(트리의 이름순).
+ * 학습 경로와 진행의 조회(⑩ S4 조각 1 · 1b) — `GET /api/learning/paths` · `GET /api/learning/path?id=` · `GET /api/learning/history?days=`.
+ * 경로 = 설정([LearningPlan])의 cs 영역 가운데 지금 판의 트리에 있는 것, 주제 = 영역 아래의 주제 폴더 — 묶음 폴더(아래에 폴더가 있는 폴더)는
+ * 끝까지 펼쳐 그 안의 주제를 넣는다. 차례는 주제 경로 글자의 이름순.
  * 진행은 저장하지 않고 시도 · 채점에서 계산한다 — 기록은 [StudyProgressService] 로만 읽고 쓰지 않는다(방문자도 만들지 않는다).
  * 주제의 질문은 트리의 판(SHA)으로 읽어 그 판에 한 번만 계산한다 — 한 계산은 git 읽기를 [CONCURRENT_READS] 개까지 함께 띄운다.
  */
@@ -75,7 +99,7 @@ class LearningPathService(
     private val notes: NoteSourcePort,
     private val progress: StudyProgressService,
     private val requestLog: RequestLog,
-    /** 실패를 쥐는 시간을 재는 시계 — 테스트가 바꾼다 */
+    /** 실패를 쥐는 시간을 재는 시계 · 히스토리의 오늘 — 앱은 설정이 넘긴다, 테스트가 바꾼다 */
     private val clock: Clock = Clock.systemUTC(),
     /** 계산이 실패하면 그 실패를 이만큼 쥔다(그동안의 요청은 글을 다시 읽지 않고 503 — 변경 이력 API 와 같은 꼴) */
     private val failureHold: Duration = FAILURE_HOLD,
@@ -95,6 +119,10 @@ class LearningPathService(
         val COMPUTE_WAIT: Duration = Duration.ofSeconds(20)
         /** 경로 id 의 길이 상한 */
         const val ID_MAX_CHARS = 256
+        /** 히스토리의 기간(오늘을 포함한 날 수) — 없으면 [HISTORY_DAYS_MAX] */
+        const val HISTORY_DAYS_MIN = 1
+        const val HISTORY_DAYS_MAX = 84
+        private val HISTORY_DAYS_FORM = Regex("[0-9]{1,3}")
 
         /** 경로 id 의 꼴 — 폴더 경로로 보고 그 안의 글 경로로 [PathGuard] 의 검증을 거친다(`..` · `.` · 빈 마디 · `/` 로 시작 · `.git`) */
         fun isWellFormedId(value: String): Boolean =
@@ -128,15 +156,56 @@ class LearningPathService(
      */
     @Volatile private var remembered: Calculation? = null
 
-    /** 트리에 없는 영역의 WARN 을 남긴 판 — 판마다 한 번 */
+    /** 트리에 없는 영역 · 끼울 자리가 없는 묶음의 WARN 을 남긴 판 — 판마다 한 번 */
     @Volatile private var warnedSha: String? = null
 
-    /** 지금 판의 경로 — 묶음과 그 안의 (경로 id, 영역 이름, 주제 경로들). 경로가 하나도 남지 않은 묶음은 뺀다 */
+    /** 지금 판의 경로 — 묶음과 그 안의 (경로 id, 영역 이름, 주제들). 경로가 하나도 남지 않은 묶음은 뺀다 */
     private class Layout(val sha: String, val groups: List<Pair<PlanGroup, List<AreaTopics>>>) {
-        val topics: List<String> get() = groups.flatMap { (_, areas) -> areas.flatMap { it.topics } }
+        val topics: List<String> get() = groups.flatMap { (_, areas) -> areas.flatMap { area -> area.topics.map { it.path } } }
     }
 
-    private class AreaTopics(val id: String, val name: String, val topics: List<String>)
+    /** 경로 안의 주제 하나 — [name] 은 영역에서부터의 상대 경로 */
+    private class AreaTopic(val path: String, val name: String)
+
+    private class AreaTopics(val id: String, val name: String, val topics: List<AreaTopic>)
+
+    /**
+     * 숨김(실습 폴더 · [PathGuard.isHidden])을 뺀 아래 폴더 — 트리의 입력이 거르지 못해도 실습 폴더는 주제도 묶음도 아니다.
+     * 끝의 `/` 는 폴더 경로를 글 경로처럼 보게 한다(숨김의 판정은 마지막 조각을 파일 이름으로 떼어 낸다)
+     */
+    private fun visibleChildren(node: TreeBuilder.Node): List<TreeBuilder.Node> = node.children.filterNot { PathGuard.isHidden("${it.path}/") }
+
+    /** 주제 = 글이 있고 (숨김을 뺀) 아래 폴더가 없는 폴더 */
+    private fun isTopic(node: TreeBuilder.Node): Boolean = node.docs.isNotEmpty() && visibleChildren(node).isEmpty()
+
+    /** 묶음 폴더 아래의 주제 — 끝까지 펼치고 주제 경로 글자의 이름순(트리를 차례로 밟으면 `a/x` 가 `a-b` 앞에 온다) */
+    private fun topicsUnder(bundle: TreeBuilder.Node): List<String> {
+        fun collect(node: TreeBuilder.Node): List<String> = visibleChildren(node).flatMap { child -> if (isTopic(child)) listOf(child.path) else collect(child) }
+        return collect(bundle).sorted()
+    }
+
+    /**
+     * 영역의 주제 — 바로 아래의 주제는 이름순, 설정([LearningPlan.bundlesAfter])에 자리가 적힌 묶음은 그 주제 바로 뒤에 묶음 안의 주제를 끼운다.
+     * 설정에 없는 묶음과 가리키는 주제가 트리에 없는 묶음은 맨 뒤에 묶음 이름순(뒤의 것은 [misplaced] 에 적어 WARN 한다)
+     */
+    private fun areaTopics(area: TreeBuilder.Node, misplaced: MutableList<String>): List<AreaTopic> {
+        val places = plan.bundlesAfter(area.name)
+        val (direct, bundles) = visibleChildren(area).partition(::isTopic)
+        val directNames = direct.map { it.name }.toSet()
+        val inserted = mutableMapOf<String, MutableList<TreeBuilder.Node>>()
+        val tail = mutableListOf<TreeBuilder.Node>()
+        bundles.forEach { bundle ->
+            val place = places[bundle.name]
+            if (place != null && place in directNames) {
+                inserted.getOrPut(place) { mutableListOf() } += bundle
+            } else {
+                if (place != null) misplaced += "${area.name}/${bundle.name}->$place"
+                tail += bundle
+            }
+        }
+        val paths = direct.flatMap { topic -> listOf(topic.path) + inserted[topic.name].orEmpty().flatMap(::topicsUnder) } + tail.flatMap(::topicsUnder)
+        return paths.map { path -> AreaTopic(path, path.removePrefix("${area.path}/")) }
+    }
 
     private fun layout(requestId: String): Layout {
         val cached = try {
@@ -146,6 +215,7 @@ class LearningPathService(
         }
         val root = cached.tree.children.firstOrNull { it.name == LearningPlan.ROOT }
         val missing = mutableListOf<String>()
+        val misplaced = mutableListOf<String>()
         val groups = plan.groups.map { group ->
             group to group.areas.mapNotNull { area ->
                 val node = root?.children?.firstOrNull { it.name == area }
@@ -153,13 +223,19 @@ class LearningPathService(
                     missing += area
                     null
                 } else {
-                    AreaTopics(plan.pathIdOf(area), area, node.children.filter { it.isSubject }.map { it.path })
+                    AreaTopics(plan.pathIdOf(area), area, areaTopics(node, misplaced))
                 }
             }
         }.filter { (_, areas) -> areas.isNotEmpty() }
-        if (missing.isNotEmpty() && warnedSha != cached.commitSha) {
+        if ((missing.isNotEmpty() || misplaced.isNotEmpty()) && warnedSha != cached.commitSha) {
             warnedSha = cached.commitSha
-            requestLog.log(requestId, "learning paths left out areas missing from tree sha=${cached.commitSha} areas=${missing.joinToString(",")}", "warning")
+            if (missing.isNotEmpty()) {
+                requestLog.log(requestId, "learning paths left out areas missing from tree sha=${cached.commitSha} areas=${missing.joinToString(",")}", "warning")
+            }
+            if (misplaced.isNotEmpty()) {
+                requestLog.log(requestId, "learning paths bundle put at the end — the topic it follows is missing sha=${cached.commitSha} " +
+                    "bundles=${misplaced.joinToString(",")}", "warning")
+            }
         }
         return Layout(cached.commitSha, groups)
     }
@@ -234,45 +310,73 @@ class LearningPathService(
      */
     private fun questionAttemptsOf(requestId: String, presentedToken: String?): Pair<ProgressLoad, List<QuestionAttempts>> =
         when (val read = progress.questionAttempts(requestId, presentedToken, questionReadLimit + 1)) {
-            is VisitorRead.Read -> if (read.value.size > questionReadLimit) {
-                requestLog.log(requestId, "learning paths question attempts over limit=$questionReadLimit — progress hidden", "warning")
-                ProgressLoad.UNAVAILABLE to emptyList()
-            } else {
-                ProgressLoad.LOADED to read.value
-            }
+            is VisitorRead.Read -> if (overQuestionReadLimit(requestId, "paths", read.value.size)) ProgressLoad.UNAVAILABLE to emptyList() else ProgressLoad.LOADED to read.value
             VisitorRead.NoVisitor -> ProgressLoad.NONE to emptyList()
             VisitorRead.StorageUnavailable -> ProgressLoad.UNAVAILABLE to emptyList()
         }
+
+    private fun overQuestionReadLimit(requestId: String, action: String, rowCount: Int): Boolean {
+        if (rowCount <= questionReadLimit) return false
+        requestLog.log(requestId, "learning $action question attempts over limit=$questionReadLimit — progress hidden", "warning")
+        return true
+    }
 
     /**
      * 주제 하나의 상태 — 지금 판의 질문마다 지금 질문의 접은 줄([QuizService.isCurrentAttempt] — 같은 번호 · 같은 해시)만 본다.
      * 답함 = 그 줄이 있음, 맞음 = 그 줄의 마지막 채점(채점된 시도 가운데 가장 나중에 낸 것)이 맞음.
      * completed = 모든 질문이 맞음, in_progress = 답한 질문이 있음
      */
-    private fun topicProgress(topic: String, questions: List<QuizQuestion>?, topicRows: List<QuestionAttempts>): TopicProgress {
-        val name = topic.substringAfterLast('/')
-        if (questions == null) return TopicProgress(topic, name, TopicState.NO_QUIZ, 0, 0, 0)
+    private fun topicProgress(
+        topic: AreaTopic,
+        questions: List<QuizQuestion>?,
+        topicRows: List<QuestionAttempts>,
+        gradedSubmittedAt: Map<QuestionAttempts, Instant?>,
+    ): TopicProgress {
+        if (questions == null) return TopicProgress(topic.path, topic.name, TopicState.NO_QUIZ, 0, 0, 0)
         var answered = 0
         var correct = 0
+        var latestCorrect: Instant? = null
         questions.forEach { question ->
             val row = topicRows.firstOrNull { QuizService.isCurrentAttempt(question, it.questionNumber, it.questionHash) } ?: return@forEach
             answered += 1
-            if (row.lastGrade == Grade.CORRECT) correct += 1
+            if (row.lastGrade == Grade.CORRECT) {
+                correct += 1
+                gradedSubmittedAt[row]?.let { submittedAt -> if (latestCorrect?.isAfter(submittedAt) != true) latestCorrect = submittedAt }
+            }
         }
         val state = when {
             questions.isNotEmpty() && correct == questions.size -> TopicState.COMPLETED
             answered > 0 -> TopicState.IN_PROGRESS
             else -> TopicState.NOT_STARTED
         }
-        return TopicProgress(topic, name, state, questions.size, answered, correct)
+        return TopicProgress(topic.path, topic.name, state, questions.size, answered, correct, latestCorrect.takeIf { state == TopicState.COMPLETED })
     }
 
-    private fun pathProgress(area: AreaTopics, questions: Map<String, List<QuizQuestion>?>, byTopic: Map<String, List<QuestionAttempts>>) =
-        PathProgress(area.id, area.name, area.topics.map { topic -> topicProgress(topic, questions[topic], byTopic[topic].orEmpty()) })
+    private fun pathProgress(
+        area: AreaTopics,
+        questions: Map<String, List<QuizQuestion>?>,
+        byTopic: Map<String, List<QuestionAttempts>>,
+        gradedSubmittedAt: Map<QuestionAttempts, Instant?> = emptyMap(),
+    ) = PathProgress(area.id, area.name, area.topics.map { topic ->
+        topicProgress(topic, questions[topic.path], byTopic[topic.path].orEmpty(), gradedSubmittedAt)
+    })
+
+    /** 경로의 진행 — [gradedSubmittedAt](접은 줄 → 마지막 채점된 시도의 낸 시각)을 주면 끝낸 시각도 센다 */
+    private fun groupsOf(
+        layout: Layout,
+        questions: Map<String, List<QuizQuestion>?>,
+        rows: List<QuestionAttempts>,
+        gradedSubmittedAt: Map<QuestionAttempts, Instant?> = emptyMap(),
+    ): List<GroupProgress> {
+        val byTopic = rows.groupBy { it.topicPath }
+        return layout.groups.map { (group, areas) ->
+            GroupProgress(group.id, group.title, group.parallel, areas.map { area -> pathProgress(area, questions, byTopic, gradedSubmittedAt) })
+        }
+    }
 
     /**
-     * 이어서 공부 — 경로 안의 주제 가운데 가장 최근에 시도한(옛 판의 시도여도) 주제가 속한 경로의 다음 주제. 경로 밖(playground · 옛 컬렉션 ·
-     * 영역 아래 더 깊은 폴더)의 시도는 건너뛴다. 그 경로가 다 끝났으면 설정의 차례에서 그 뒤로 가며 다음 주제가 있는 첫 경로
+     * 이어서 공부 — 경로 안의 주제(묶음 폴더 안의 주제 포함) 가운데 가장 최근에 시도한(옛 판의 시도여도) 주제가 속한 경로의 다음 주제.
+     * 경로 밖(playground · 옛 컬렉션)의 시도는 건너뛴다. 그 경로가 다 끝났으면 설정의 차례에서 그 뒤로 가며 다음 주제가 있는 첫 경로
      * (병행 묶음 — Part 0 — 의 경로는 뒤따라가는 후보가 아니다). 경로 안의 기록이 없거나 뒤따를 미완료 경로가 없으면 null
      */
     private fun resumeOf(groups: List<GroupProgress>, rows: List<QuestionAttempts>): Resume? {
@@ -299,10 +403,7 @@ class LearningPathService(
             return contentFailure(requestId, "paths", failure)
         }
         val (load, rows) = questionAttemptsOf(requestId, presentedToken)
-        val byTopic = rows.groupBy { it.topicPath }
-        val groups = layout.groups.map { (group, areas) ->
-            GroupProgress(group.id, group.title, group.parallel, areas.map { area -> pathProgress(area, questions, byTopic) })
-        }
+        val groups = groupsOf(layout, questions, rows)
         val resume = resumeOf(groups, rows)
         requestLog.log(requestId, "learning paths progress=${load.name.lowercase()} paths=${groups.sumOf { it.paths.size }} " +
             "topics=${layout.topics.size} resume=${resume?.pathId ?: "-"}")
@@ -334,5 +435,58 @@ class LearningPathService(
         val path = pathProgress(area, questions, rows.groupBy { it.topicPath })
         requestLog.log(requestId, "learning path id=$id progress=${load.name.lowercase()} topics=${path.topics.size}")
         return LearningOutcome.Done(PathDetail(load, layout.sha, path))
+    }
+
+    /**
+     * 진행의 히스토리 — 오늘(한국 날짜)을 포함한 [daysValue] 일(없으면 [HISTORY_DAYS_MAX])의 날짜별 낸 수 · 맞은 수 · 시도한 주제 · 그날 끝낸 경로 안의 주제,
+     * 그리고 이어서 공부의 경로. [daysValue] 가 [HISTORY_DAYS_MIN] ~ [HISTORY_DAYS_MAX] 의 정수 글자가 아니면 invalid_request.
+     * 방문자의 기록을 먼저 읽는다(식별은 한 번) — 방문자가 아니거나 기록을 읽지 못하면 글의 계산을 시작하지도 기다리지도 않는다.
+     * 글의 계산이 실패하면 날짜별 수는 그대로 내고 끝낸 주제 · 지금의 경로는 비운다(WARN). 끝낸 날 = 지금 completed 인 주제의
+     * [TopicProgress.completedAt] 의 한국 날짜 — 시도가 있는 날(기간 안)에만 실린다
+     */
+    fun history(requestId: String, presentedToken: String?, daysValue: String?): LearningOutcome<LearningHistory> {
+        val days = if (daysValue == null) HISTORY_DAYS_MAX else daysValue.takeIf(HISTORY_DAYS_FORM::matches)?.toInt()?.takeIf { it in HISTORY_DAYS_MIN..HISTORY_DAYS_MAX }
+        if (days == null) {
+            requestLog.log(requestId, "learning history rejected(invalid_request) days length=${daysValue?.length}", "warning")
+            return LearningOutcome.Rejected(LearningRejection.INVALID_REQUEST)
+        }
+        val today = ReviewSchedule.dateOf(clock.instant())
+        val firstDay = today.minusDays(days - 1L)
+        val read = progress.learningHistory(requestId, presentedToken, questionReadLimit + 1,
+            firstDay.atStartOfDay(ReviewSchedule.ZONE).toInstant(), today.plusDays(1).atStartOfDay(ReviewSchedule.ZONE).toInstant())
+        val records = (read as? VisitorRead.Read)?.value?.takeUnless { value -> overQuestionReadLimit(requestId, "history", value.questions.size) }
+        if (records == null) {
+            val load = if (read == VisitorRead.NoVisitor) ProgressLoad.NONE else ProgressLoad.UNAVAILABLE
+            requestLog.log(requestId, "learning history progress=${load.name.lowercase()} days=$days")
+            return LearningOutcome.Done(LearningHistory(load, today, null, null, emptyList()))
+        }
+        val content = try {
+            layout(requestId).let { layout -> layout to questionsOf(requestId, layout) }
+        } catch (failure: ContentUnavailable) {
+            requestLog.log(requestId, "learning history content unavailable — days without completed topics: ${failure.cause?.javaClass?.simpleName}", "warning")
+            null
+        }
+        val groups = content?.let { (layout, questions) ->
+            groupsOf(layout, questions, records.questions.map { it.question }, records.questions.associate { it.question to it.lastGradedSubmittedAt })
+        }
+        val currentPath = groups?.let { resumeOf(it, records.questions.map { row -> row.question }) }
+            ?.let { found -> groups.flatMap { it.paths }.first { it.id == found.pathId } }
+        val completedByDay = groups.orEmpty().flatMap { group -> group.paths.flatMap { it.topics } }
+            .filter { it.completedAt != null }
+            .sortedBy { it.completedAt }
+            .groupBy { ReviewSchedule.dateOf(it.completedAt!!) }
+        val historyDays = records.days.groupBy { it.day }.toSortedMap(Comparator.reverseOrder()).map { (date, dayRows) ->
+            HistoryDay(
+                date = date,
+                answered = dayRows.sumOf { it.answered },
+                correct = dayRows.sumOf { it.correct },
+                topics = dayRows.map { TopicDay(it.topicPath, it.topicPath.substringAfterLast('/'), it.answered, it.correct) }
+                    .sortedWith(compareByDescending<TopicDay> { it.answered }.thenBy { it.topic }),
+                completed = completedByDay[date].orEmpty(),
+            )
+        }
+        requestLog.log(requestId, "learning history progress=loaded days=$days attempt_days=${historyDays.size} " +
+            "completed=${historyDays.sumOf { it.completed.size }} current_path=${currentPath?.id ?: "-"} content=${if (content == null) "unavailable" else "loaded"}")
+        return LearningOutcome.Done(LearningHistory(ProgressLoad.LOADED, today, records.visitorLabel, currentPath, historyDays))
     }
 }

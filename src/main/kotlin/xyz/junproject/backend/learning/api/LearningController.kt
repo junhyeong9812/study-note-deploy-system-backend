@@ -19,7 +19,7 @@ import xyz.junproject.backend.shared.api.Envelope
 import xyz.junproject.backend.shared.infra.RequestLog
 
 /**
- * 학습 경로 `/api/learning/…`(⑩ S4 조각 1). 모든 응답(거절 포함)에 `Cache-Control: no-store`.
+ * 학습 경로 `/api/learning/…`(⑩ S4 조각 1 · 1b). 모든 응답(거절 포함)에 `Cache-Control: no-store`.
  * 쿠키 `study_visitor` 는 읽기만 한다 — 어느 응답에도 `Set-Cookie` 가 없다. 글의 본문은 싣지 않는다(주제의 경로 · 이름 · 상태 · 수만)
  */
 @RestController
@@ -82,6 +82,30 @@ class LearningController(
                 "id" to detail.path.id, "name" to detail.path.name, "progress" to detail.progress.name.lowercase(), "content_sha" to detail.contentSha,
                 "next_topic" to nextTopicJson(detail.path.nextTopic),
                 "topics" to detail.path.topics.map(::topicJson),
+            )
+        }
+    }
+
+    @GetMapping("/history")
+    fun history(
+        @RequestParam(required = false) days: String?,
+        @CookieValue(VisitorCookie.NAME, required = false) visitorToken: String?,
+        @RequestHeader("X-Request-Id", required = false) incomingId: String?,
+    ): ResponseEntity<Map<String, Any?>> {
+        val requestId = requestLog.acceptOrIssue(incomingId)
+        return respond(learningPathService.history(requestId, visitorToken, days)) { history ->
+            mapOf(
+                "progress" to history.progress.name.lowercase(), "today" to history.today.toString(), "visitor_label" to history.visitorLabel,
+                "current_path" to history.currentPath?.let { path ->
+                    mapOf("id" to path.id, "name" to path.name, "topics_total" to path.topics.size, "topics_completed" to path.topicsCompleted)
+                },
+                "days" to history.days.map { day ->
+                    mapOf(
+                        "date" to day.date.toString(), "answered" to day.answered, "correct" to day.correct,
+                        "topics" to day.topics.map { mapOf("topic" to it.topic, "name" to it.name, "answered" to it.answered, "correct" to it.correct) },
+                        "completed" to day.completed.map { mapOf("topic" to it.topic, "name" to it.name) },
+                    )
+                },
             )
         }
     }

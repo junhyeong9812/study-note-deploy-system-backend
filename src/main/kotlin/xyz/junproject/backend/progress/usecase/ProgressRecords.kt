@@ -63,6 +63,15 @@ data class QuestionAttempts(
 )
 
 /**
+ * [question] 과 그 마지막 채점([QuestionAttempts.lastGrade])을 고른 시도의 낸 시각 — 채점된 시도 가운데 가장 늦게 낸 시각이라
+ * 뒤의 채점 전 시도는 옮기지 않는다([QuestionAttempts.lastSubmittedAt] 은 채점 전 시도까지 본다). 채점된 시도가 없으면 null. 히스토리의 끝낸 날이 쓴다
+ */
+data class GradedQuestionAttempts(val question: QuestionAttempts, val lastGradedSubmittedAt: Instant?)
+
+/** 한국 날짜 하루 · 주제 하나에 낸 시도의 수 — [answered] = 낸 시도(채점 전 · 옛 판도), [correct] = 그 가운데 채점이 맞음인 것(낸 날에 센다) */
+data class TopicDayAttempts(val day: LocalDate, val topicPath: String, val answered: Int, val correct: Int)
+
+/**
  * 방문자 · 시도 · 채점의 저장소. DB 오류는 예외(스프링의 DataAccessException)로 던진다 — "없음"과 "확인 불가"를 가른다.
  * 시도와 채점은 덧붙이기만 한다(어느 줄도 고치지 않는다).
  */
@@ -101,6 +110,13 @@ interface ProgressRecords {
      * 답 본문 칸을 읽지 않는다(명세 16)
      */
     fun questionAttemptsOf(visitorId: Long, limit: Int): List<QuestionAttempts>
+    /** [questionAttemptsOf] 와 같은 줄 · 같은 차례에 마지막 채점된 시도의 낸 시각을 더한 것([GradedQuestionAttempts]) */
+    fun gradedQuestionAttemptsOf(visitorId: Long, limit: Int): List<GradedQuestionAttempts>
+    /**
+     * [from, until) 사이에 낸 이 방문자의 시도를 (한국 날짜, 주제)마다 한 줄로 접어 센다([TopicDayAttempts]) — 날짜의 최근 차례, 같은 날은 주제의 차례.
+     * 답 본문 칸을 읽지 않는다(명세 16)
+     */
+    fun topicDayAttemptsOf(visitorId: Long, from: Instant, until: Instant): List<TopicDayAttempts>
     /** [from, until) 사이에 낸 시도의 수 */
     fun countAttemptsBetween(visitorId: Long, from: Instant, until: Instant): Int
     fun countAttempts(visitorId: Long): Int

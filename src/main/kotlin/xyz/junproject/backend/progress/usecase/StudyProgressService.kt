@@ -6,6 +6,7 @@ import xyz.junproject.backend.progress.domain.ReviewSchedule
 import xyz.junproject.backend.progress.domain.VisitorToken
 import xyz.junproject.backend.shared.infra.RequestLog
 import java.time.Clock
+import java.time.Instant
 import java.time.Period
 import java.util.UUID
 
@@ -61,6 +62,13 @@ sealed interface VisitorRead<out T> {
     data object StorageUnavailable : VisitorRead<Nothing>
 }
 
+/**
+ * 학습 기록의 히스토리가 읽는 것 — [visitorLabel] = 서버가 쥔 토큰 해시의 앞 [StudyProgressService.VISITOR_LABEL_CHARS] 자(토큰 · 해시 전체는 싣지 않는다 ·
+ * 방문자 ID 는 1 · 2 · … 로 느는 수라 방문자 수가 드러나 쓰지 않는다), [questions] = 질문 하나로 접은 시도와 그 마지막 채점된 시도의 낸 시각,
+ * [days] = 기간 안의 (한국 날짜, 주제)마다의 수
+ */
+data class LearningHistoryRecords(val visitorLabel: String, val questions: List<GradedQuestionAttempts>, val days: List<TopicDayAttempts>)
+
 sealed interface PurgeOutcome {
     /** remaining: 한 실행의 총량 상한에서 멈춰 아직 남은 수(다 지웠으면 0) */
     data class Purged(val visitors: Int, val remaining: Int) : PurgeOutcome
@@ -85,6 +93,8 @@ class StudyProgressService(
         const val PURGE_BATCH_SIZE = 500
         /** 한 실행의 총량 상한 — 넘는 만큼은 다음 날의 실행이 이어 지운다 */
         const val PURGE_MAX_PER_RUN = 50_000
+        /** 화면에 내는 방문자 표시의 길이 */
+        const val VISITOR_LABEL_CHARS = 6
     }
 
     private fun today() = ReviewSchedule.dateOf(clock.instant())
@@ -242,6 +252,18 @@ class StudyProgressService(
     /** 질문 하나로 접은 시도 [limit] 줄까지(본문 없이) — 학습 경로의 주제 상태 · 이어서 공부 */
     fun questionAttempts(requestId: String, presentedToken: String?, limit: Int): VisitorRead<List<QuestionAttempts>> =
         readFor(requestId, presentedToken, "list question attempts summary") { visitor -> records.questionAttemptsOf(visitor.id, limit) }
+
+    /**
+     * 학습 기록의 히스토리 — 한 번의 식별로 질문 하나로 접은 시도 [questionLimit] 줄까지와 [from, until) 에 낸 시도의 (한국 날짜, 주제)마다의 수를 읽는다.
+     * 접은 시도를 먼저 읽는다 — 시도는 덧붙이기만 하므로 뒤에 읽는 날짜별 수에는 접은 줄이 가리키는 시도가 모두 들어 있다
+     */
+    fun learningHistory(requestId: String, presentedToken: String?, questionLimit: Int, from: Instant, until: Instant): VisitorRead<LearningHistoryRecords> =
+        readFor(requestId, presentedToken, "list learning history") { visitor ->
+            val questions = records.gradedQuestionAttemptsOf(visitor.id, questionLimit)
+            val days = records.topicDayAttemptsOf(visitor.id, from, until)
+            // 식별을 지난 토큰은 꼴이 맞는 제시된 토큰이다(Found 는 그때만 나온다)
+            LearningHistoryRecords(VisitorToken.hash(presentedToken!!).take(VISITOR_LABEL_CHARS), questions, days)
+        }
 
     /** 스스로 고른 결과를 그 시도에 덧붙인다 — 모르는 방문자는 만들지 않는다 */
     fun grade(requestId: String, presentedToken: String?, attemptId: UUID, grade: Grade): GradeOutcome {
