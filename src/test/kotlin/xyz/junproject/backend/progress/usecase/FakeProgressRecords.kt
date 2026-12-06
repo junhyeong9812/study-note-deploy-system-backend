@@ -2,6 +2,7 @@ package xyz.junproject.backend.progress.usecase
 
 import org.springframework.dao.DataAccessResourceFailureException
 import xyz.junproject.backend.progress.domain.Grade
+import xyz.junproject.backend.progress.domain.ReviewSchedule
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
@@ -102,17 +103,35 @@ class FakeProgressRecords : ProgressRecords {
 
     override fun questionAttemptsOf(visitorId: Long, limit: Int): List<QuestionAttempts> {
         call("questionAttemptsOf")
+        return foldQuestions(visitorId, limit).map { it.question }
+    }
+
+    override fun gradedQuestionAttemptsOf(visitorId: Long, limit: Int): List<GradedQuestionAttempts> {
+        call("gradedQuestionAttemptsOf")
+        return foldQuestions(visitorId, limit)
+    }
+
+    private fun foldQuestions(visitorId: Long, limit: Int): List<GradedQuestionAttempts> {
         // 같은 시각이면 시도 번호의 글자 차례(PostgreSQL 의 uuid 차례 — 바이트를 부호 없이 견준다)
         val order = compareBy<StoredAttempt>({ it.submittedAt }, { it.attemptId.toString() })
         return ownedBy(visitorId).groupBy { Triple(it.topicPath, it.questionNumber, it.questionHash) }.map { (key, group) ->
-            QuestionAttempts(key.first, key.second, key.third, group.size,
-                group.filter { it.grade != null }.maxWithOrNull(order)?.grade, group.maxOf { it.submittedAt })
-        }.sortedWith(compareBy({ it.topicPath }, { it.questionNumber }, { it.questionHash })).take(limit)
+            val lastGraded = group.filter { it.grade != null }.maxWithOrNull(order)
+            GradedQuestionAttempts(QuestionAttempts(key.first, key.second, key.third, group.size, lastGraded?.grade, group.maxOf { it.submittedAt }),
+                lastGraded?.submittedAt)
+        }.sortedWith(compareBy({ it.question.topicPath }, { it.question.questionNumber }, { it.question.questionHash })).take(limit)
     }
 
     /** 테스트 준비 — 그 시도에 채점을 바로 붙인다(부른 것으로 세지 않는다) */
     fun putGrade(attemptId: UUID, grade: Grade, gradedAt: Instant) {
         attempts[attemptId] = attempts.getValue(attemptId).copy(grade = grade, gradedAt = gradedAt)
+    }
+
+    override fun topicDayAttemptsOf(visitorId: Long, from: Instant, until: Instant): List<TopicDayAttempts> {
+        call("topicDayAttemptsOf")
+        return ownedBy(visitorId).filter { !it.submittedAt.isBefore(from) && it.submittedAt.isBefore(until) }
+            .groupBy { ReviewSchedule.dateOf(it.submittedAt) to it.topicPath }
+            .map { (key, group) -> TopicDayAttempts(key.first, key.second, group.size, group.count { it.grade == Grade.CORRECT }) }
+            .sortedWith(compareByDescending<TopicDayAttempts> { it.day }.thenBy { it.topicPath })
     }
 
     override fun countAttemptsBetween(visitorId: Long, from: Instant, until: Instant): Int {

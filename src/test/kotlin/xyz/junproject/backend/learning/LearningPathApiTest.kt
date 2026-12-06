@@ -121,8 +121,8 @@ class LearningPathApiTest {
         const val READING = "cs/os/03-reading"
         const val BROKEN = "cs/os/04-broken"
         const val SCHEDULING = "cs/os/05-scheduling"
-        /** cs/os 의 주제 — 이름순(06-group 은 주제 폴더가 아니다: 아래에 폴더가 있다) */
-        val OS_TOPICS = listOf(PROCESS, THREAD, READING, BROKEN, SCHEDULING)
+        /** cs/os 의 주제 — 주제 경로 글자의 이름순(06-group 은 묶음 폴더다: 아래에 폴더가 있어 그 안의 주제를 펼친다) */
+        val OS_TOPICS = listOf(PROCESS, THREAD, READING, BROKEN, SCHEDULING, "cs/os/06-group/01-nested")
 
         /** 응답에 나오면 안 되는 글자 — 질문 · 정답 · 요약의 본문, 내가 쓴 답 */
         val BODY_MARKERS = listOf("QUESTION-MARK", "ANSWER-MARK", "ANSWER-TITLE", "SUMMARY-MARK", "MY-ANSWER-MARK")
@@ -345,8 +345,8 @@ class LearningPathApiTest {
         assertEquals("cs/os", data["id"])
         assertEquals("os", data["name"])
         assertEquals(sha, data["content_sha"])
-        assertEquals(OS_TOPICS, topicsOf(data).map { it["topic"] }, "06-group(아래에 폴더가 있다) · README 는 주제가 아니다")
-        assertEquals(OS_TOPICS.map { it.substringAfterLast("/") }, topicsOf(data).map { it["name"] })
+        assertEquals(OS_TOPICS, topicsOf(data).map { it["topic"] }, "06-group(아래에 폴더가 있다)은 펼친다 · README 는 주제가 아니다")
+        assertEquals(OS_TOPICS.map { it.removePrefix("cs/os/") }, topicsOf(data).map { it["name"] })
     }
 
     // ── 응답에 싣지 않는 것 ─────────────────────────────────
@@ -384,7 +384,7 @@ class LearningPathApiTest {
         assertTrue(records.visitorsByHash.isEmpty(), "방문자 표가 그대로여야 한다: ${records.visitorsByHash}")
         assertFalse(records.calls.any { it in setOf("createVisitor", "recordFirstAttempt", "recordAttempt") }, records.calls.toString())
 
-        assertEquals(listOf("not_started", "not_started", "no_quiz", "no_quiz", "not_started"), topicsOf(single).map { it["state"] })
+        assertEquals(listOf("not_started", "not_started", "no_quiz", "no_quiz", "not_started", "not_started"), topicsOf(single).map { it["state"] })
         assertEquals(3, topic(single, PROCESS)["questions_total"], "질문 수는 쿠키와 상관없이 지금 판의 글에서 센다")
         assertEquals(0, topic(single, PROCESS)["questions_answered"])
         assertEquals(0, topic(single, PROCESS)["questions_correct"])
@@ -625,10 +625,10 @@ class LearningPathApiTest {
         completeTopic(visitor, SCHEDULING, 20)
 
         val single = okData(path("cs/os", cookie))
-        assertTrue(single.containsKey("next_topic") && single["next_topic"] == null, single.toString())
+        assertEquals(mapOf("topic" to "cs/os/06-group/01-nested", "name" to "06-group/01-nested"), single["next_topic"], "묶음 06-group 안의 주제가 남았다")
         val summary = pathSummary(okData(paths(cookie)), "cs/os")
-        assertTrue(summary.containsKey("next_topic") && summary["next_topic"] == null, summary.toString())
-        assertEquals(5, summary["topics_total"])
+        assertEquals(mapOf("topic" to "cs/os/06-group/01-nested", "name" to "06-group/01-nested"), summary["next_topic"], "묶음 06-group 안의 주제가 남았다")
+        assertEquals(6, summary["topics_total"])
         assertEquals(3, summary["topics_completed"])
         assertEquals(3, summary["topics_started"])
     }
@@ -641,7 +641,7 @@ class LearningPathApiTest {
 
         val data = okData(paths(cookie))
         val os = pathSummary(data, "cs/os")
-        assertEquals(5, os["topics_total"])
+        assertEquals(6, os["topics_total"])
         assertEquals(1, os["topics_completed"])
         assertEquals(2, os["topics_started"])
         assertEquals(nextTopic(PROCESS), os["next_topic"])
@@ -709,7 +709,7 @@ class LearningPathApiTest {
         assertEquals("unavailable", list["progress"])
         assertEquals(EXPECTED_GROUPS.map { it.first }, groupsOf(list).map { it["id"] })
         val os = pathSummary(list, "cs/os")
-        assertEquals(5, os["topics_total"])
+        assertEquals(6, os["topics_total"])
         assertEquals(0, os["topics_completed"])
         assertEquals(0, os["topics_started"])
         assertEquals(nextTopic(PROCESS), os["next_topic"])

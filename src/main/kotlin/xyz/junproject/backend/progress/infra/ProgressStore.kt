@@ -8,9 +8,11 @@ import org.springframework.jdbc.core.RowMapper
 import xyz.junproject.backend.progress.domain.Grade
 import xyz.junproject.backend.progress.usecase.AnswerSubmission
 import xyz.junproject.backend.progress.usecase.AttemptSummary
+import xyz.junproject.backend.progress.usecase.GradedQuestionAttempts
 import xyz.junproject.backend.progress.usecase.ProgressRecords
 import xyz.junproject.backend.progress.usecase.QuestionAttempts
 import xyz.junproject.backend.progress.usecase.StoredAttempt
+import xyz.junproject.backend.progress.usecase.TopicDayAttempts
 import xyz.junproject.backend.progress.usecase.Visitor
 import java.sql.Connection
 import java.sql.SQLException
@@ -127,7 +129,8 @@ class ProgressStore(
 
         const val QUESTION_ATTEMPTS = """
             SELECT a.topic_path, a.question_number, a.question_hash, count(*) AS attempts, max(a.submitted_at) AS last_submitted_at,
-                   (array_agg(g.grade ORDER BY a.submitted_at DESC, a.attempt_id DESC) FILTER (WHERE g.grade IS NOT NULL))[1] AS last_grade
+                   (array_agg(g.grade ORDER BY a.submitted_at DESC, a.attempt_id DESC) FILTER (WHERE g.grade IS NOT NULL))[1] AS last_grade,
+                   max(a.submitted_at) FILTER (WHERE g.grade IS NOT NULL) AS last_graded_submitted_at
             FROM quiz_attempt a LEFT JOIN quiz_grade g ON g.attempt_id = a.attempt_id
             WHERE a.visitor_id = ?
             GROUP BY a.topic_path, a.question_number, a.question_hash
@@ -142,6 +145,31 @@ class ProgressStore(
                 attempts = row.getInt("attempts"),
                 lastGrade = row.getString("last_grade")?.let(Grade::valueOf),
                 lastSubmittedAt = row.getObject("last_submitted_at", OffsetDateTime::class.java).toInstant(),
+            )
+        }
+
+        val gradedQuestionAttemptsRow = RowMapper { row, number ->
+            GradedQuestionAttempts(questionAttemptsRow.mapRow(row, number), row.getObject("last_graded_submitted_at", OffsetDateTime::class.java)?.toInstant())
+        }
+
+        /**
+         * 낸 시도를 (한국 날짜, 주제)마다 접어 센다 — 날짜는 `AT TIME ZONE 'Asia/Seoul'`(ReviewSchedule.ZONE 과 같은 곳 — DB 세션의 시간대에 기대지 않는다).
+         * 기간은 낸 시각의 범위로 걸어 색인 (visitor_id, submitted_at) 으로 찾는다
+         */
+        const val TOPIC_DAY_ATTEMPTS = """
+            SELECT (a.submitted_at AT TIME ZONE 'Asia/Seoul')::date AS day, a.topic_path,
+                   count(*) AS answered, count(*) FILTER (WHERE g.grade = 'CORRECT') AS correct
+            FROM quiz_attempt a LEFT JOIN quiz_grade g ON g.attempt_id = a.attempt_id
+            WHERE a.visitor_id = ? AND a.submitted_at >= ? AND a.submitted_at < ?
+            GROUP BY day, a.topic_path
+            ORDER BY day DESC, a.topic_path"""
+
+        val topicDayAttemptsRow = RowMapper { row, _ ->
+            TopicDayAttempts(
+                day = row.getObject("day", LocalDate::class.java),
+                topicPath = row.getString("topic_path"),
+                answered = row.getInt("answered"),
+                correct = row.getInt("correct"),
             )
         }
 
@@ -354,10 +382,17 @@ class ProgressStore(
 
     /**
      * 질문 하나로 접어 읽는다 — 방문자 조건은 색인(visitor_id, …)으로 찾는다. 채점된 시도의 마지막은 낸 시각 · 시도 번호의 내림차순 첫 줄
-     * (복습 계산이 시도를 낸 시각 · 시도 번호의 차례로 밟아 마지막 채점을 쓰는 것과 같은 차례)
+     * (복습 계산이 시도를 낸 시각 · 시도 번호의 차례로 밟아 마지막 채점을 쓰는 것과 같은 차례). 그 줄의 낸 시각은 채점된 시도의 낸 시각의
+     * 최댓값과 같다(같은 시각의 두 줄은 시도 번호로 가를 뿐 시각은 같다)
      */
     override fun questionAttemptsOf(visitorId: Long, limit: Int): List<QuestionAttempts> =
         reach { database -> database.query(QUESTION_ATTEMPTS.trimIndent(), questionAttemptsRow, visitorId, limit) }
+
+    override fun gradedQuestionAttemptsOf(visitorId: Long, limit: Int): List<GradedQuestionAttempts> =
+        reach { database -> database.query(QUESTION_ATTEMPTS.trimIndent(), gradedQuestionAttemptsRow, visitorId, limit) }
+
+    override fun topicDayAttemptsOf(visitorId: Long, from: Instant, until: Instant): List<TopicDayAttempts> =
+        reach { database -> database.query(TOPIC_DAY_ATTEMPTS.trimIndent(), topicDayAttemptsRow, visitorId, timestamp(from), timestamp(until)) }
 
     override fun countAttemptsBetween(visitorId: Long, from: Instant, until: Instant): Int =
         reach { database -> database.queryForObject(
