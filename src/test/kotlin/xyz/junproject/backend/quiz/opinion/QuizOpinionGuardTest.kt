@@ -22,6 +22,8 @@ import xyz.junproject.backend.owner.usecase.OwnerJudge
 import xyz.junproject.backend.progress.domain.VisitorToken
 import xyz.junproject.backend.progress.usecase.AnswerSubmission
 import xyz.junproject.backend.progress.usecase.FakeProgressRecords
+import xyz.junproject.backend.progress.usecase.ProgressRecords
+import xyz.junproject.backend.progress.usecase.QuizOpinion
 import xyz.junproject.backend.progress.usecase.StudyProgressService
 import xyz.junproject.backend.quiz.FakeChatHistory
 import xyz.junproject.backend.quiz.FakeNoteSource
@@ -71,10 +73,25 @@ class QuizOpinionGuardTest {
 
     private val answering: (onEvent: (ChatEvent) -> Unit) -> Unit = { it(ChatEvent.Start); it(ChatEvent.Token("의견\n[권하는 채점: 맞음]")); it(ChatEvent.Done) }
 
-    private fun service(stream: ChatStreamPort, source: NoteSourcePort = notes, modelDeadline: Duration = QuizOpinionService.MODEL_DEADLINE): QuizOpinionService {
+    private fun service(stream: ChatStreamPort, source: NoteSourcePort = notes, modelDeadline: Duration = QuizOpinionService.MODEL_DEADLINE,
+                        progress: StudyProgressService = this.progress): QuizOpinionService {
         val chat = ChatService(notes, stream, escalate, redis.redis, requestLog, JsonMapper.builder().build(), clock, quota)
         return QuizOpinionService(QuizService(source, progress, FakeChatHistory(), clock, requestLog), progress, stream, chat, redis.redis, requestLog, clock,
             modelDeadline = modelDeadline)
+    }
+
+    /** 의견의 저장이 [delayMillis] 걸리는 저장소 — 그동안 깨움이 닿으면 InterruptedException 이 저장을 깨뜨린다 */
+    class SlowOpinionStore(val inner: FakeProgressRecords, val delayMillis: Long) : ProgressRecords by inner {
+        @Volatile var interruptedWhileStoring = false
+        override fun recordOpinion(opinion: QuizOpinion): Boolean {
+            try {
+                Thread.sleep(delayMillis)
+            } catch (interrupted: InterruptedException) {
+                interruptedWhileStoring = true
+                throw interrupted
+            }
+            return inner.recordOpinion(opinion)
+        }
     }
 
     private fun attempt(answer: String = "GUARD-ANSWER 내 답", visitorId: Long = visitor.id): UUID {
@@ -152,6 +169,61 @@ class QuizOpinionGuardTest {
             assertTrue(bDone.await(5, TimeUnit.SECONDS))
         }
         assertEquals(emptyMap<String, String>(), claims(), "끝난 요청이 제 점유를 풀지 않았다")
+    }
+
+    @Test
+    fun `넘김을 기다리는 동안 모델 시간의 마감이 지나도 깨움이 닿지 않고 넘김의 결과대로 끝난다`() {
+        val service = service(Stream(neverConnected), modelDeadline = Duration.ofMillis(300))
+        escalate.answer = { Thread.sleep(800); EscalateResult.Answered("늦은 클로드 의견\n[권하는 채점: 부분]", false) }
+        val attemptId = attempt()
+        val events = runToEnd(service, attemptId, owner = true)
+        assertEquals(ChatEvent.Done, events.last(), events.toString())
+        assertEquals("늦은 클로드 의견\n[권하는 채점: 부분]", stored(attemptId)?.text)
+        assertFalse(Thread.currentThread().isInterrupted)
+        assertEquals(emptyMap<String, String>(), claims())
+    }
+
+    @Test
+    fun `저장 중에 모델 시간의 마감이 지나도 저장이 깨지지 않는다 - Claude 의 답과 로컬의 답`() {
+        val slowStore = SlowOpinionStore(records, delayMillis = 800)
+        val slowProgress = StudyProgressService(slowStore, clock, requestLog)
+        escalate.answer = { EscalateResult.Answered("클로드 의견\n[권하는 채점: 맞음]", false) }
+        val viaClaude = attempt()
+        val claudeEvents = runToEnd(service(Stream(neverConnected), modelDeadline = Duration.ofMillis(300), progress = slowProgress), viaClaude, owner = true)
+        assertEquals(ChatEvent.Done, claudeEvents.last(), claudeEvents.toString())
+        assertNotNull(stored(viaClaude))
+
+        val viaLocal = attempt()
+        val localEvents = runToEnd(service(Stream(answering), modelDeadline = Duration.ofMillis(300), progress = slowProgress), viaLocal)
+        assertEquals(ChatEvent.Done, localEvents.last(), localEvents.toString())
+        assertNotNull(stored(viaLocal))
+        assertFalse(slowStore.interruptedWhileStoring, "저장 중에 깨움이 닿았다")
+    }
+
+    @Test
+    fun `로컬이 닿지 못했더라도 마감이 이미 지났으면 넘기지 않는다`() {
+        // 깨움을 삼키며 마감을 넘긴 뒤에야 연결 단계의 실패를 낸다
+        val late = Stream {
+            val until = System.nanoTime() + 600_000_000L
+            while (System.nanoTime() < until) { try { Thread.sleep(50) } catch (_: InterruptedException) { } }
+            throw LlmUnreachable(ConnectException("refused"), neverConnected = true)
+        }
+        val events = runToEnd(service(late, modelDeadline = Duration.ofMillis(200)), attempt(), owner = true)
+        assertEquals(ChatEvent.Error("timeout"), events.last(), events.toString())
+        assertEquals(0, escalate.calls.get(), "마감이 지난 뒤에 넘겼다")
+        Thread.interrupted()
+    }
+
+    @Test
+    fun `넘김은 마감 판정을 지난 뒤에만 주인을 묻는다`() {
+        val chat = ChatService(notes, Stream(answering), escalate, redis.redis, requestLog, JsonMapper.builder().build(), clock, quota)
+        var asked = 0
+        val owner = { asked += 1; true }
+        assertNull(chat.escalateElsewhere("r", LlmUnreachable(ConnectException("x"), neverConnected = false), "p", owner, clock.instant(), null))
+        assertNull(chat.escalateElsewhere("r", LlmUnreachable(ConnectException("x"), neverConnected = true), "p", owner, clock.instant().minusSeconds(3_600), null))
+        assertEquals(0, asked, "마감 · 연결 단계의 판정 전에 주인을 물었다")
+        assertNotNull(chat.escalateElsewhere("r", LlmUnreachable(ConnectException("x"), neverConnected = true), "p", owner, clock.instant(), null))
+        assertEquals(1, asked)
     }
 
     // ── 2. 점유를 쥔 뒤의 다시 보기 ────────────────────────

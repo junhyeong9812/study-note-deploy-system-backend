@@ -19,7 +19,7 @@ import xyz.junproject.backend.shared.infra.RequestLog
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
-import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -142,7 +142,9 @@ class QuizOpinionService(
     private val running = Semaphore(1)
 
     /** 마감에 닿은 로컬 호출을 끊는 스레드 하나(데몬) */
-    private val deadlineScheduler = Executors.newSingleThreadScheduledExecutor { task -> Thread(task, "opinion-deadline").apply { isDaemon = true } }
+    private val deadlineScheduler = ScheduledThreadPoolExecutor(1) { task -> Thread(task, "opinion-deadline").apply { isDaemon = true } }.apply {
+        removeOnCancelPolicy = true   // 취소한 감시가 마감까지 큐에 남아 작업 스레드를 쥐지 않게
+    }
 
     private fun rejected(requestId: String, reason: OpinionRejection, why: String): OpinionStart.Rejected {
         requestLog.log(requestId, "quiz opinion rejected(${reason.name.lowercase()}) $why", "warning")
@@ -316,6 +318,7 @@ class QuizOpinionService(
         val guard = Any()
         var streaming = true
         val timedOut = AtomicBoolean(false)
+        var unreachable: LlmUnreachable? = null
         val remaining = Duration.between(Instant.now(), deadline).toMillis().coerceAtLeast(0)
         val watchdog = deadlineScheduler.schedule({
             synchronized(guard) { if (streaming) { timedOut.set(true); worker.interrupt() } }
@@ -332,11 +335,8 @@ class QuizOpinionService(
                     is ChatEvent.Escalated, is ChatEvent.Truncated -> Unit   // 로컬 모델은 내지 않는다
                 }
             }
-        } catch (unreachable: LlmUnreachable) {
-            if (!timedOut.get()) {
-                if (modelProgress.localStarted) return Finish(ChatEvent.Error("unavailable"), source = null, length = text.length)
-                return escalate(requestId, attempt, messages, unreachable, owner, receivedAt, visitorAddress, sink, modelProgress)
-            }
+        } catch (connectionFailure: LlmUnreachable) {
+            if (!timedOut.get()) unreachable = connectionFailure
         } catch (error: Exception) {
             if (!timedOut.get()) throw error
         } finally {
@@ -344,9 +344,16 @@ class QuizOpinionService(
             watchdog.cancel(false)
             if (timedOut.get()) Thread.interrupted()   // 마감이 건 깨움은 이 일 안에서 거둔다
         }
-        if (timedOut.get()) {
+        // 아래(넘김 · 저장)는 감시가 꺼진 뒤다 — 마감의 깨움은 로컬 호출에만 닿는다(넘김은 제 마감으로 끝나고, 저장의 연결을 깨지 않는다)
+        // 로컬이 닿지 못했어도 마감이 이미 지났으면 넘기지 않는다. done 이 마감 전에 왔으면(감시와 엇갈려도) 저장한다
+        if (unreachable != null && Instant.now().isAfter(deadline)) timedOut.set(true)
+        if (timedOut.get() && !completed) {
             requestLog.log(requestId, "quiz opinion model deadline reached attempt=${attempt.attemptId} deadline_ms=${modelDeadline.toMillis()}", "warning")
             return Finish(ChatEvent.Error("timeout"), source = OpinionSource.LOCAL, length = text.length)
+        }
+        unreachable?.let { failed ->
+            if (modelProgress.localStarted) return Finish(ChatEvent.Error("unavailable"), source = null, length = text.length)
+            return escalate(requestId, attempt, messages, failed, owner, receivedAt, visitorAddress, sink, modelProgress)
         }
         if (!completed || text.isBlank()) {
             return Finish(ChatEvent.Error(failure ?: "upstream"), source = OpinionSource.LOCAL, length = text.length)

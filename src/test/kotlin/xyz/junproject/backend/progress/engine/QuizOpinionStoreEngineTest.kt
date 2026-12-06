@@ -61,6 +61,23 @@ class QuizOpinionStoreEngineTest {
     }
 
     @Test
+    fun `고른 시도의 답 본문은 그 방문자의 것만 한 번에 읽는다`() {
+        val visitor = store.createVisitor("h1", today, now)
+        val other = store.createVisitor("h2", today, now)
+        val mine = (1..3).map { attemptOf(visitor.id) }
+        val others = (1..2).map { attemptOf(other.id) }
+        store.recordGrade(visitor.id, mine[0], Grade.WRONG, now)
+
+        val mixed = store.answersOf(visitor.id, mine + others)
+        assertEquals(mine.toSet(), mixed.map { it.attemptId }.toSet(), "남의 시도가 섞였거나 내 것이 빠졌다")
+        assertEquals(Grade.WRONG, mixed.single { it.attemptId == mine[0] }.grade)
+        assertEquals(emptyList<Any>(), store.answersOf(visitor.id, emptyList()))
+        assertEquals(emptyList<Any>(), store.answersOf(other.id, mine), "남의 방문자로 내 번호를 읽었다")
+        assertEquals(1, store.answersOf(visitor.id, listOf(mine[1], mine[1])).size)
+        assertEquals(emptyList<Any>(), store.answersOf(visitor.id, listOf(UUID.randomUUID())))
+    }
+
+    @Test
     fun `시도 번호 목록으로 읽으면 그 번호의 의견만 오고 남의 의견은 섞이지 않는다`() {
         val visitor = store.createVisitor("h1", today, now)
         val other = store.createVisitor("h2", today, now)
