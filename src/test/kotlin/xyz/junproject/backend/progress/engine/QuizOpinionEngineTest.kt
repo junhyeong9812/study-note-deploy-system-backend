@@ -165,14 +165,21 @@ class QuizOpinionEngineTest {
     @Test
     fun `만들어지는 중에 같은 시도의 의견이 먼저 들어가 있어도 처음 것이 남고 고치지 않는다`() {
         val redisUrl = requireNotNull(System.getenv("BACKEND_TEST_REDIS_URL")?.takeIf { it.isNotBlank() }) { "BACKEND_TEST_REDIS_URL 이 없다 — scripts/engine-test.sh 로 돌린다" }
-        val context = SpringApplicationBuilder(BackendApplication::class.java, AppFakes::class.java).properties(
-            "server.port=0",
-            "study.db.url=${EngineSupport.databaseUrl}?currentSchema=$schema",
-            "study.db.user=${EngineSupport.databaseUser}",
-            "study.db.password=${EngineSupport.databasePassword}",
-            "spring.data.redis.url=$redisUrl",
-            "management.health.redis.enabled=false",
-        ).run()
+        // application.yml 의 spring.data.redis.url(${LOG_REDIS_URL:…})이 builder 의 properties 를 가린다 — LOG_REDIS_URL 을 시스템 속성으로 주고 뜬 뒤 되돌린다
+        val previousRedisUrl = System.getProperty("LOG_REDIS_URL")
+        System.setProperty("LOG_REDIS_URL", redisUrl)
+        val context = try {
+            SpringApplicationBuilder(BackendApplication::class.java, AppFakes::class.java).properties(
+                "server.port=0",
+                "study.db.url=${EngineSupport.databaseUrl}?currentSchema=$schema",
+                "study.db.user=${EngineSupport.databaseUser}",
+                "study.db.password=${EngineSupport.databasePassword}",
+                "spring.data.redis.url=$redisUrl",
+                "management.health.redis.enabled=false",
+            ).run()
+        } finally {
+            if (previousRedisUrl == null) System.clearProperty("LOG_REDIS_URL") else System.setProperty("LOG_REDIS_URL", previousRedisUrl)
+        }
         try {
             val mockMvc = MockMvcBuilders.webAppContextSetup(context as WebApplicationContext).build()
             val token = "E".repeat(43)
