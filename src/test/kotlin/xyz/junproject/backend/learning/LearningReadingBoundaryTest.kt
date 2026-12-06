@@ -11,7 +11,6 @@ import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders
 import org.springframework.test.web.servlet.setup.MockMvcBuilders
 import tools.jackson.databind.json.JsonMapper
-import xyz.junproject.backend.content.usecase.TreeService
 import xyz.junproject.backend.learning.api.LearningController
 import xyz.junproject.backend.learning.domain.LearningPlan
 import xyz.junproject.backend.learning.usecase.LearningPathService
@@ -40,7 +39,7 @@ class LearningReadingBoundaryTest {
     private val clock = MutableClock(now)
     private val json = JsonMapper.builder().build()
     private val services = mutableListOf<LearningPathService>()
-    private lateinit var tree: TreeService
+    private lateinit var tree: SwitchableTree
     private lateinit var controller: LearningController
 
     companion object {
@@ -70,7 +69,7 @@ class LearningReadingBoundaryTest {
         put(sha, "$QUIZ/1-question.md", QUESTIONS)
         put(sha, "$QUIZ/3-answer.md", ANSWERS)
         listOf(FIRST, SECOND).forEach { put(sha, "$it/post.md", "# 편\n") }
-        tree = TreeService(notes, logs.requestLog).also { it.rebuild("reading-boundary-test", sha) }
+        tree = SwitchableTree(notes, logs.requestLog).also { it.rebuild("reading-boundary-test", sha) }
         val service = LearningPathService(LearningPlan.read(PLAN.byteInputStream()), tree, notes, StudyProgressService(records, clock, logs.requestLog),
             logs.requestLog, clock = clock, newVisitorLimit = NewVisitorLimit(clock, newVisitorsPerMinute)).also { services += it }
         controller = LearningController(service, logs.requestLog)
@@ -198,12 +197,43 @@ class LearningReadingBoundaryTest {
         put(next, "$FIRST/3-answer.md", ANSWERS)
         tree.rebuild("reading-boundary-test", next)
 
-        assertEquals(emptyList<Any?>(), mvc.get("/api/learning/history", cookie)["days"], "퀴즈가 생긴 주제의 옛 읽음을 셌다")
+        val history = mvc.get("/api/learning/history", cookie)
+        assertEquals(emptyList<Any?>(), history["days"], "퀴즈가 생긴 주제의 옛 읽음을 셌다")
+        assertTrue(history.containsKey("current_path") && history["current_path"] == null, "퀴즈가 생긴 주제의 옛 읽음으로 current_path 를 정했다: $history")
         assertNull(mvc.get("/api/learning/paths", cookie)["resume"], "퀴즈가 생긴 주제의 옛 읽음을 활동으로 봤다")
         val topic = (mvc.get("/api/learning/path", cookie, "id" to "history/java")["topics"] as List<*>).map { it as Map<*, *> }.single { it["topic"] == FIRST }
         assertEquals("quiz", topic["kind"])
         assertEquals("not_started", topic["state"])
         assertEquals(1, records.readingMarksOf(records.visitorsByHash.values.single().id).size, "표시는 지우지 않는다")
+    }
+
+    @Test
+    fun `읽음으로 끝낸 주제 폴더가 사라지면 그 옛 읽음은 days 와 current_path 와 resume 에서 빠진다`() {
+        val mvc = mockMvc()
+        val cookie = cookieOf(mvc.post(bodyOf(FIRST, true)))
+        assertEquals("history/java", (mvc.get("/api/learning/history", cookie)["current_path"] as Map<*, *>?)?.get("id"), "준비 확인 — 폴더가 사라지기 전")
+
+        val next = "2222222222222222222222222222222222222222"
+        notes.head = next
+        notes.current.remove("$FIRST/post.md")
+        notes.current.keys.forEach { path -> notes.history[next to path] = notes.current.getValue(path) }
+        tree.rebuild("reading-boundary-test", next)
+
+        val history = mvc.get("/api/learning/history", cookie)
+        assertEquals(emptyList<Any?>(), history["days"], "경로에서 빠진 주제의 옛 읽음을 셌다")
+        assertTrue(history.containsKey("current_path") && history["current_path"] == null, history.toString())
+        val list = mvc.get("/api/learning/paths", cookie)
+        assertTrue(list.containsKey("resume") && list["resume"] == null, "경로에서 빠진 주제의 옛 읽음을 활동으로 봤다: ${list["resume"]}")
+    }
+
+    @Test
+    fun `트리를 읽지 못하면 히스토리는 읽음을 세지 않고 200 이다`() {
+        val mvc = mockMvc()
+        val cookie = cookieOf(mvc.post(bodyOf(FIRST, true)))
+        tree.failing = true
+        val history = mvc.get("/api/learning/history", cookie)
+        assertEquals("loaded", history["progress"])
+        assertEquals(emptyList<Any?>(), history["days"], "트리를 모르는데 읽음을 셌다")
     }
 
     // ── 로그 ──────────────────────────────────────────────

@@ -45,6 +45,13 @@ class LearningPlanReadTest {
     }
 
     @Test
+    fun `배열이 아닌 orders 와 글자가 아닌 root 는 실패한다`() {
+        assertTrue(failure("""{ "groups": [ $group ], "orders": {} }""").contains("orders"))
+        assertTrue(failure("""{ "groups": [ { "id": "x", "title": "x", "parallel": true, "root": 5, "section": "history", "areas": ["java"] } ] }""")
+            .contains("groups[0].root"))
+    }
+
+    @Test
     fun `같은 묶음 id 가 둘이면 실패한다`() {
         val first = """{ "id": "part-1", "title": "Part 1", "parallel": false, "areas": ["os"] }"""
         val second = """{ "id": "part-1", "title": "Part 1 again", "parallel": false, "areas": ["network"] }"""
