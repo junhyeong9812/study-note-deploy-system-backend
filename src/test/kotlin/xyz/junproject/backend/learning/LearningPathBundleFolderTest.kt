@@ -40,7 +40,7 @@ import java.util.UUID
 /**
  * 묶음 폴더를 경로에 넣는다(⑩ S4 조각 1b · T2b 의 1) — 영역 아래의 폴더가 주제가 아니면(아래에 주제 폴더가 있으면) 그 안의 주제를 펼쳐 넣는다.
  * 명세 `docs/cross-cutting/plans/2026-12-06/learning-path/requirement-spec.md` 의 "조각 1b 의 계약 — T2b" 1.
- * 차례는 주제 경로 글자의 이름순(깊이는 끝까지) · `name` 은 영역에서부터의 상대 경로(바로 아래의 주제는 폴더 이름) ·
+ * 차례는 바로 아래의 주제가 이름순이고 설정에 자리가 없는 묶음은 맨 뒤(묶음 안은 주제 경로 글자의 이름순 · 깊이는 끝까지) · `name` 은 영역에서부터의 상대 경로(바로 아래의 주제는 폴더 이름) ·
  * `topics_total` · `next_topic` · `resume` · 상태 계산이 모두 이 목록을 따른다.
  *
  * [LearningPathApiTest] 와 같은 틀 — 실제 앱의 문맥을 세우고 HTTP 로 부른다. 내용 저장소 · 공부 기록 · 요청 로그만 가짜로 갈아 끼운다.
@@ -78,10 +78,10 @@ class LearningPathBundleFolderTest {
         /** 요약만 있는 주제(no_quiz) */
         const val READING = "cs/os/04-reading"
 
-        /** cs/os 의 주제 — 주제 경로 글자의 이름순(묶음 안의 주제가 바로 아래의 주제 사이에 섞인다) */
-        val OS_TOPICS = listOf(PROCESS, INTRO, DEEP, THREAD, READING)
+        /** cs/os 의 주제 — 바로 아래의 주제가 이름순, 설정에 자리가 없는 묶음 02-basic 은 맨 뒤(묶음 안은 경로 글자의 이름순) */
+        val OS_TOPICS = listOf(PROCESS, THREAD, READING, INTRO, DEEP)
         /** 영역에서부터의 상대 경로 */
-        val OS_NAMES = listOf("01-process", "02-basic/01-intro", "02-basic/02-more/01-deep", "03-thread", "04-reading")
+        val OS_NAMES = listOf("01-process", "03-thread", "04-reading", "02-basic/01-intro", "02-basic/02-more/01-deep")
 
         /** 퀴즈가 있는 주제 → 질문 수 */
         val QUIZ_TOPICS: Map<String, Int> = linkedMapOf(
@@ -226,9 +226,9 @@ class LearningPathBundleFolderTest {
     // ── 경로의 주제 목록 ───────────────────────────────────
 
     @Test
-    fun `묶음 폴더 안의 주제를 경로에 펼쳐 넣고 차례는 주제 경로 글자의 이름순이며 깊이는 끝까지다`() {
+    fun `묶음 폴더 안의 주제를 경로에 펼쳐 넣고 설정에 자리가 없는 묶음은 맨 뒤이며 깊이는 끝까지다`() {
         val data = okData(path("cs/os"))
-        assertEquals(OS_TOPICS, topicsOf(data).map { it["topic"] }, "묶음 02-basic 안의 주제가 01 과 03 사이에, 02-more 안의 주제까지")
+        assertEquals(OS_TOPICS, topicsOf(data).map { it["topic"] }, "설정에 자리가 없는 묶음 02-basic 안의 주제가 맨 뒤에, 02-more 안의 주제까지")
     }
 
     @Test
@@ -286,11 +286,11 @@ class LearningPathBundleFolderTest {
     }
 
     @Test
-    fun `next_topic 은 묶음 안의 주제일 수 있고 name 은 상대 경로다`() {
+    fun `next_topic 은 새 차례의 첫 미완료 주제다 - 자리가 없는 묶음은 바로 아래의 주제 뒤에 온다`() {
         val (cookie, visitor) = knownVisitor()
         completeTopic(visitor, PROCESS, 0)
 
-        val expected = pointer(INTRO, "02-basic/01-intro")
+        val expected = pointer(THREAD, "03-thread")
         assertEquals(expected, okData(path("cs/os", cookie))["next_topic"])
         assertEquals(expected, pathSummary(okData(paths(cookie)), "cs/os")["next_topic"], "목록의 next_topic 도 같다")
     }

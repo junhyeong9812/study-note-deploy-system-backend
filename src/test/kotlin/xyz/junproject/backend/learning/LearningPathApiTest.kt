@@ -121,7 +121,7 @@ class LearningPathApiTest {
         const val READING = "cs/os/03-reading"
         const val BROKEN = "cs/os/04-broken"
         const val SCHEDULING = "cs/os/05-scheduling"
-        /** cs/os 의 주제 — 주제 경로 글자의 이름순(06-group 은 묶음 폴더다: 아래에 폴더가 있어 그 안의 주제를 펼친다) */
+        /** cs/os 의 주제 — 바로 아래의 주제가 이름순, 06-group 은 묶음 폴더라(아래에 폴더가 있다) 설정에 자리가 없어 맨 뒤에 그 안의 주제를 펼친다 */
         val OS_TOPICS = listOf(PROCESS, THREAD, READING, BROKEN, SCHEDULING, "cs/os/06-group/01-nested")
 
         /** 응답에 나오면 안 되는 글자 — 질문 · 정답 · 요약의 본문, 내가 쓴 답 */
@@ -338,7 +338,7 @@ class LearningPathApiTest {
     }
 
     @Test
-    fun `영역 안의 주제는 바로 아래 주제 폴더의 이름순이고 name 은 폴더 이름이다`() {
+    fun `영역 안의 주제는 바로 아래 주제 폴더의 이름순 뒤에 묶음 안의 주제이고 name 은 영역에서부터의 상대 경로다`() {
         val response = path("cs/os")
         val data = okData(response)
         assertNoStore(response)
@@ -618,7 +618,7 @@ class LearningPathApiTest {
     }
 
     @Test
-    fun `경로의 주제를 모두 끝냈으면 next_topic 은 null 이고 수는 no_quiz 를 포함한 주제 수다`() {
+    fun `바로 아래의 주제를 모두 끝내도 묶음 안의 주제가 next_topic 이고 수는 no_quiz 를 포함한 주제 수다`() {
         val (cookie, visitor) = knownVisitor()
         completeTopic(visitor, PROCESS, 0)
         completeTopic(visitor, THREAD, 10)

@@ -28,7 +28,8 @@ import java.util.UUID
 
 /**
  * 진행의 히스토리 · 묶음 폴더(⑩ S4 조각 1b · T2b)의 규칙 가운데 앱 문맥 없이 서비스 · 컨트롤러를 바로 세워 보는 것 —
- * 방문자 표시는 토큰 해시의 앞 6자 · 방문자를 찾은 뒤의 기록 읽기(접은 시도 · 날짜별 수)가 DB 오류면 unavailable · 오늘은 시계의 한국 날짜 · 주제의 차례는 경로 글자의 이름순.
+ * 방문자 표시는 토큰 해시의 앞 6자 · 방문자를 찾은 뒤의 기록 읽기(접은 시도 · 날짜별 수)가 DB 오류면 unavailable · 오늘은 시계의 한국 날짜 ·
+ * 바로 아래의 주제는 이름순이고 자리가 없는 묶음은 그 뒤.
  */
 class LearningHistoryRulesTest {
     private val sha = "3333333333333333333333333333333333333333"
@@ -107,11 +108,11 @@ class LearningHistoryRulesTest {
 
     @Suppress("UNCHECKED_CAST")
     @Test
-    fun `주제의 차례는 경로 글자의 이름순이다 - 트리를 밟는 차례가 아니다`() {
-        // 트리는 폴더 이름순으로 02-basic 다음에 02-basic-extra 를 두지만, 경로 글자로는 '-' 가 '/' 보다 앞이라 02-basic-extra 가 먼저다
+    fun `바로 아래의 주제는 이름순이고 설정에 자리가 없는 묶음은 그 뒤에 온다`() {
+        // 묶음 02-basic 은 실제 설정에 자리가 없다 — 바로 아래의 주제(01 · 02-basic-extra · 03) 뒤에 붙는다
         val topics = listOf("cs/os/01-process", "cs/os/02-basic/01-intro", "cs/os/02-basic-extra", "cs/os/03-thread")
         val mockMvc = mockMvc(topics, Instant.parse("2026-12-06T03:00:00Z"))
         val listed = (mockMvc.data("/api/learning/path?id=cs/os")["topics"] as List<Map<String, Any?>>).map { it["topic"] }
-        assertEquals(listOf("cs/os/01-process", "cs/os/02-basic-extra", "cs/os/02-basic/01-intro", "cs/os/03-thread"), listed)
+        assertEquals(listOf("cs/os/01-process", "cs/os/02-basic-extra", "cs/os/03-thread", "cs/os/02-basic/01-intro"), listed)
     }
 }
