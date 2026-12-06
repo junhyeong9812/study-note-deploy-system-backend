@@ -240,15 +240,15 @@ class ChatService(
 
     /**
      * 다른 경로(채점 의견)의 자동 넘김 — 채팅의 자동 넘김과 같은 판정(첫 시도의 연결 단계 실패 · 자동 넘김을 할 수 있는 곳 · [receivedAt] 부터의 마감에
-     * 20초 이상 남음 · 주인이거나 한도 안의 방문자 — 주소를 모르면 넘기지 않는다)과 같은 방문자 한도의 계수(채팅과 함께 센다 · 되돌리지 않는다).
+     * 20초 이상 남음 · 주인이거나 한도 안의 방문자 — 주소를 모르면 넘기지 않는다. [owner] 는 앞의 셋을 지난 뒤에만 묻는다)과 같은 방문자 한도의 계수(채팅과 함께 센다 · 되돌리지 않는다).
      * 넘기지 않으면 null. 넘기면 Claude 의 결과 — 채팅의 이력에는 쓰지 않는다. 프롬프트는 부르는 쪽의 것(상한을 넘거나 UTF-8 로 바꿀 수 없으면 부르지 않고 rejected).
      * 기다리는 동안 끊기면(InterruptedException) 그대로 올린다
      */
-    fun escalateElsewhere(requestId: String, unreachable: LlmUnreachable, prompt: String, owner: Boolean,
+    fun escalateElsewhere(requestId: String, unreachable: LlmUnreachable, prompt: String, owner: () -> Boolean,
                           receivedAt: java.time.Instant, visitorAddress: String?): EscalateResult? {
         val deadline = receivedAt.plus(AUTO_ESCALATION_DEADLINE)
         if (!canAutoEscalate(unreachable, deadline)) return null
-        if (!owner && !visitorQuotaAllows(requestId, visitorAddress)) return null
+        if (!owner() && !visitorQuotaAllows(requestId, visitorAddress)) return null
         val cleanPrompt = encodable(prompt)
         if (cleanPrompt.length > PROMPT_CHARS || !strictlyEncodable(cleanPrompt)) {
             requestLog.log(requestId, "claude not run: prompt over $PROMPT_CHARS chars or not encodable auto=true", "error")

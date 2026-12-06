@@ -447,11 +447,27 @@ class ProgressStore(
             "SELECT $SUMMARY_COLUMNS WHERE a.visitor_id = ? AND a.topic_path = ? ORDER BY a.submitted_at, a.attempt_id",
             summaryRow, visitorId, topicPath) }
 
-    /** 답 본문을 읽는 것은 이 함수뿐이다 — 질문 하나 단위(명세 16) */
+    /** 답 본문은 질문 하나 단위(이것) · 시도 하나 · 고른 시도([answersOf])로만 읽는다(명세 16) */
     override fun attemptsOfQuestion(visitorId: Long, topicPath: String, questionNumber: Int): List<StoredAttempt> =
         reach { database -> database.query(
             "SELECT $ATTEMPT_COLUMNS WHERE a.visitor_id = ? AND a.topic_path = ? AND a.question_number = ? ORDER BY a.submitted_at, a.attempt_id",
             attemptRow, visitorId, topicPath, questionNumber) }
+
+    /** 시도 번호의 배열 하나로 한 번에 — 방문자 조건을 함께 건다(남의 시도는 빠진다) */
+    override fun answersOf(visitorId: Long, attemptIds: Collection<UUID>): List<StoredAttempt> {
+        if (attemptIds.isEmpty()) return emptyList()
+        return reach { database ->
+            database.execute(ConnectionCallback { connection ->
+                connection.prepareStatement("SELECT $ATTEMPT_COLUMNS WHERE a.visitor_id = ? AND a.attempt_id = ANY(?) ORDER BY a.submitted_at, a.attempt_id").use { statement ->
+                    statement.setLong(1, visitorId)
+                    statement.setArray(2, connection.createArrayOf("uuid", attemptIds.toTypedArray()))
+                    statement.executeQuery().use { result ->
+                        buildList { while (result.next()) add(attemptRow.mapRow(result, size)) }
+                    }
+                }
+            })
+        }
+    }
 
     /** 최근 것부터 [limit] 줄을 읽어 낸 시각 오름차순으로 돌려준다 */
     override fun recentAttemptsOf(visitorId: Long, limit: Int): List<AttemptSummary> =

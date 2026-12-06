@@ -92,8 +92,8 @@ data class LearningHistoryRecords(
 /** 방문자의 시도 하나 — [attempt] 는 없거나 남의 것이면 null */
 data class VisitorAttempt(val visitorId: Long, val attempt: StoredAttempt?)
 
-/** 진행을 아는 채팅이 읽는 것 — 그 주제의 시도(본문 없이)와 고른 질문들의 시도(답 본문 포함) */
-data class LearnerTopicRecords(val attempts: List<AttemptSummary>, val answers: List<StoredAttempt>)
+/** 진행을 아는 채팅이 읽는 것 — 시도 요약으로 세운 [plan] 과 그것이 고른 시도들(답 본문 포함) */
+data class LearnerTopicRead<T>(val plan: T, val answers: List<StoredAttempt>)
 
 /** 학습 경로의 상태가 읽는 것 — 질문 하나로 접은 시도와 지금 "읽음"인 주제 */
 data class LearningRecords(val questions: List<QuestionAttempts>, val readingMarks: List<ReadingMark>)
@@ -348,15 +348,16 @@ class StudyProgressService(
         readFor(requestId, presentedToken, "find attempt") { visitor -> VisitorAttempt(visitor.id, records.findAttempt(visitor.id, attemptId)) }
 
     /**
-     * 진행을 아는 채팅의 재료(⑩ S4 조각 3) — 한 번의 식별로 그 주제의 시도(본문 없이)와, [answerNumbers] 가 그 시도에서 고른 질문들의 시도(답 본문 포함 —
-     * 본문은 질문 하나 단위로만 읽는다, 명세 16). 방문자를 만들지 않는다
+     * 진행을 아는 채팅의 재료(⑩ S4 조각 3) — 한 번의 식별로 그 주제의 시도(본문 없이)를 읽고, [plan] 이 그것으로 고른 시도 번호들의 답 본문을 한 번의 조회로 읽는다
+     * (본문은 고른 시도의 것만 — 명세 16). [plan] 이 null 이면(재료를 더 읽지 못함) 본문을 읽지 않고 [LearnerTopicRead] 도 null. 방문자를 만들지 않는다
      */
-    fun learnerTopicRecords(
-        requestId: String, presentedToken: String?, topicPath: String, answerNumbers: (List<AttemptSummary>) -> Collection<Int>,
-    ): VisitorRead<LearnerTopicRecords> =
+    fun <T : Any> learnerTopicRecords(
+        requestId: String, presentedToken: String?, topicPath: String, plan: (List<AttemptSummary>) -> Pair<T, Collection<UUID>>?,
+    ): VisitorRead<LearnerTopicRead<T>?> =
         readFor(requestId, presentedToken, "list learner topic records") { visitor ->
-            val attempts = records.attemptsOfTopic(visitor.id, topicPath)
-            LearnerTopicRecords(attempts, answerNumbers(attempts).flatMap { number -> records.attemptsOfQuestion(visitor.id, topicPath, number) })
+            plan(records.attemptsOfTopic(visitor.id, topicPath))?.let { (planned, attemptIds) ->
+                LearnerTopicRead(planned, if (attemptIds.isEmpty()) emptyList() else records.answersOf(visitor.id, attemptIds))
+            }
         }
 
     /** 시도 번호들의 채점 의견(시도 번호 → 의견) — 소유는 부르는 쪽이 이미 본 번호만 넘긴다. 빈 목록이면 저장소에 닿지 않는다. DB 오류면 null(로그) */

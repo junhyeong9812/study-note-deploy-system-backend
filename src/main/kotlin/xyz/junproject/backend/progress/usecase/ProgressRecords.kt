@@ -122,6 +122,8 @@ interface ProgressRecords {
     fun attemptsOfTopic(visitorId: Long, topicPath: String): List<AttemptSummary>
     /** 이 방문자의 그 질문 하나의 시도 — 답 본문 포함(쓴 답의 본문은 질문 하나 단위로만 읽는다, 명세 16). 낸 시각 오름차순 */
     fun attemptsOfQuestion(visitorId: Long, topicPath: String, questionNumber: Int): List<StoredAttempt>
+    /** 이 방문자의 고른 시도들 — 답 본문 포함 · 한 번의 조회(진행을 아는 채팅의 "내 답" — 고른 것만 읽는다). 남의 시도 번호는 빠진다 */
+    fun answersOf(visitorId: Long, attemptIds: Collection<UUID>): List<StoredAttempt>
     /**
      * 이 방문자의 가장 최근 시도 [limit] 줄까지(명세 18.2 — 복습 목록의 읽는 줄 수 상한, 넘으면 최근 것부터).
      * 돌려주는 차례는 낸 시각 오름차순 — 답 본문 없이.

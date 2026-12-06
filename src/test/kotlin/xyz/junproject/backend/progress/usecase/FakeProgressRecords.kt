@@ -102,6 +102,15 @@ class FakeProgressRecords : ProgressRecords {
         return ownedBy(visitorId).filter { it.topicPath == topicPath && it.questionNumber == questionNumber }.sortedBy { it.submittedAt }
     }
 
+    /** 고른 시도 읽기가 받은 시도 번호들 — 진행 조각이 본문을 몇 개 읽는지 본다 */
+    val answerReads = mutableListOf<List<UUID>>()
+
+    override fun answersOf(visitorId: Long, attemptIds: Collection<UUID>): List<StoredAttempt> {
+        call("answersOf")
+        answerReads += attemptIds.toList()
+        return ownedBy(visitorId).filter { it.attemptId in attemptIds }.sortedBy { it.submittedAt }
+    }
+
     override fun recentAttemptsOf(visitorId: Long, limit: Int): List<AttemptSummary> {
         call("recentAttemptsOf")
         recentReadLimits += limit
