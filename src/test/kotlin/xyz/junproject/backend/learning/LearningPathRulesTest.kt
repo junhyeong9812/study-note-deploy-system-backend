@@ -233,11 +233,21 @@ class LearningPathRulesTest {
     }
 
     @Test
-    fun `가장 최근의 주제가 Part 0 이고 그 경로를 다 끝냈으면 resume 은 Part 0 의 다른 경로로 넘어가지 않는다`() {
+    fun `가장 최근의 주제가 Part 0 이고 그 경로를 다 끝냈으면 resume 은 Part 0 의 다음 경로로 넘어간다`() {
         val mvc = mockMvc()
         val (cookie, visitor) = knownVisitor()
         putAttempt(visitor, PROCESS, 1, minutes(1))
         completeTopic(visitor, "cs/math/01-sets", 10)          // Part 0 의 math — 다 끝남, 가장 최근
+
+        // 조각 2: 지금 경로가 병행 묶음 안이면 그 묶음의 뒤 경로가 후보다(선검증 6항 — 모든 병행 묶음에 한 규칙)
+        assertEquals(mapOf("path_id" to "cs/data-structure", "topic" to "cs/data-structure/01-array", "name" to "01-array"), data(mvc.paths(cookie))["resume"])
+    }
+
+    @Test
+    fun `Part 0 의 마지막 경로까지 끝냈으면 resume 은 같은 갈래의 병행이 아닌 첫 미완료 경로다`() {
+        val mvc = mockMvc()
+        val (cookie, visitor) = knownVisitor()
+        completeTopic(visitor, "cs/algorithm/01-sort", 10)     // Part 0 의 마지막 경로 algorithm — 다 끝남, 가장 최근
 
         assertEquals(mapOf("path_id" to "cs/architecture", "topic" to "cs/architecture/01-cpu", "name" to "01-cpu"), data(mvc.paths(cookie))["resume"])
     }

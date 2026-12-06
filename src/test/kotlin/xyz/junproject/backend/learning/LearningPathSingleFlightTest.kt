@@ -94,7 +94,8 @@ class LearningPathSingleFlightTest {
             }
             val counted = notes.readsAt.toList().groupingBy { it }.eachCount()
             // 주제마다 질문 · 정답 둘(요약만 있는 주제는 질문 파일 하나 — 없음)
-            assertEquals(topics.size * 2 + 1, notes.readsAt.size, "읽은 것: $counted")
+            // 조각 2: 요약만 있는 주제(03-reading)는 reading 주제라 git 으로 읽지 않는다 — 없음을 읽던 1회가 빠진다
+            assertEquals(topics.size * 2, notes.readsAt.size, "읽은 것: $counted")
             assertTrue(counted.values.all { it == 1 }, "같은 글을 두 번 읽었다: ${counted.filterValues { it > 1 }}")
         }
     }
