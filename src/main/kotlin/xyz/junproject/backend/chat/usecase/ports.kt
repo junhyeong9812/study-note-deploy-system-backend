@@ -87,6 +87,21 @@ interface ChatHistoryPort {
     fun deleteHistory(sessionId: String)
 }
 
+/**
+ * 진행을 아는 채팅(⑩ S4 조각 3 · T5a-2) — 그 글 · 그 방문자의 `[학습자의 진행]` 조각. 붙일 것이 없으면(쿠키 없음 · 모르는 방문자 · 퀴즈 주제의 정리 글이 아님 ·
+ * 진행을 읽지 못함) null — 그때 채팅의 프롬프트는 지금과 글자까지 같다. [visitorToken] 은 `study_visitor` 쿠키의 값 그대로(꼴은 받는 쪽이 본다)
+ */
+interface LearnerProgressPort {
+    fun fragmentFor(requestId: String, visitorToken: String, docPath: String): String?
+
+    companion object {
+        /** 진행을 모르는 곳 — 늘 null. 진행을 받지 않고 만든 [ChatService] 의 기본 */
+        val NONE: LearnerProgressPort = object : LearnerProgressPort {
+            override fun fragmentFor(requestId: String, visitorToken: String, docPath: String): String? = null
+        }
+    }
+}
+
 /** 방문자 한도의 계수가 답한 것 — 로그에는 [word](`visitor escalation: <word>` — 명세 불변식 7) */
 enum class VisitorQuotaResult(val word: String) {
     ALLOWED("allowed"), PER_ADDRESS_LIMIT("per_address_limit"), TOTAL_LIMIT("total_limit"), COUNTER_UNAVAILABLE("counter_unavailable"),

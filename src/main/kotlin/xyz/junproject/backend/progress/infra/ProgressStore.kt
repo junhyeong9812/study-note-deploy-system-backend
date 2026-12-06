@@ -10,8 +10,10 @@ import xyz.junproject.backend.progress.domain.Grade
 import xyz.junproject.backend.progress.usecase.AnswerSubmission
 import xyz.junproject.backend.progress.usecase.AttemptSummary
 import xyz.junproject.backend.progress.usecase.GradedQuestionAttempts
+import xyz.junproject.backend.progress.usecase.OpinionSource
 import xyz.junproject.backend.progress.usecase.ProgressRecords
 import xyz.junproject.backend.progress.usecase.QuestionAttempts
+import xyz.junproject.backend.progress.usecase.QuizOpinion
 import xyz.junproject.backend.progress.usecase.ReadingMark
 import xyz.junproject.backend.progress.usecase.ReadingMarkWrite
 import xyz.junproject.backend.progress.usecase.StoredAttempt
@@ -27,7 +29,7 @@ import java.time.ZoneOffset
 import java.util.UUID
 
 /**
- * PostgreSQL 저장소 — 표 study_visitor · quiz_attempt · quiz_grade · reading_mark(실습의 표 practice_submission · practice_baseline 도 여기서 만든다 — 쓰는 쪽은 PracticeStore).
+ * PostgreSQL 저장소 — 표 study_visitor · quiz_attempt · quiz_grade · reading_mark · quiz_opinion(실습의 표 practice_submission · practice_baseline 도 여기서 만든다 — 쓰는 쪽은 PracticeStore).
  * 표는 처음 닿을 때 만든다(만들기에 성공하기 전까지는 호출마다 다시 시도한다) — 뜬 직후의 미리 만들기는 설정이 부른다.
  * DB 에 닿지 못하면([couldNotConnect]) [unavailablePause] 동안은 DB 에 닿아 보지 않고 곧바로 실패한다(명세 15 · 16) — 요청마다 풀 대기(2초)를 치르지 않게.
  * 풀이 바닥나 기다리다 넘은 것 · SQL 오류는 그 요청만 실패한다(쉼을 걸지 않는다). 쉼은 흐른 시간([nanoTime])으로 잰다.
@@ -122,7 +124,34 @@ class ProgressStore(
             )
             """,
             "CREATE INDEX IF NOT EXISTS reading_mark_visitor_topic ON reading_mark (visitor_id, topic_path)",
+            // 채점 의견(⑩ S4 조각 3) — 시도 하나에 한 줄 · 넣기만 한다(처음 것이 남는다). 시도가 지워지면(내 기록 지우기 · 1년 삭제) 함께 지워진다.
+            // IF NOT EXISTS 라 이미 있는 DB 에도 다음 기동의 표 준비(또는 첫 사용)가 붙인다 — 다른 표는 건드리지 않는다
+            """
+            CREATE TABLE IF NOT EXISTS quiz_opinion (
+                attempt_id      UUID PRIMARY KEY REFERENCES quiz_attempt (attempt_id) ON DELETE CASCADE,
+                opinion         TEXT NOT NULL,
+                suggested_grade TEXT CHECK (suggested_grade IN ('CORRECT', 'PARTIAL', 'WRONG')),
+                source          TEXT NOT NULL CHECK (source IN ('local', 'claude')),
+                created_at      TIMESTAMPTZ NOT NULL
+            )
+            """,
         )
+
+        const val INSERT_OPINION = """
+            INSERT INTO quiz_opinion (attempt_id, opinion, suggested_grade, source, created_at)
+            VALUES (?, ?, ?, ?, ?) ON CONFLICT (attempt_id) DO NOTHING"""
+
+        const val OPINIONS = "SELECT attempt_id, opinion, suggested_grade, source, created_at FROM quiz_opinion WHERE attempt_id = ANY(?)"
+
+        val opinionRow = RowMapper { row, _ ->
+            QuizOpinion(
+                attemptId = row.getObject("attempt_id", UUID::class.java),
+                text = row.getString("opinion"),
+                suggestedGrade = row.getString("suggested_grade")?.let(Grade::valueOf),
+                source = OpinionSource.entries.single { it.word == row.getString("source") },
+                createdAt = row.getObject("created_at", OffsetDateTime::class.java).toInstant(),
+            )
+        }
 
         /** 주제마다 가장 나중의 표시(mark_id 의 차례) 가운데 "읽음"인 것 — 방문자 조건은 색인 (visitor_id, topic_path) 로 찾는다 */
         const val READING_MARKS = """
@@ -418,11 +447,27 @@ class ProgressStore(
             "SELECT $SUMMARY_COLUMNS WHERE a.visitor_id = ? AND a.topic_path = ? ORDER BY a.submitted_at, a.attempt_id",
             summaryRow, visitorId, topicPath) }
 
-    /** 답 본문을 읽는 것은 이 함수뿐이다 — 질문 하나 단위(명세 16) */
+    /** 답 본문은 질문 하나 단위(이것) · 시도 하나 · 고른 시도([answersOf])로만 읽는다(명세 16) */
     override fun attemptsOfQuestion(visitorId: Long, topicPath: String, questionNumber: Int): List<StoredAttempt> =
         reach { database -> database.query(
             "SELECT $ATTEMPT_COLUMNS WHERE a.visitor_id = ? AND a.topic_path = ? AND a.question_number = ? ORDER BY a.submitted_at, a.attempt_id",
             attemptRow, visitorId, topicPath, questionNumber) }
+
+    /** 시도 번호의 배열 하나로 한 번에 — 방문자 조건을 함께 건다(남의 시도는 빠진다) */
+    override fun answersOf(visitorId: Long, attemptIds: Collection<UUID>): List<StoredAttempt> {
+        if (attemptIds.isEmpty()) return emptyList()
+        return reach { database ->
+            database.execute(ConnectionCallback { connection ->
+                connection.prepareStatement("SELECT $ATTEMPT_COLUMNS WHERE a.visitor_id = ? AND a.attempt_id = ANY(?) ORDER BY a.submitted_at, a.attempt_id").use { statement ->
+                    statement.setLong(1, visitorId)
+                    statement.setArray(2, connection.createArrayOf("uuid", attemptIds.toTypedArray()))
+                    statement.executeQuery().use { result ->
+                        buildList { while (result.next()) add(attemptRow.mapRow(result, size)) }
+                    }
+                }
+            })
+        }
+    }
 
     /** 최근 것부터 [limit] 줄을 읽어 낸 시각 오름차순으로 돌려준다 */
     override fun recentAttemptsOf(visitorId: Long, limit: Int): List<AttemptSummary> =
@@ -540,4 +585,24 @@ class ProgressStore(
 
     override fun readingMarksOf(visitorId: Long): List<ReadingMark> =
         reach { database -> database.query(READING_MARKS.trimIndent(), readingMarkRow, visitorId) }
+
+    /** 같은 시도의 두 번째 넣기는 아무것도 하지 않는다(`ON CONFLICT DO NOTHING` — 고치는 SQL 이 없다) */
+    override fun recordOpinion(opinion: QuizOpinion): Boolean =
+        reach { database -> database.update(INSERT_OPINION.trimIndent(), opinion.attemptId, opinion.text, opinion.suggestedGrade?.name,
+            opinion.source.word, timestamp(opinion.createdAt)) == 1 }
+
+    /** 시도 번호의 배열 하나로 한 번에 읽는다 — 빈 목록이면 DB 에 닿지 않는다 */
+    override fun opinionsOf(attemptIds: Collection<UUID>): List<QuizOpinion> {
+        if (attemptIds.isEmpty()) return emptyList()
+        return reach { database ->
+            database.execute(ConnectionCallback { connection ->
+                connection.prepareStatement(OPINIONS).use { statement ->
+                    statement.setArray(1, connection.createArrayOf("uuid", attemptIds.toTypedArray()))
+                    statement.executeQuery().use { result ->
+                        buildList { while (result.next()) add(opinionRow.mapRow(result, size)) }
+                    }
+                }
+            })
+        }
+    }
 }

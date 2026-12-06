@@ -41,11 +41,12 @@ class QuizRevisitTest {
         assertEquals(2, data["number"])
         val expected = QuizContent.processSplit.answerOf(2)!!
         assertEquals(mapOf("number" to 2, "title" to expected.title, "text" to expected.text), data["correct_answer"])
+        // 조각 3: 다시 보기의 시도마다 opinion 칸이 늘 있다(의견이 없으면 null)
         assertEquals(listOf(
             mapOf("attempt_id" to first.toString(), "answer" to "첫 번째 내 답", "submitted_at" to "2026-11-24T01:00:00Z",
-                "grade" to "WRONG", "graded_at" to "2026-11-24T01:01:00Z"),
+                "grade" to "WRONG", "graded_at" to "2026-11-24T01:01:00Z", "opinion" to null),
             mapOf("attempt_id" to second.toString(), "answer" to "두 번째 내 답", "submitted_at" to "2026-11-25T01:00:00Z",
-                "grade" to null, "graded_at" to null),
+                "grade" to null, "graded_at" to null, "opinion" to null),
         ), entries(data, "attempts"))
         assertEquals(emptyList<Any>(), data["outdated_attempts"])
         val text = response.contentAsString

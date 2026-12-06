@@ -11,7 +11,8 @@ import java.util.UUID
 data class StoredReadingMark(val markId: Long, val visitorId: Long, val topicPath: String, val read: Boolean, val markedAt: Instant)
 
 /**
- * 메모리 저장소 — [ProgressRecords] 의 계약(같은 번호는 한 줄 · 첫 채점이 남음 · 남의 것은 null · 읽음 표시는 덧붙이기만 · 방문자를 지우면 그 표시도)을 그대로 흉내 낸다.
+ * 메모리 저장소 — [ProgressRecords] 의 계약(같은 번호는 한 줄 · 첫 채점이 남음 · 남의 것은 null · 읽음 표시는 덧붙이기만 · 방문자를 지우면 그 표시도 ·
+ * 의견은 시도마다 처음 것이 남고 방문자를 지우면 함께 사라짐)을 그대로 흉내 낸다.
  * [failing] 에 든 함수 이름은 DB 오류(DataAccessException)로 실패한다. 부른 것은 [calls] 에 남는다.
  */
 class FakeProgressRecords : ProgressRecords {
@@ -101,6 +102,15 @@ class FakeProgressRecords : ProgressRecords {
         return ownedBy(visitorId).filter { it.topicPath == topicPath && it.questionNumber == questionNumber }.sortedBy { it.submittedAt }
     }
 
+    /** 고른 시도 읽기가 받은 시도 번호들 — 진행 조각이 본문을 몇 개 읽는지 본다 */
+    val answerReads = mutableListOf<List<UUID>>()
+
+    override fun answersOf(visitorId: Long, attemptIds: Collection<UUID>): List<StoredAttempt> {
+        call("answersOf")
+        answerReads += attemptIds.toList()
+        return ownedBy(visitorId).filter { it.attemptId in attemptIds }.sortedBy { it.submittedAt }
+    }
+
     override fun recentAttemptsOf(visitorId: Long, limit: Int): List<AttemptSummary> {
         call("recentAttemptsOf")
         recentReadLimits += limit
@@ -150,7 +160,7 @@ class FakeProgressRecords : ProgressRecords {
     override fun deleteVisitor(visitorId: Long): Int {
         call("deleteVisitor")
         val owned = ownedBy(visitorId)
-        owned.forEach { attempts.remove(it.attemptId); attemptOwners.remove(it.attemptId) }
+        owned.forEach { attempts.remove(it.attemptId); attemptOwners.remove(it.attemptId); opinions.remove(it.attemptId) }
         synchronized(readingMarks) { readingMarks.removeIf { it.visitorId == visitorId } }
         visitorsByHash.entries.removeIf { it.value.id == visitorId }
         return owned.size
@@ -176,7 +186,7 @@ class FakeProgressRecords : ProgressRecords {
         if (purgeFailAtBatch == purgeLimits.size) throw DataAccessResourceFailureException("connection lost mid purge (fake)")
         val expired = visitorsByHash.values.filter { it.lastVisitOn.isBefore(cutoff) }.take(limit)
         expired.forEach { visitor ->
-            ownedBy(visitor.id).forEach { attempts.remove(it.attemptId); attemptOwners.remove(it.attemptId) }
+            ownedBy(visitor.id).forEach { attempts.remove(it.attemptId); attemptOwners.remove(it.attemptId); opinions.remove(it.attemptId) }
             synchronized(readingMarks) { readingMarks.removeIf { it.visitorId == visitor.id } }
             visitorsByHash.entries.removeIf { it.value.id == visitor.id }
         }
@@ -220,6 +230,20 @@ class FakeProgressRecords : ProgressRecords {
             readingMarks.filter { it.visitorId == visitorId }.groupBy { it.topicPath }.values.map { marks -> marks.maxBy { it.markId } }
                 .filter { it.read }.map { ReadingMark(it.topicPath, it.markedAt) }.sortedBy { it.topicPath }
         }
+    }
+
+    /** 채점 의견 — 시도 번호 → 의견(처음 넣은 것이 남는다). 의견은 모델을 부르는 스레드가 넣어 스레드에 안전한 표로 둔다 */
+    val opinions = java.util.concurrent.ConcurrentHashMap<UUID, QuizOpinion>()
+
+    override fun recordOpinion(opinion: QuizOpinion): Boolean {
+        call("recordOpinion")
+        if (!attempts.containsKey(opinion.attemptId)) throw DataAccessResourceFailureException("attempt gone before the opinion (fake)")
+        return opinions.putIfAbsent(opinion.attemptId, opinion) == null
+    }
+
+    override fun opinionsOf(attemptIds: Collection<UUID>): List<QuizOpinion> {
+        call("opinionsOf")
+        return attemptIds.mapNotNull { opinions[it] }
     }
 }
 
