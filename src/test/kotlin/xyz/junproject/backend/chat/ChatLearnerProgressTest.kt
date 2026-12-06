@@ -285,7 +285,10 @@ class ChatLearnerProgressTest {
         assertDone(chat(SUMMARY, sessionCookie(), cookie))
         assertTrue(lastSystem().contains(MARK))
 
-        assertEquals(setOf("chat:$SESSION:$SUMMARY"), fakes.redis.lists.keys, "대화 기록의 키가 바뀌었다")
+        // 채팅은 done 을 보낸 뒤에 기록을 쓴다 — 기록(질문 · 답 두 줄)이 생길 때까지 최대 2초 기다린 뒤 견준다
+        val waitUntil = System.currentTimeMillis() + 2_000
+        while (System.currentTimeMillis() < waitUntil && fakes.redis.lists.values.sumOf { it.size } < 2) Thread.sleep(10)
+        assertEquals(setOf("chat:$SESSION:$SUMMARY"), fakes.redis.lists.keys.toSet(), "대화 기록의 키가 바뀌었다")
         val stored = fakes.redis.lists.getValue("chat:$SESSION:$SUMMARY").joinToString("\n")
         assertFalse(stored.contains(MARK) || stored.contains("ANS-FOUR-WRONG-MARK"), "진행 조각을 대화 기록에 썼다: $stored")
         val messages = fakes.chatStream.messageLists.last()
