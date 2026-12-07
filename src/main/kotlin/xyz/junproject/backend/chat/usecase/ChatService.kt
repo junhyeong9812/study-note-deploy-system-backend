@@ -62,6 +62,8 @@ class ChatService(
         const val SECTION_CUT_NOTICE = "(절이 길어 뒤는 싣지 못했다)"
         /** 제목이 없는 절(`intro`)을 표지에 적는 이름 */
         const val UNTITLED_SECTION = "글의 머리"
+        /** 표지(문서 머리 · `[지금 보는 절: …]` · Claude 프롬프트의 한 줄)에 싣는 절 제목의 상한(코드 포인트) — 넘으면 자르고 `…` */
+        const val SECTION_TITLE_CODE_POINTS = 100
         val TTL: Duration = Duration.ofDays(7)
         /** 자동 넘김의 마감 — 요청을 받은 때부터(명세 §20.3) */
         val AUTO_ESCALATION_DEADLINE: Duration = Duration.ofSeconds(170)
@@ -165,8 +167,10 @@ class ChatService(
     /** 고른 절과 그 글의 절들 — [index] 가 고른 절의 자리 */
     private class ChosenSection(val sections: List<DocumentSection>, val index: Int) {
         val section: DocumentSection get() = sections[index]
-        /** 표지에 적는 제목 — 제목이 없는 절(`intro`)은 [UNTITLED_SECTION] */
-        val title: String get() = section.title.ifEmpty { UNTITLED_SECTION }
+        /** 표지에 적는 제목 — 제목이 없는 절(`intro`)은 [UNTITLED_SECTION] · 앞 [SECTION_TITLE_CODE_POINTS] 코드 포인트까지(넘으면 `…`) */
+        val title: String get() = section.title.ifEmpty { UNTITLED_SECTION }.let { title ->
+            if (codePointsOf(title) <= SECTION_TITLE_CODE_POINTS) title else takeCodePoints(title, SECTION_TITLE_CODE_POINTS) + "…"
+        }
     }
 
     /** 글에서 [sectionId] 의 절 — 없으면(글이 바뀌었다) WARN 한 줄(식별자의 앞 13자와 길이만)과 null(절을 고르지 않은 요청으로 답한다) */
@@ -194,9 +198,11 @@ class ChatService(
     private fun buildMessages(requestId: String, docPath: String, companionDocPath: String?,
                               historyItems: List<ChatMessage>, question: String, progressFragment: String? = null,
                               sectionId: String? = null): Pair<List<Map<String, String>>, String?> {
-        val document = try { source.readFile(docPath) } catch (_: Exception) { "" }
-        val chosen = chosenSectionOf(requestId, document, sectionId)
-        val system = if (chosen == null) wholeDocumentSystem(requestId, docPath, document, companionDocPath, question, progressFragment)
+        val document = try { source.readFile(docPath) } catch (_: Exception) { null }
+        // 글을 읽지 못했으면 절을 찾지 않는다(모르는 절로 남기지 않는다) — 빈 글로 답하는 것은 예전 그대로
+        if (document == null && sectionId != null) requestLog.log(requestId, "chat section not looked up: document unreadable", "warning")
+        val chosen = if (document == null) null else chosenSectionOf(requestId, document, sectionId)
+        val system = if (chosen == null) wholeDocumentSystem(requestId, docPath, document.orEmpty(), companionDocPath, question, progressFragment)
             else sectionSystem(requestId, docPath, chosen, companionDocPath, question, progressFragment)
         val history = if (system.usable < DOCUMENT_FLOOR_CODE_POINTS) emptyList()
             else historyWithin(historyItems, MESSAGE_CODE_POINTS - codePointsOf(system.content) - codePointsOf(question))
@@ -207,7 +213,10 @@ class ChatService(
         } to chosen?.section?.id
     }
 
-    /** 최근 [HISTORY_TURNS] 항목을 한 항목 [HISTORY_ITEM_CODE_POINTS] 까지로 줄여, 가장 최근 것부터 [room] 에 드는 데까지(시간순으로 돌려준다) */
+    /**
+     * 최근 [HISTORY_TURNS] 항목을 한 항목 [HISTORY_ITEM_CODE_POINTS] 까지로 줄여, 가장 최근 것부터 [room] 에 드는 데까지(시간순으로 돌려준다).
+     * 담은 묶음의 맨 앞이 답(assistant)이면 그 항목을 뺀다 — 기록은 늘 질문(user)으로 시작한다
+     */
     private fun historyWithin(historyItems: List<ChatMessage>, room: Int): List<ChatMessage> {
         var left = room
         val kept = ArrayDeque<ChatMessage>()
@@ -218,6 +227,7 @@ class ChatService(
             left -= length
             kept.addFirst(item.copy(content = content))
         }
+        if (kept.firstOrNull()?.role == "assistant") kept.removeFirst()
         return kept
     }
 

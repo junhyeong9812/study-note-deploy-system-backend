@@ -101,6 +101,8 @@ class ChatSectionBudgetTest {
         if (response.has("done")) {
             val waitUntil = System.currentTimeMillis() + 2_000
             while (System.currentTimeMillis() < waitUntil && fakes.redis.lists.values.sumOf { it.size } < before + 2) Thread.sleep(5)
+            // 기다림이 결함을 가리지 않게 — done 으로 끝난 채팅은 기록을 꼭 두 줄(질문 · 답) 더한다
+            assertEquals(before + 2, fakes.redis.lists.values.sumOf { it.size }, "done 으로 끝난 채팅이 기록을 두 줄 더하지 않았다")
         }
         return response
     }
@@ -393,7 +395,8 @@ class ChatSectionBudgetTest {
         SectionTestFakes.putHistory(PATH, history)
         assertDone(chat())
         val numbers = historyPart(lastMessages()).map { numberOf(it["content"].orEmpty()) }
-        assertEquals(listOf(6, 7, 8, 9), numbers, "큰 항목 앞의 기록을 실었거나(가운데가 빠짐) 뒤의 기록을 뺐다")
+        // 리뷰 반영: 기록은 user 로 시작한다 — 담긴 묶음 6 ~ 9 의 맨 앞(S6 · assistant)이 빠진다
+        assertEquals(listOf(7, 8, 9), numbers, "큰 항목 앞의 기록을 실었거나(가운데가 빠짐) 뒤의 기록을 뺐다")
     }
 
     @Test

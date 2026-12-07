@@ -18,8 +18,8 @@ data class DocumentSection(val id: String, val title: String, val parentTitle: S
 object DocumentSections {
     const val INTRO_ID = "intro"
 
-    /** 울타리를 여는 줄 — 들여쓰기 0 ~ 3칸 뒤의 ``` 또는 ~~~ 셋 이상 */
-    private val FENCE_OPENING = Regex("^ {0,3}(`{3,}|~{3,})")
+    /** 울타리를 여는 줄 — 들여쓰기 0 ~ 3칸 뒤의 ``` 또는 ~~~ 셋 이상(뒤의 글은 info) */
+    private val FENCE_OPENING = Regex("^ {0,3}(`{3,}|~{3,})(.*)$")
 
     private data class Head(val level: Int, val title: String, val start: Int)
 
@@ -35,7 +35,7 @@ object DocumentSections {
             if (openFence != null) {
                 if (closesFence(line, openFence)) fence = null
             } else {
-                val opening = FENCE_OPENING.find(line)?.groupValues?.get(1)
+                val opening = openingFenceOf(line)
                 if (opening != null) fence = opening else headOf(line, lineStart)?.let { heads += it }
             }
             lineStart = lineEnd
@@ -69,6 +69,13 @@ object DocumentSections {
         line.startsWith("### ") -> Head(3, line.removePrefix("### ").trim(), start)
         line.startsWith("## ") -> Head(2, line.removePrefix("## ").trim(), start)
         else -> null
+    }
+
+    /** 울타리를 여는 줄의 표지 — 백틱 울타리는 info 에 백틱이 없을 때만(CommonMark — "```code``` 은 인라인" 같은 줄은 울타리가 아니다) */
+    private fun openingFenceOf(line: String): String? {
+        val match = FENCE_OPENING.find(line) ?: return null
+        val (marker, info) = match.destructured
+        return if (marker[0] == '`' && info.contains('`')) null else marker
     }
 
     /** 여는 줄과 같은 글자로 같거나 더 긴 줄(들여쓰기 0 ~ 3칸 · 뒤의 빈칸만 허용)이 울타리를 닫는다 */
