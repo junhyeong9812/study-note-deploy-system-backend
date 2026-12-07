@@ -25,8 +25,12 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-/** [companion_doc_path]: 함께 보는 글(선택) — 프롬프트에 주 글 다음으로 싣는다. 기록의 키에는 들지 않는다 */
-data class ChatIn(val doc_path: String? = null, val question: String? = null, val companion_doc_path: String? = null)
+/**
+ * [companion_doc_path]: 함께 보는 글(선택) — 프롬프트에 주 글 다음으로 싣는다. 기록의 키에는 들지 않는다.
+ * [section_id]: 지금 보는 절(선택 — `GET /api/doc/sections` 의 `id`). 기록의 키에는 들지 않는다
+ */
+data class ChatIn(val doc_path: String? = null, val question: String? = null, val companion_doc_path: String? = null,
+                  val section_id: String? = null)
 
 /** 채팅 API — 세션 쿠키(id만, HttpOnly) 발급/검증은 여기(중앙 발급 규약). 스트림은 MVC 비동기. */
 @RestController
@@ -69,6 +73,9 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
     private fun companionOf(body: ChatIn, docPath: String): String? =
         body.companion_doc_path?.takeIf { it.isNotEmpty() && it != docPath }
 
+    /** 지금 보는 절 — 없음 · null · 꼴이 틀린 값(빈 글자 · 너무 긴 값 · 제어 글자 등)은 없는 것(null)으로 친다(거절하지 않는다 · 로그도 남기지 않는다) */
+    private fun sectionOf(body: ChatIn): String? = body.section_id?.takeIf { ChatService.isSectionId(it) }
+
     /** 클라이언트가 떠나 전송이 실패함 — 오류가 아니라 스트림을 접는 신호 */
     private class ClientGone(cause: Throwable) : RuntimeException(cause)
 
@@ -92,7 +99,8 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
         return if (accept?.contains(MediaType.TEXT_EVENT_STREAM_VALUE) == true) {
             // 주인은 스트림을 시작하기 전에 요청의 쿠키로 판정해 참/거짓만 넘긴다(서비스는 요청을 모른다)
             val owner = ownerJudge.judge(requestId, request).owner
-            chatEvents(requestId, sessionId, docPath, companionDocPath, question, response, owner, receivedAt, visitorAddressOf(request), visitorTokenOf(request))
+            chatEvents(requestId, sessionId, docPath, companionDocPath, question, response, owner, receivedAt, visitorAddressOf(request),
+                visitorTokenOf(request), sectionOf(body))
         } else chatPlainText(requestId, sessionId, docPath, companionDocPath, question, visitorTokenOf(request))   // 옛 계약의 글자 흐름은 넘기지 않는다
     }
 
@@ -107,7 +115,7 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
     /** SSE — 대기(queued)·시작·토큰·오류·완료를 이벤트로. 오류도 이벤트다(본문에 글자를 섞지 않는다). */
     private fun chatEvents(requestId: String, sessionId: String, docPath: String, companionDocPath: String?, question: String,
                            response: HttpServletResponse, owner: Boolean, receivedAt: java.time.Instant,
-                           visitorAddress: String?, visitorToken: String?): SseEmitter {
+                           visitorAddress: String?, visitorToken: String?, sectionId: String?): SseEmitter {
         // 브라우저가 떠난 걸 알게 되면 스트림 작업을 깨운다 — llm 읽기가 끊기며 대기 자리·생성 슬롯이 반납된다.
         // (토큰이 안 오는 구간에는 전송 실패로 알 기회가 keep-alive뿐이다)
         val streamWorker = AtomicReference<Thread>()
@@ -129,7 +137,9 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
             streamWorker.set(Thread.currentThread())
             if (clientGone.get()) Thread.currentThread().interrupt()   // 등록 전에 온 이탈 신호를 놓치지 않는다
             try {
-                chatService.chat(requestId, sessionId, docPath, question, owner, receivedAt, visitorAddress, companionDocPath, visitorToken, ::send)
+                // 절을 고르지 않은 요청은 지금의 부르기 그대로(절의 칸이 없는 부르기)
+                if (sectionId == null) chatService.chat(requestId, sessionId, docPath, question, owner, receivedAt, visitorAddress, companionDocPath, visitorToken, ::send)
+                else chatService.chat(requestId, sessionId, docPath, question, owner, receivedAt, visitorAddress, companionDocPath, visitorToken, sectionId, ::send)
                 emitter.complete()
             } catch (gone: ClientGone) {
                 // 던져진 예외가 llm 스트림을 닫는다 → llm이 대기 자리·생성 슬롯을 반납
@@ -211,7 +221,7 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
         }
         val sessionId = sessionOf(request, response)
         val result = try {
-            chatService.escalateAnswer(requestId, sessionId, docPath, question, companionDocPath, visitorTokenOf(request))
+            chatService.escalateAnswer(requestId, sessionId, docPath, question, companionDocPath, visitorTokenOf(request), sectionOf(body))
         } catch (error: IllegalStateException) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                 .body(Envelope.fail("escalate_unavailable", detail = "Claude 연결 설정 없음"))
