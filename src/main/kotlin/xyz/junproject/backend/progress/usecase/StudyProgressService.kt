@@ -89,6 +89,12 @@ data class LearningHistoryRecords(
     val readingMarks: List<ReadingMark>,
 )
 
+/** 방문자의 시도 하나 — [attempt] 는 없거나 남의 것이면 null */
+data class VisitorAttempt(val visitorId: Long, val attempt: StoredAttempt?)
+
+/** 진행을 아는 채팅이 읽는 것 — 시도 요약으로 세운 [plan] 과 그것이 고른 시도들(답 본문 포함) */
+data class LearnerTopicRead<T>(val plan: T, val answers: List<StoredAttempt>)
+
 /** 학습 경로의 상태가 읽는 것 — 질문 하나로 접은 시도와 지금 "읽음"인 주제 */
 data class LearningRecords(val questions: List<QuestionAttempts>, val readingMarks: List<ReadingMark>)
 
@@ -333,6 +339,46 @@ class StudyProgressService(
     /** 이 방문자의 그 시도(없거나 남의 것이면 null) — 이미 저장된 시도의 재전송을 판 확인보다 먼저 알아보는 데 쓴다(명세 20) */
     fun ownAttempt(requestId: String, presentedToken: String?, attemptId: UUID): VisitorRead<StoredAttempt?> =
         readFor(requestId, presentedToken, "find attempt") { visitor -> records.findAttempt(visitor.id, attemptId) }
+
+    /**
+     * 이 방문자의 그 시도와 방문자 번호(채점 의견 — 하루 한도를 방문자마다 센다). 시도가 없거나 남의 것이면 [VisitorAttempt.attempt] 가 null
+     * (없는 시도와 남의 시도는 같은 조회 한 번 — 가를 수 없다). 방문자를 만들지 않는다
+     */
+    fun visitorAttempt(requestId: String, presentedToken: String?, attemptId: UUID): VisitorRead<VisitorAttempt> =
+        readFor(requestId, presentedToken, "find attempt") { visitor -> VisitorAttempt(visitor.id, records.findAttempt(visitor.id, attemptId)) }
+
+    /**
+     * 진행을 아는 채팅의 재료(⑩ S4 조각 3) — 한 번의 식별로 그 주제의 시도(본문 없이)를 읽고, [plan] 이 그것으로 고른 시도 번호들의 답 본문을 한 번의 조회로 읽는다
+     * (본문은 고른 시도의 것만 — 명세 16). [plan] 이 null 이면(재료를 더 읽지 못함) 본문을 읽지 않고 [LearnerTopicRead] 도 null. 방문자를 만들지 않는다
+     */
+    fun <T : Any> learnerTopicRecords(
+        requestId: String, presentedToken: String?, topicPath: String, plan: (List<AttemptSummary>) -> Pair<T, Collection<UUID>>?,
+    ): VisitorRead<LearnerTopicRead<T>?> =
+        readFor(requestId, presentedToken, "list learner topic records") { visitor ->
+            plan(records.attemptsOfTopic(visitor.id, topicPath))?.let { (planned, attemptIds) ->
+                LearnerTopicRead(planned, if (attemptIds.isEmpty()) emptyList() else records.answersOf(visitor.id, attemptIds))
+            }
+        }
+
+    /** 시도 번호들의 채점 의견(시도 번호 → 의견) — 소유는 부르는 쪽이 이미 본 번호만 넘긴다. 빈 목록이면 저장소에 닿지 않는다. DB 오류면 null(로그) */
+    fun opinionsOf(requestId: String, attemptIds: Collection<UUID>): Map<UUID, QuizOpinion>? {
+        if (attemptIds.isEmpty()) return emptyMap()
+        return try {
+            records.opinionsOf(attemptIds).associateBy { it.attemptId }
+        } catch (error: DataAccessException) {
+            logStorageFailure(requestId, "list opinions", error)
+            null
+        }
+    }
+
+    /** 채점 의견을 한 번 넣는다 — 넣었으면 참, 이미 있었으면 거짓(처음 것이 남는다), DB 오류면 null(로그 — 글자는 싣지 않는다) */
+    fun recordOpinion(requestId: String, opinion: QuizOpinion): Boolean? =
+        try {
+            records.recordOpinion(opinion)
+        } catch (error: DataAccessException) {
+            logStorageFailure(requestId, "record opinion", error)
+            null
+        }
 
     /** 가장 최근 시도 [limit] 줄까지(본문 없이, 낸 시각 차례) — 복습 목록(명세 18.2) */
     fun recentAttempts(requestId: String, presentedToken: String?, limit: Int): VisitorRead<List<AttemptSummary>> =

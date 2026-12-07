@@ -13,6 +13,7 @@ import xyz.junproject.backend.progress.usecase.AttemptSummary
 import xyz.junproject.backend.progress.usecase.CountOutcome
 import xyz.junproject.backend.progress.usecase.DeleteOutcome
 import xyz.junproject.backend.progress.usecase.GradeOutcome
+import xyz.junproject.backend.progress.usecase.QuizOpinion
 import xyz.junproject.backend.progress.usecase.StoredAttempt
 import xyz.junproject.backend.progress.usecase.StudyProgressService
 import xyz.junproject.backend.progress.usecase.SubmitOutcome
@@ -81,13 +82,14 @@ data class AnswerResult(
     val correctAnswerUnavailable: Boolean = false,
 )
 
-/** 다시 보기 — [correctAnswer] 는 지금 질문의 시도가 있을 때만. 옛 질문의 시도는 [outdatedAttempts] 로 가른다 */
+/** 다시 보기 — [correctAnswer] 는 지금 질문의 시도가 있을 때만. 옛 질문의 시도는 [outdatedAttempts] 로 가른다. [opinions] = 두 목록의 시도 번호 → 채점 의견(없는 시도는 빠진다) */
 data class Revisit(
     val topic: String,
     val number: Int,
     val correctAnswer: QuizAnswer?,
     val attempts: List<StoredAttempt>,
     val outdatedAttempts: List<StoredAttempt>,
+    val opinions: Map<UUID, QuizOpinion> = emptyMap(),
 )
 
 data class ReviewItem(val topic: String, val question: QuizQuestion, val progress: QuestionProgress)
@@ -195,6 +197,9 @@ class QuizService(
         /** 실습 폴더(주제 폴더 안의 `practice/`)와 그 아래는 주제가 아니다 — 주제 경로는 폴더뿐이라 끝에 `/` 를 붙여 모든 마디를 폴더로 본다 */
         fun isTopicPath(value: String): Boolean = TOPIC_PATH.matches(value) && !PathGuard.isPracticePath("$value/")
 
+        /** 시도 번호 — 꼴(UUID 의 글자)이 맞으면 그 UUID, 아니면 null(채점 의견이 받는 값) */
+        fun attemptIdOf(value: String?): UUID? = value?.takeIf(ATTEMPT_ID::matches)?.let(UUID::fromString)
+
         /**
          * 지금 질문의 시도인가 — 시도의 질문 번호 · 질문 해시가 둘 다 같을 때만. 해시만으로 짝짓지 않는다(번호가 바뀐 같은 글은 옛 기록).
          * 질문 목록의 상태와 학습 경로의 주제 상태(질문 하나로 접은 시도)가 이 한 판정을 함께 쓴다
@@ -287,13 +292,41 @@ class QuizService(
      * 저장된 시도의 정답 — 그 시도의 판에서(읽을 수 없으면 지금 판에서) 같은 번호 · 같은 해시의 질문일 때만. 아니면 null.
      * 같은 시도 번호로 다시 보낸 경우(다른 질문이어도) 처음 저장된 시도의 정답을 싣는 데 쓴다.
      */
-    private fun answerOf(attempt: StoredAttempt): QuizAnswer? {
+    private fun answerOf(attempt: StoredAttempt): QuizAnswer? = questionAndAnswerOf(attempt)?.second
+
+    /** [answerOf] 와 같은 규칙으로 찾은 그 시도의 질문과 정답 — 채점 의견이 답을 낼 때 보인 것과 같은 조각을 쓴다 */
+    private fun questionAndAnswerOf(attempt: StoredAttempt): Pair<QuizQuestion, QuizAnswer>? {
         val content = topicForSha(attempt.contentSha, attempt.topicPath)?.second
         val split = content as? QuizSplitResult.Split ?: return null
         val question = split.questions.firstOrNull { it.number == attempt.questionNumber } ?: return null
         // 저장된 판을 못 읽어 지금 판으로 왔을 때 질문이 바뀌었으면 여기서 멈춘다 — 빼면 재전송에 답하지 않은 새 질문의 정답이 나간다
-        return if (question.hash == attempt.questionHash) split.answerOf(attempt.questionNumber) else null
+        if (question.hash != attempt.questionHash) return null
+        return split.answerOf(attempt.questionNumber)?.let { answer -> question to answer }
     }
+
+    /**
+     * 채점 의견의 재료(⑩ S4 조각 3) — 저장된 시도의 질문 글과 정답 조각. 답을 낸 응답에 실린 것과 같은 규칙(그 시도의 판, 읽지 못하면 지금 판에서
+     * 같은 번호 · 같은 해시일 때만)이고, 얻지 못하면 question_changed · 내용 장애면 content_unavailable
+     */
+    fun opinionMaterialOf(requestId: String, attempt: StoredAttempt): QuizOutcome<Pair<QuizQuestion, QuizAnswer>> =
+        try {
+            questionAndAnswerOf(attempt)?.let { QuizOutcome.Done(it) }
+                ?: rejected(requestId, "opinion", QuizRejection.QUESTION_CHANGED, "topic=${attempt.topicPath} question=${attempt.questionNumber}")
+        } catch (failure: ContentUnavailable) {
+            contentFailure(requestId, "opinion", "topic=${attempt.topicPath} question=${attempt.questionNumber}", failure)
+        }
+
+    /**
+     * 지금 판의 그 주제의 질문 — 주제 하나만 읽는다(쪼갠 결과의 기억을 함께 쓴다 · 판 전체의 계산이 아니다). 진행을 아는 채팅이 쓴다.
+     * 주제가 없거나 쪼갤 수 없거나 내용을 읽지 못하면 null(읽지 못한 것은 WARN 한 줄)
+     */
+    fun currentQuestionsOf(requestId: String, topic: String): List<QuizQuestion>? =
+        try {
+            (topicAt(currentHead(), topic) as? QuizSplitResult.Split)?.questions
+        } catch (failure: ContentUnavailable) {
+            requestLog.log(requestId, "quiz current questions content unavailable topic=$topic: ${failure.cause?.javaClass?.simpleName}", "warning")
+            null
+        }
 
     /** 저장된 시도의 정답과 "찾다 장애가 남" — 장애면 ERROR 로그를 남기고 정답 칸을 비운다(저장된 것은 그대로 돌려준다) */
     private fun storedAnswerOf(requestId: String, attempt: StoredAttempt): Pair<QuizAnswer?, Boolean> =
@@ -443,10 +476,12 @@ class QuizService(
             VisitorRead.StorageUnavailable -> return QuizOutcome.Rejected(QuizRejection.STORAGE_UNAVAILABLE)
         }
         if (attempts.isEmpty()) return QuizOutcome.Rejected(QuizRejection.NOT_ANSWERED)
+        // 두 목록의 시도 번호를 모아 한 번의 조회로 의견을 붙인다 — 이 방문자의 시도 번호만 넘긴다
+        val opinions = progress.opinionsOf(requestId, attempts.map { it.attemptId }) ?: return QuizOutcome.Rejected(QuizRejection.STORAGE_UNAVAILABLE)
         val (current, outdated) = attempts.partition { it.questionHash == question.hash }
         val correctAnswer = if (current.isNotEmpty()) split.answerOf(number) else null
-        requestLog.log(requestId, "quiz revisit topic=$topic question=$number attempts=${current.size} outdated=${outdated.size}")
-        return QuizOutcome.Done(Revisit(topic, number, correctAnswer, current, outdated))
+        requestLog.log(requestId, "quiz revisit topic=$topic question=$number attempts=${current.size} outdated=${outdated.size} opinions=${opinions.size}")
+        return QuizOutcome.Done(Revisit(topic, number, correctAnswer, current, outdated, opinions))
     }
 
     // ── 오늘 복습할 것 ──────────────────────────────────────
