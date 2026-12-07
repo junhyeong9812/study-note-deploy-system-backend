@@ -190,8 +190,9 @@ class ChatLearnerProgressTest {
     private fun lastSystem(): String =
         fakes.chatStream.messageLists.last().filter { it["role"] == "system" }.joinToString("\n") { it["content"].orEmpty() }
 
-    /** 지금의 꼴 — 글 하나(12,000자 안) */
-    private fun currentSystem(docPath: String): String = "$SYSTEM_GUIDE\n\n[문서: $docPath]\n${fakes.notes.current.getValue(docPath).take(12_000)}"
+    /** 지금의 꼴 — 글 하나(3,400자 안) */
+    // 조각 1(절 단위 질의): 로컬 모델의 글의 몫이 12,000자에서 3,400 코드 포인트로 줄었다
+    private fun currentSystem(docPath: String): String = "$SYSTEM_GUIDE\n\n[문서: $docPath]\n${fakes.notes.current.getValue(docPath).take(3_400)}"
 
     private fun fragmentOf(system: String): String {
         assertTrue(system.contains(MARK), "system 메시지에 $MARK 이 없다: $system")
@@ -318,7 +319,8 @@ class ChatLearnerProgressTest {
     }
 
     @Test
-    fun `긴 글에서도 글과 진행 조각의 합은 12000자 이하이고 system 메시지가 지금보다 길어지지 않는다`() {
+    // 조각 1(절 단위 질의): 글과 진행 조각의 합의 상한이 12,000자에서 3,400 코드 포인트로 줄었다
+    fun `긴 글에서도 글과 진행 조각의 합은 3400자 이하이고 system 메시지가 지금보다 길어지지 않는다`() {
         val longSummary = "BUDGET-DOC-START " + "ㄷ".repeat(20_000)
         val longCompanion = "BUDGET-COMPANION-START " + "ㅊ".repeat(20_000)
         install(extra = mapOf(SUMMARY to longSummary, "$ALPHA/2-summary.md" to longCompanion))
@@ -333,7 +335,7 @@ class ChatLearnerProgressTest {
             val with = lastSystem()
             val fragment = fragmentOf(with)
             val documents = with.substringBefore(MARK).count { it == 'ㄷ' || it == 'ㅊ' }
-            assertTrue(documents + fragment.length <= 12_000, "함께 보는 글 $companion: 글 $documents + 조각 ${fragment.length} > 12000")
+            assertTrue(documents + fragment.length <= 3_400, "함께 보는 글 $companion: 글 $documents + 조각 ${fragment.length} > 3400")
             assertTrue(with.length <= without.length, "함께 보는 글 $companion: system 이 길어졌다 ${with.length} > ${without.length}")
             assertTrue(with.contains("BUDGET-DOC-START"), "주 글을 다 뺐다")
         }

@@ -3,6 +3,8 @@ package xyz.junproject.backend.chat.usecase
 import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.stereotype.Service
 import tools.jackson.databind.ObjectMapper
+import xyz.junproject.backend.content.domain.DocumentSection
+import xyz.junproject.backend.content.domain.DocumentSections
 import xyz.junproject.backend.content.usecase.NoteSourcePort
 import xyz.junproject.backend.shared.infra.RequestLog
 import java.time.Duration
@@ -11,6 +13,7 @@ import java.time.Duration
  * 채팅 오케스트레이션 (chat-design):
  * 대화 상태의 정본 = Redis(chat:{session}:{path}, TTL 7일) · 문서의 정본 = git(경로만 받음)
  * 컨텍스트 = 문서 원문(system — 함께 보는 글이 있으면 그 다음에) + 최근 이력 N턴 + 새 질문
+ * 로컬 모델에 가는 메시지는 글자의 예산 안에서 만든다([buildMessages] — 절 단위 학습 프로세스 조각 1)
  */
 @Service
 class ChatService(
@@ -37,8 +40,30 @@ class ChatService(
         this(source, chatStream, escalate, redis, requestLog, objectMapper, java.time.Clock.systemUTC())
 
     companion object {
-        const val HISTORY_TURNS = 10          // 모델에 싣는 최근 항목 수 [구현 검증]
-        const val DOC_CONTEXT_CHARS = 12_000  // 문서 컨텍스트 상한(함께 보는 글이 있으면 두 글의 합) [구현 검증]
+        const val HISTORY_TURNS = 10          // 모델에 싣는 최근 항목 수의 상한 [구현 검증]
+        /**
+         * 로컬 모델에 가는 메시지의 글자 예산(코드 포인트) — 문맥 4,096 토큰 · 한글 산문 0.73 토큰/자의 측정(12-07)에서:
+         * 메시지 전체(system + 기록 + 질문) · 그 가운데 글의 몫(글 · 함께 보는 글 · 진행 조각 — 절을 고르면 목차 · 앞 절의 끝 · 절) ·
+         * 목차 · 앞 절의 끝 · 기록 한 항목 · 기록을 싣는 글의 몫의 바닥(쓸 수 있는 몫이 이 아래면 기록을 싣지 않는다)
+         */
+        const val MESSAGE_CODE_POINTS = 4_000
+        const val DOCUMENT_CODE_POINTS = 3_400
+        const val TABLE_OF_CONTENTS_CODE_POINTS = 600
+        const val PREVIOUS_END_CODE_POINTS = 300
+        const val HISTORY_ITEM_CODE_POINTS = 600
+        const val DOCUMENT_FLOOR_CODE_POINTS = 1_500
+        /** 로컬 모델의 지시 · 절을 고른 요청에서 지시에 더하는 한 줄 */
+        const val SYSTEM_GUIDE = "너는 공부 노트 위키의 문서 도우미다. 아래 문서를 근거로 한국어로 답한다. " +
+            "문서에 없는 내용은 추측하지 말고 문서에 없다고 말한다."
+        const val SECTION_GUIDE_LINE = "지금 보는 절을 먼저 근거로 삼고, 다른 절의 내용을 물으면 목차에서 그 절의 이름을 알려 준다."
+        const val TABLE_OF_CONTENTS_MARK = "[이 글의 목차]"
+        const val PREVIOUS_END_MARK = "[앞 절의 끝]"
+        /** 고른 절이 몫을 넘어 뒤를 잘랐을 때 붙이는 한 줄 */
+        const val SECTION_CUT_NOTICE = "(절이 길어 뒤는 싣지 못했다)"
+        /** 제목이 없는 절(`intro`)을 표지에 적는 이름 */
+        const val UNTITLED_SECTION = "글의 머리"
+        /** 표지(문서 머리 · `[지금 보는 절: …]` · Claude 프롬프트의 한 줄)에 싣는 절 제목의 상한(코드 포인트) — 넘으면 자르고 `…` */
+        const val SECTION_TITLE_CODE_POINTS = 100
         val TTL: Duration = Duration.ofDays(7)
         /** 자동 넘김의 마감 — 요청을 받은 때부터(명세 §20.3) */
         val AUTO_ESCALATION_DEADLINE: Duration = Duration.ofSeconds(170)
@@ -62,6 +87,23 @@ class ChatService(
         private val SESSION_ID = Regex("^[0-9a-f-]{36}$")
 
         fun isSessionId(value: String): Boolean = SESSION_ID.matches(value)
+
+        /** 절의 식별자의 꼴 — `intro` 또는 16진 8자(겹침 표시 `-<수>`) */
+        private val SECTION_ID = Regex("^(${DocumentSections.INTRO_ID}|[0-9a-f]{8}(-[1-9][0-9]{0,3})?)$")
+
+        fun isSectionId(value: String): Boolean = SECTION_ID.matches(value)
+
+        fun codePointsOf(text: String): Int = text.codePointCount(0, text.length)
+
+        /** 앞에서 [count] 코드 포인트까지 — 짝 글자를 가르지 않는다 */
+        fun takeCodePoints(text: String, count: Int): String =
+            if (count <= 0) "" else if (codePointsOf(text) <= count) text else text.substring(0, text.offsetByCodePoints(0, count))
+
+        /** 끝에서 [count] 코드 포인트 — 짝 글자를 가르지 않는다 */
+        fun takeLastCodePoints(text: String, count: Int): String {
+            val total = codePointsOf(text)
+            return if (count <= 0) "" else if (total <= count) text else text.substring(text.offsetByCodePoints(0, total - count))
+        }
 
         /**
          * 주 글 · 함께 보는 글의 글자 몫 — 합은 [limit] 이하. 각자 절반을 몫으로 받고, 한쪽이 몫보다 짧으면 남는 만큼 다른 쪽이 쓴다.
@@ -122,23 +164,151 @@ class ChatService(
     /** 글(들) 뒤에 붙는 진행 조각의 자리 — 없으면 빈 글자(지금의 꼴 그대로) */
     private fun progressPartOf(progressFragment: String?): String = if (progressFragment == null) "" else "\n\n$progressFragment"
 
-    /** 진행 조각이 있으면 그 몫(빈 줄 포함)만큼 글의 몫이 준다 — 글 + 조각의 합이 [DOC_CONTEXT_CHARS] 이하(system 메시지가 지금보다 길어지지 않는다) */
-    private fun buildMessages(requestId: String, docPath: String, companionDocPath: String?,
-                              historyItems: List<ChatMessage>, question: String, progressFragment: String? = null): List<Map<String, String>> {
-        val document = try { source.readFile(docPath) } catch (_: Exception) { "" }
-        val companion = companionDocPath?.let { readCompanion(requestId, it) }
-        val progressPart = progressPartOf(progressFragment)
-        val (documentShare, companionShare) = documentShares(document.length, companion?.length ?: 0, DOC_CONTEXT_CHARS - progressPart.length)
-        val companionPart = if (companion == null) "" else "\n\n[문서: $companionDocPath]\n${companion.take(companionShare)}"
-        val system = "너는 공부 노트 위키의 문서 도우미다. 아래 문서를 근거로 한국어로 답한다. " +
-            "문서에 없는 내용은 추측하지 말고 문서에 없다고 말한다.\n\n[문서: $docPath]\n${document.take(documentShare)}$companionPart$progressPart"
-        return buildList {
-            add(mapOf("role" to "system", "content" to system))
-            historyItems.takeLast(HISTORY_TURNS).forEach {
-                add(mapOf("role" to it.role, "content" to it.content))
-            }
-            add(mapOf("role" to "user", "content" to question))
+    /** 고른 절과 그 글의 절들 — [index] 가 고른 절의 자리 */
+    private class ChosenSection(val sections: List<DocumentSection>, val index: Int) {
+        val section: DocumentSection get() = sections[index]
+        /** 표지에 적는 제목 — 제목이 없는 절(`intro`)은 [UNTITLED_SECTION] · 앞 [SECTION_TITLE_CODE_POINTS] 코드 포인트까지(넘으면 `…`) */
+        val title: String get() = section.title.ifEmpty { UNTITLED_SECTION }.let { title ->
+            if (codePointsOf(title) <= SECTION_TITLE_CODE_POINTS) title else takeCodePoints(title, SECTION_TITLE_CODE_POINTS) + "…"
         }
+    }
+
+    /** 글에서 [sectionId] 의 절 — 없으면(글이 바뀌었다) WARN 한 줄(식별자의 앞 13자와 길이만)과 null(절을 고르지 않은 요청으로 답한다) */
+    private fun chosenSectionOf(requestId: String, document: String, sectionId: String?): ChosenSection? {
+        if (sectionId == null) return null
+        val sections = DocumentSections.of(document)
+        val index = sections.indexOfFirst { it.id == sectionId }
+        if (index < 0) {
+            requestLog.log(requestId, "chat section unknown: id=${sectionId.take(13)} length=${sectionId.length} — answered without a section", "warning")
+            return null
+        }
+        return ChosenSection(sections, index)
+    }
+
+    /** system 메시지와 그 요청의 쓸 수 있는 몫(4,000 − 지시와 문서 머리 − 질문 — 기록을 실을지 가르는 값) */
+    private class SystemMessage(val content: String, val usable: Int)
+
+    /**
+     * 로컬 모델에 가는 메시지 — 합이 [MESSAGE_CODE_POINTS] 이하(코드 포인트). 차례: 지시와 질문은 그대로 → 글의 몫(≤ [DOCUMENT_CODE_POINTS]) →
+     * 남는 몫에 기록을 최근 것부터 통째로(한 항목은 [HISTORY_ITEM_CODE_POINTS] 까지 · 들지 않으면 그 앞은 버린다 · [HISTORY_TURNS] 항목이 상한).
+     * 쓸 수 있는 몫이 [DOCUMENT_FLOOR_CODE_POINTS] 아래면(질문이 길다) 기록을 싣지 않는다.
+     * 절을 고르지 않았고 글이 짧고 기록이 짧으면 메시지는 예산을 두기 전과 글자까지 같다.
+     * 돌려주는 것 = (메시지, 그 글에서 찾은 절의 식별자 — 고르지 않았거나 찾지 못했으면 null)
+     */
+    private fun buildMessages(requestId: String, docPath: String, companionDocPath: String?,
+                              historyItems: List<ChatMessage>, question: String, progressFragment: String? = null,
+                              sectionId: String? = null): Pair<List<Map<String, String>>, String?> {
+        val document = try { source.readFile(docPath) } catch (_: Exception) { null }
+        // 글을 읽지 못했으면 절을 찾지 않는다(모르는 절로 남기지 않는다) — 빈 글로 답하는 것은 예전 그대로
+        if (document == null && sectionId != null) requestLog.log(requestId, "chat section not looked up: document unreadable", "warning")
+        val chosen = if (document == null) null else chosenSectionOf(requestId, document, sectionId)
+        val system = if (chosen == null) wholeDocumentSystem(requestId, docPath, document.orEmpty(), companionDocPath, question, progressFragment)
+            else sectionSystem(requestId, docPath, chosen, companionDocPath, question, progressFragment)
+        val history = if (system.usable < DOCUMENT_FLOOR_CODE_POINTS) emptyList()
+            else historyWithin(historyItems, MESSAGE_CODE_POINTS - codePointsOf(system.content) - codePointsOf(question))
+        return buildList {
+            add(mapOf("role" to "system", "content" to system.content))
+            history.forEach { add(mapOf("role" to it.role, "content" to it.content)) }
+            add(mapOf("role" to "user", "content" to question))
+        } to chosen?.section?.id
+    }
+
+    /**
+     * 최근 [HISTORY_TURNS] 항목을 한 항목 [HISTORY_ITEM_CODE_POINTS] 까지로 줄여, 가장 최근 것부터 [room] 에 드는 데까지(시간순으로 돌려준다).
+     * 담은 묶음의 맨 앞이 답(assistant)이면 그 항목을 뺀다 — 기록은 늘 질문(user)으로 시작한다
+     */
+    private fun historyWithin(historyItems: List<ChatMessage>, room: Int): List<ChatMessage> {
+        var left = room
+        val kept = ArrayDeque<ChatMessage>()
+        for (item in historyItems.takeLast(HISTORY_TURNS).asReversed()) {
+            val content = takeCodePoints(item.content, HISTORY_ITEM_CODE_POINTS)
+            val length = codePointsOf(content)
+            if (length > left) break             // 들지 않으면 그 앞은 버린다(가운데가 빠지지 않는다)
+            left -= length
+            kept.addFirst(item.copy(content = content))
+        }
+        if (kept.firstOrNull()?.role == "assistant") kept.removeFirst()
+        return kept
+    }
+
+    /**
+     * 절을 고르지 않은 요청 — 지금의 꼴(지시 · `[문서: 경로]` · 글의 앞부분 · 함께 보는 글 · 진행 조각).
+     * 글의 몫 = min([DOCUMENT_CODE_POINTS], 쓸 수 있는 몫) − 진행 조각 — 두 글이 [documentShares] 로 나눈다(코드 포인트).
+     * 진행 조각이 몫에 들지 않으면(질문이 아주 길다) 싣지 않는다
+     */
+    private fun wholeDocumentSystem(requestId: String, docPath: String, document: String, companionDocPath: String?,
+                                    question: String, progressFragment: String?): SystemMessage {
+        val companion = companionDocPath?.let { readCompanion(requestId, it) }
+        val head = "$SYSTEM_GUIDE\n\n[문서: $docPath]\n"
+        val companionHead = if (companion == null) "" else "\n\n[문서: $companionDocPath]\n"
+        val usable = MESSAGE_CODE_POINTS - codePointsOf(head) - codePointsOf(companionHead) - codePointsOf(question)
+        val budget = minOf(DOCUMENT_CODE_POINTS, usable).coerceAtLeast(0)
+        val progressPart = progressPartOf(progressFragment).takeIf { codePointsOf(it) <= budget }.orEmpty()
+        val (documentShare, companionShare) = documentShares(codePointsOf(document), codePointsOf(companion.orEmpty()), budget - codePointsOf(progressPart))
+        val companionPart = if (companion == null) "" else companionHead + takeCodePoints(companion, companionShare)
+        return SystemMessage(head + takeCodePoints(document, documentShare) + companionPart + progressPart, usable)
+    }
+
+    /**
+     * 절을 고른 요청 — 지시(+ 한 줄) · `[문서: 경로 — 지금 보는 절: 제목]` · 목차 · 앞 절의 끝 · `[지금 보는 절: 제목]` · 그 절의 글 · 함께 보는 글 · 진행 조각.
+     * 글의 몫(머리와 지금 보는 절의 표지를 뺀 나머지 전부) ≤ min([DOCUMENT_CODE_POINTS], 쓸 수 있는 몫) — 차례: 고른 절(목차 · 앞 절의 끝 포함) → 진행 조각 → 함께 보는 글
+     * (뒤의 것이 남는 몫을 쓴다 · 남는 몫이 없으면 싣지 않는다). 목차 · 앞 절의 끝은 고른 절의 몫(절의 길이와 글의 몫의 절반 가운데 작은 것)을 남기고 싣는다
+     */
+    private fun sectionSystem(requestId: String, docPath: String, chosen: ChosenSection, companionDocPath: String?,
+                              question: String, progressFragment: String?): SystemMessage {
+        val section = chosen.section
+        val head = "$SYSTEM_GUIDE $SECTION_GUIDE_LINE\n\n[문서: $docPath — 지금 보는 절: ${chosen.title}]\n"
+        val currentMark = "[지금 보는 절: ${chosen.title}]\n"
+        val usable = MESSAGE_CODE_POINTS - codePointsOf(head) - codePointsOf(currentMark) - codePointsOf(question)
+        val budget = minOf(DOCUMENT_CODE_POINTS, usable).coerceAtLeast(0)
+        val sectionText = section.markdown.trimEnd()
+        val sectionLength = codePointsOf(sectionText)
+
+        var left = budget - minOf(sectionLength, budget / 2)
+        val tableOfContents = labeledPart(TABLE_OF_CONTENTS_MARK,
+            tableOfContentsWithin(chosen.sections, minOf(TABLE_OF_CONTENTS_CODE_POINTS, left - codePointsOf(TABLE_OF_CONTENTS_MARK) - 2)))
+        left -= codePointsOf(tableOfContents)
+        val previousBody = chosen.sections.getOrNull(chosen.index - 1)?.let { DocumentSections.bodyOf(it).trim() }.orEmpty()
+        val previousEnd = labeledPart(PREVIOUS_END_MARK,
+            takeLastCodePoints(previousBody, minOf(PREVIOUS_END_CODE_POINTS, left - codePointsOf(PREVIOUS_END_MARK) - 2)).trim())
+
+        val sectionShare = budget - codePointsOf(tableOfContents) - codePointsOf(previousEnd)
+        val cutLine = "\n$SECTION_CUT_NOTICE"
+        val sectionPart = when {
+            sectionLength <= sectionShare -> sectionText
+            sectionShare > codePointsOf(cutLine) -> takeCodePoints(sectionText, sectionShare - codePointsOf(cutLine)) + cutLine
+            else -> takeCodePoints(sectionText, sectionShare)
+        }
+        left = budget - codePointsOf(tableOfContents) - codePointsOf(previousEnd) - codePointsOf(sectionPart)
+        val progressPart = progressPartOf(progressFragment).takeIf { codePointsOf(it) <= left }.orEmpty()
+        left -= codePointsOf(progressPart)
+        val companion = companionDocPath?.let { readCompanion(requestId, it) }
+        val companionHead = "\n\n[문서: $companionDocPath]\n"
+        val companionPart = if (companion == null || left <= codePointsOf(companionHead)) ""
+            else companionHead + takeCodePoints(companion, left - codePointsOf(companionHead))
+
+        val loaded = codePointsOf(tableOfContents) + codePointsOf(previousEnd) + codePointsOf(sectionPart) + codePointsOf(companionPart) + codePointsOf(progressPart)
+        requestLog.log(requestId, "chat section id=${section.id} title=${codePointsOf(section.title)}chars loaded=${loaded}codepoints section=${codePointsOf(sectionPart)}codepoints")
+        return SystemMessage(head + tableOfContents + previousEnd + currentMark + sectionPart + companionPart + progressPart, usable)
+    }
+
+    /** `<표지>\n<글>\n\n` — 글이 비면 표지도 싣지 않는다 */
+    private fun labeledPart(mark: String, text: String): String = if (text.isEmpty()) "" else "$mark\n$text\n\n"
+
+    /** 목차 — `intro` 밖의 절 제목(`###` 는 들여 쓴다)을 줄 단위로 [limit] 코드 포인트까지(첫 줄부터 넘으면 그 줄을 자른다) */
+    private fun tableOfContentsWithin(sections: List<DocumentSection>, limit: Int): String {
+        if (limit <= 0) return ""
+        val lines = sections.filter { it.level > 1 }.map { (if (it.level == 3) "  - " else "- ") + it.title }
+        val builder = StringBuilder()
+        for (line in lines) {
+            val next = if (builder.isEmpty()) line else "\n$line"
+            if (codePointsOf(builder.toString()) + codePointsOf(next) > limit) {
+                if (builder.isEmpty()) builder.append(takeCodePoints(line, limit))
+                break
+            }
+            builder.append(next)
+        }
+        return builder.toString()
     }
 
     /**
@@ -151,13 +321,15 @@ class ChatService(
      * 주인이거나 한도 안의 방문자면 Claude 로 넘긴다 — escalated → token → (truncated) → done, 거절이면 error(claude_*). 그 밖에는 LlmUnreachable 을 그대로 던진다.
      * [companionDocPath]: 함께 보는 글(컨트롤러가 검증한 값 · `docPath` 와 같으면 null 로 받는다) — 프롬프트에만 싣고 이력의 키는 [docPath] 그대로.
      * [visitorToken]: `study_visitor` 쿠키의 값(없으면 null) — 진행 조각에만 쓴다(이력의 키 · 요청의 꼴은 그대로)
+     * [sectionId]: 지금 보는 절(컨트롤러가 꼴을 본 값 · null 이면 절을 고르지 않은 요청) — 그 글에 없는 절이면 WARN 한 줄을 남기고
+     * 절을 고르지 않은 요청으로 답한다(자동 넘김의 프롬프트도 — 절은 한 요청에 한 번만 찾는다). 이력의 키 · 저장은 절과 상관없이 같다
      */
     fun chat(requestId: String, sessionId: String, docPath: String, question: String,
              owner: Boolean = false, receivedAt: java.time.Instant? = null,
              visitorAddress: String? = null, companionDocPath: String? = null, visitorToken: String? = null,
-             onEvent: (ChatEvent) -> Unit) {
+             sectionId: String? = null, onEvent: (ChatEvent) -> Unit) {
         val progressFragment = learnerProgressOf(requestId, visitorToken, docPath)
-        val messages = buildMessages(requestId, docPath, companionDocPath, history(sessionId, docPath), question, progressFragment)
+        val (messages, foundSectionId) = buildMessages(requestId, docPath, companionDocPath, history(sessionId, docPath), question, progressFragment, sectionId)
         val answer = StringBuilder()
         var completed = false
         var failure: String? = null
@@ -178,7 +350,7 @@ class ChatService(
                 if (!canAutoEscalate(unreachable, deadline)) throw unreachable
                 // 주인은 계수를 묻지 않는다 · 방문자는 센 뒤에 부른다(명세 불변식 2)
                 if (!owner && !visitorQuotaAllows(requestId, visitorAddress)) throw unreachable
-                escalateInStream(requestId, sessionId, docPath, companionDocPath, question, deadline, progressFragment, onEvent)
+                escalateInStream(requestId, sessionId, docPath, companionDocPath, question, deadline, progressFragment, foundSectionId, onEvent)
                 return
             }
         } finally {
@@ -215,9 +387,9 @@ class ChatService(
 
     /** 자동 넘김 — escalated → token → (truncated) → done, 거절이면 escalated → error(claude_*). Claude 의 답은 이력을 먼저 쓰고 보낸다 */
     private fun escalateInStream(requestId: String, sessionId: String, docPath: String, companionDocPath: String?, question: String,
-                                 deadline: java.time.Instant, progressFragment: String?, onEvent: (ChatEvent) -> Unit) {
+                                 deadline: java.time.Instant, progressFragment: String?, sectionId: String?, onEvent: (ChatEvent) -> Unit) {
         onEvent(ChatEvent.Escalated)
-        when (val result = askClaude(requestId, sessionId, docPath, companionDocPath, question, deadline, auto = true, progressFragment)) {
+        when (val result = askClaude(requestId, sessionId, docPath, companionDocPath, question, deadline, auto = true, progressFragment, sectionId)) {
             is EscalateResult.Answered -> {
                 onEvent(ChatEvent.Token(result.text))
                 if (result.truncated) onEvent(ChatEvent.Truncated)
@@ -229,13 +401,13 @@ class ChatService(
 
     /**
      * 단추 — 주인 판정 · 검증은 컨트롤러가 한 뒤. 기한 135초. 답이면 이력 두 줄(Claude 의 답에 source). 부를 곳이 없으면 IllegalStateException.
-     * [visitorToken]: `study_visitor` 쿠키의 값 — 진행 조각에만 쓴다
+     * [visitorToken]: `study_visitor` 쿠키의 값 — 진행 조각에만 쓴다. [sectionId]: 지금 보는 절(프롬프트에 그 한 줄만 더한다)
      */
     fun escalateAnswer(requestId: String, sessionId: String, docPath: String, question: String,
-                       companionDocPath: String? = null, visitorToken: String? = null): EscalateResult {
+                       companionDocPath: String? = null, visitorToken: String? = null, sectionId: String? = null): EscalateResult {
         check(escalate.available) { "claude escalation unavailable" }
         val progressFragment = learnerProgressOf(requestId, visitorToken, docPath)
-        return askClaude(requestId, sessionId, docPath, companionDocPath, question, clock.instant().plus(BUTTON_DEADLINE), auto = false, progressFragment)
+        return askClaude(requestId, sessionId, docPath, companionDocPath, question, clock.instant().plus(BUTTON_DEADLINE), auto = false, progressFragment, sectionId)
     }
 
     /**
@@ -265,7 +437,7 @@ class ChatService(
      * 답이면 질문 · 답(source=claude)을 이력에 쓴 뒤 돌려준다. 기다리는 동안 끊기면(InterruptedException) 그대로 올린다 — 이력을 쓰지 않는다
      */
     private fun askClaude(requestId: String, sessionId: String, docPath: String, companionDocPath: String?, question: String,
-                          deadline: java.time.Instant, auto: Boolean, progressFragment: String? = null): EscalateResult {
+                          deadline: java.time.Instant, auto: Boolean, progressFragment: String? = null, sectionId: String? = null): EscalateResult {
         val document = try {
             source.readFile(docPath)
         } catch (_: Exception) {
@@ -273,7 +445,8 @@ class ChatService(
             return EscalateResult.Refused(EscalateRefusal.UNAVAILABLE)
         }
         val companion = companionDocPath?.let { readCompanion(requestId, it) }
-        val prompt = promptOf(docPath, document, companionDocPath, companion, history(sessionId, docPath), question, progressFragment) ?: run {
+        val sectionTitle = chosenSectionOf(requestId, document, sectionId)?.title
+        val prompt = promptOf(docPath, document, companionDocPath, companion, history(sessionId, docPath), question, progressFragment, sectionTitle) ?: run {
             requestLog.log(requestId, "claude not run: prompt over $PROMPT_CHARS chars or not encodable auto=$auto", "error")
             return EscalateResult.Refused(EscalateRefusal.REJECTED)
         }
@@ -294,13 +467,14 @@ class ChatService(
     }
 
     /**
-     * 프롬프트 — 안내 · `[문서: 경로]` · 문서 · (`[문서: 함께 보는 글의 경로]` · 함께 보는 글) · (진행 조각) · `[이전 대화]` · 이력 · `[질문]` · 질문.
+     * 프롬프트 — 안내 · `[문서: 경로]` · (`[지금 보는 절: 제목]` — 절을 고른 요청) · 문서 · (`[문서: 함께 보는 글의 경로]` · 함께 보는 글) · (진행 조각) · `[이전 대화]` · 이력 · `[질문]` · 질문.
      * 글을 뺀 나머지를 먼저 만들고 글의 몫을 정한다: min([PROMPT_DOCUMENT_CHARS], [PROMPT_CHARS] − 나머지 − 글마다의 자름 표시) − 진행 조각의 몫 —
      * 함께 보는 글이 있으면 이 몫을 [documentShares] 로 나눈다(합이 이 몫 이하). 나머지만으로 넘치면 null(부르지 않는다).
+     * 절의 한 줄은 몫을 정한 뒤 더한다(글의 몫은 절을 고르지 않은 요청과 같다).
      * 실행 자리는 UTF-8 로 바꿀 수 없는 프롬프트를 거절한다 — 원래 글의 홀로 선 서로게이트는 U+FFFD 로 바꾸고, 자르는 끝은 짝 글자의 가운데를 피한다
      */
     private fun promptOf(docPath: String, document: String, companionDocPath: String?, companion: String?,
-                         historyItems: List<ChatMessage>, question: String, progressFragment: String? = null): String? {
+                         historyItems: List<ChatMessage>, question: String, progressFragment: String? = null, sectionTitle: String? = null): String? {
         val historyText = historyItems.takeLast(HISTORY_TURNS)
             .joinToString("\n") { "${encodable(it.role)}: ${takeWhole(encodable(it.content), 500)}" }
         val head = "$PROMPT_LEAD\n[문서: ${encodable(docPath)}]\n"
@@ -316,7 +490,8 @@ class ChatService(
         val (documentShare, companionShare) = documentShares(cleanDocument.length, cleanCompanion.length, documentsShare)
         fun partOf(text: String, share: Int) = if (text.length <= share) text else takeWhole(text, share) + cutLine
         val companionPart = if (companion == null) "" else companionHead + partOf(cleanCompanion, companionShare)
-        return (head + partOf(cleanDocument, documentShare) + companionPart + progressPart + tail).takeIf { it.length <= PROMPT_CHARS && strictlyEncodable(it) }
+        val sectionLine = sectionTitle?.let { "[지금 보는 절: ${encodable(it)}]\n" }.orEmpty()
+        return (head + sectionLine + partOf(cleanDocument, documentShare) + companionPart + progressPart + tail).takeIf { it.length <= PROMPT_CHARS && strictlyEncodable(it) }
     }
 
     /** 홀로 선 서로게이트(짝이 없는 반쪽)를 U+FFFD 로 — 그대로 실으면 UTF-8 로 바꿀 수 없다 */

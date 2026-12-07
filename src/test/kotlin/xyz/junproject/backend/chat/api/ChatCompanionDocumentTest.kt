@@ -37,7 +37,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * `POST /api/chat` · `POST /api/chat/escalate` 의 본문에 선택 칸 하나:
  * 1. 없거나 null 이면 요청 · 프롬프트 · 기록이 지금과 같다(글 하나).
  * 2. 있으면 `doc_path` 와 같은 검증(안전한 md 경로 · 숨김 아님) — 어긋나면 422 `invalid_request` · 글을 읽지 않고 모델을 부르지 않는다. `doc_path` 와 같으면 없는 것으로 친다.
- * 3. system 글에 `[문서: <경로>]` 머리와 함께 주 글 먼저 · 함께 보는 글 다음. 두 글 본문의 합은 12,000자 이하 — 각자 6,000 을 몫으로 받고 짧은 쪽의 남는 몫을 다른 쪽이 쓴다.
+ * 3. system 글에 `[문서: <경로>]` 머리와 함께 주 글 먼저 · 함께 보는 글 다음. 두 글 본문의 합은 3,400자 이하 — 각자 1,700 을 몫으로 받고 짧은 쪽의 남는 몫을 다른 쪽이 쓴다.
  * 4. 함께 보는 글을 읽지 못하면 빼고 주 글만으로 답한다.
  * 5. 기록의 키는 세션 × `doc_path`.
  * 6. Claude 넘김(단추 · 자동 넘김)의 프롬프트에도 같은 규칙으로 두 글이 실린다.
@@ -249,7 +249,8 @@ class ChatCompanionDocumentTest {
         assertTrue(mainAt >= 0 && mainAt < companionAt, "두 글이 차례대로 실리지 않았다: $system")
     }
 
-    // ---- 3: 두 글의 합은 12,000자 이하 · 각자 6,000 · 남는 몫은 다른 쪽이 ----
+    // ---- 3: 두 글의 합은 3,400자 이하 · 각자 1,700 · 남는 몫은 다른 쪽이 ----
+    // 조각 1(절 단위 질의): 로컬 모델의 글의 몫이 12,000자에서 3,400 코드 포인트로 줄었다 — 아래의 수는 그 몫의 절반(1,700)에서 나온다
 
     /** 주 글은 `X` 로만 · 함께 보는 글은 `Y` 로만 만들어 모델이 받은 글에서 센다(안내 · 경로 · 질문에는 두 글자가 없다) */
     private fun loadedCharacters(mainLength: Int, companionLength: Int): Pair<Int, Int> {
@@ -262,30 +263,30 @@ class ChatCompanionDocumentTest {
     }
 
     @Test
-    fun `두 글이 모두 길면 각자 6000자씩 싣고 합은 12000자다`() {
-        assertEquals(6_000 to 6_000, loadedCharacters(20_000, 20_000))
+    fun `두 글이 모두 길면 각자 1700자씩 싣고 합은 3400자다`() {
+        assertEquals(1_700 to 1_700, loadedCharacters(20_000, 20_000))
     }
 
     @Test
     fun `두 글이 모두 몫 안이면 둘 다 그대로 싣는다`() {
-        assertEquals(6_000 to 6_000, loadedCharacters(6_000, 6_000))
-        assertEquals(5_000 to 5_000, loadedCharacters(5_000, 5_000))
+        assertEquals(1_700 to 1_700, loadedCharacters(1_700, 1_700))
+        assertEquals(1_500 to 1_500, loadedCharacters(1_500, 1_500))
     }
 
     @Test
-    fun `몫을 한 글자 넘는 글은 남는 몫이 없으면 6000자로 잘린다`() {
-        assertEquals(6_000 to 6_000, loadedCharacters(6_001, 6_000))
-        assertEquals(6_000 to 6_000, loadedCharacters(6_000, 6_001))
+    fun `몫을 한 글자 넘는 글은 남는 몫이 없으면 1700자로 잘린다`() {
+        assertEquals(1_700 to 1_700, loadedCharacters(1_701, 1_700))
+        assertEquals(1_700 to 1_700, loadedCharacters(1_700, 1_701))
     }
 
     @Test
     fun `함께 보는 글이 짧으면 남는 몫을 주 글이 쓴다`() {
-        assertEquals(11_000 to 1_000, loadedCharacters(20_000, 1_000))
+        assertEquals(2_400 to 1_000, loadedCharacters(20_000, 1_000))
     }
 
     @Test
     fun `주 글이 짧으면 남는 몫을 함께 보는 글이 쓴다`() {
-        assertEquals(1_000 to 11_000, loadedCharacters(1_000, 20_000))
+        assertEquals(1_000 to 2_400, loadedCharacters(1_000, 20_000))
     }
 
     @Test
