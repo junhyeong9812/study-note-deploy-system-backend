@@ -45,6 +45,7 @@ import xyz.junproject.backend.quiz.opinion.SseReading.data
 import xyz.junproject.backend.quiz.opinion.SseReading.opinionRequest
 import xyz.junproject.backend.quiz.opinion.TopicAgentFakes.Companion.ADDRESS
 import xyz.junproject.backend.quiz.opinion.TopicAgentFakes.Companion.ADDRESS_HEADER
+import xyz.junproject.backend.quiz.usecase.QuizOpinionService
 import xyz.junproject.backend.shared.infra.RequestLog
 import java.net.ConnectException
 import java.time.Clock
@@ -294,7 +295,8 @@ class QuizOpinionApiTest {
     }
 
     @Test
-    fun `세 조각의 합은 6000자 이하이고 넘으면 정답 조각부터 자르며 답은 다 싣는다`() {
+    // 측정(12-07): 재료는 6,000 → 3,400 코드 포인트 · 답은 앞 2,400 까지만 싣는다
+    fun `세 조각의 합은 3400자 이하이고 넘으면 정답 조각부터 자르며 답은 앞 2400자를 싣는다`() {
         val (cookie, visitor) = fakes.knownVisitor()
         val longAnswer = MY_ANSWER_LETTER.toString().repeat(4_000)
 
@@ -302,19 +304,19 @@ class QuizOpinionApiTest {
         assertDone(opinion(shortQuestion, cookie))
         val first = sentText()
         val (questionChars, correctChars, answerChars) = listOf(QUESTION_LETTER, CORRECT_LETTER, MY_ANSWER_LETTER).map { letter -> first.count { it == letter } }
-        assertEquals(4_000, answerChars, "답을 잘랐다")
+        assertEquals(QuizOpinionService.ANSWER_PROMPT_CHARS, answerChars, "답의 앞 2400자가 아니다")
         assertEquals(200, questionChars, "짧은 질문을 잘랐다")
         assertTrue(correctChars in 1 until 10_000, "정답 조각을 자르지 않았거나 다 뺐다: $correctChars")
         assertTrue(first.contains("LONG-ANSWER-START"), "정답 조각의 앞을 잘랐다")
-        assertTrue(questionChars + correctChars + answerChars <= 6_000, "세 조각의 합이 6000 을 넘는다: ${questionChars + correctChars + answerChars}")
+        assertTrue(questionChars + correctChars + answerChars <= 3_400, "세 조각의 합이 3400 을 넘는다: ${questionChars + correctChars + answerChars}")
 
         fakes.chatStream.messageLists.clear()
         val longQuestion = attempt(visitor, topic = LONG_QUESTION_TOPIC, answer = longAnswer)
         assertDone(opinion(longQuestion, cookie))
         val second = sentText()
         val counts = listOf(QUESTION_LETTER, CORRECT_LETTER, MY_ANSWER_LETTER).map { letter -> second.count { it == letter } }
-        assertEquals(4_000, counts[2], "답을 잘랐다")
-        assertTrue(counts.sum() <= 6_000, "세 조각의 합이 6000 을 넘는다: $counts")
+        assertEquals(QuizOpinionService.ANSWER_PROMPT_CHARS, counts[2], "답의 앞 2400자가 아니다")
+        assertTrue(counts.sum() <= 3_400, "세 조각의 합이 3400 을 넘는다: $counts")
         assertTrue(second.contains("LONG-QUESTION-START"), "질문의 앞을 잘랐다")
         assertTrue(counts[0] < 3_000, "질문을 자르지 않았다: $counts")
         assertEquals(0, counts[1], "질문을 자르기 전에 정답 조각을 다 빼지 않았다(정답 조각 → 질문의 차례): $counts")
