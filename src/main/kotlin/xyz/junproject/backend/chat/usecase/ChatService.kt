@@ -188,11 +188,12 @@ class ChatService(
      * 로컬 모델에 가는 메시지 — 합이 [MESSAGE_CODE_POINTS] 이하(코드 포인트). 차례: 지시와 질문은 그대로 → 글의 몫(≤ [DOCUMENT_CODE_POINTS]) →
      * 남는 몫에 기록을 최근 것부터 통째로(한 항목은 [HISTORY_ITEM_CODE_POINTS] 까지 · 들지 않으면 그 앞은 버린다 · [HISTORY_TURNS] 항목이 상한).
      * 쓸 수 있는 몫이 [DOCUMENT_FLOOR_CODE_POINTS] 아래면(질문이 길다) 기록을 싣지 않는다.
-     * 절을 고르지 않았고 글이 짧고 기록이 짧으면 메시지는 예산을 두기 전과 글자까지 같다
+     * 절을 고르지 않았고 글이 짧고 기록이 짧으면 메시지는 예산을 두기 전과 글자까지 같다.
+     * 돌려주는 것 = (메시지, 그 글에서 찾은 절의 식별자 — 고르지 않았거나 찾지 못했으면 null)
      */
     private fun buildMessages(requestId: String, docPath: String, companionDocPath: String?,
                               historyItems: List<ChatMessage>, question: String, progressFragment: String? = null,
-                              sectionId: String? = null): List<Map<String, String>> {
+                              sectionId: String? = null): Pair<List<Map<String, String>>, String?> {
         val document = try { source.readFile(docPath) } catch (_: Exception) { "" }
         val chosen = chosenSectionOf(requestId, document, sectionId)
         val system = if (chosen == null) wholeDocumentSystem(requestId, docPath, document, companionDocPath, question, progressFragment)
@@ -203,7 +204,7 @@ class ChatService(
             add(mapOf("role" to "system", "content" to system.content))
             history.forEach { add(mapOf("role" to it.role, "content" to it.content)) }
             add(mapOf("role" to "user", "content" to question))
-        }
+        } to chosen?.section?.id
     }
 
     /** 최근 [HISTORY_TURNS] 항목을 한 항목 [HISTORY_ITEM_CODE_POINTS] 까지로 줄여, 가장 최근 것부터 [room] 에 드는 데까지(시간순으로 돌려준다) */
@@ -310,22 +311,15 @@ class ChatService(
      * 주인이거나 한도 안의 방문자면 Claude 로 넘긴다 — escalated → token → (truncated) → done, 거절이면 error(claude_*). 그 밖에는 LlmUnreachable 을 그대로 던진다.
      * [companionDocPath]: 함께 보는 글(컨트롤러가 검증한 값 · `docPath` 와 같으면 null 로 받는다) — 프롬프트에만 싣고 이력의 키는 [docPath] 그대로.
      * [visitorToken]: `study_visitor` 쿠키의 값(없으면 null) — 진행 조각에만 쓴다(이력의 키 · 요청의 꼴은 그대로)
+     * [sectionId]: 지금 보는 절(컨트롤러가 꼴을 본 값 · null 이면 절을 고르지 않은 요청) — 그 글에 없는 절이면 WARN 한 줄을 남기고
+     * 절을 고르지 않은 요청으로 답한다(자동 넘김의 프롬프트도 — 절은 한 요청에 한 번만 찾는다). 이력의 키 · 저장은 절과 상관없이 같다
      */
     fun chat(requestId: String, sessionId: String, docPath: String, question: String,
              owner: Boolean = false, receivedAt: java.time.Instant? = null,
              visitorAddress: String? = null, companionDocPath: String? = null, visitorToken: String? = null,
-             onEvent: (ChatEvent) -> Unit) =
-        chat(requestId, sessionId, docPath, question, owner, receivedAt, visitorAddress, companionDocPath, visitorToken, null, onEvent)
-
-    /**
-     * 지금 보는 절을 고른 채팅 — [sectionId]: 컨트롤러가 꼴을 본 절의 식별자(null 이면 절을 고르지 않은 요청).
-     * 그 글에 없는 절이면 WARN 한 줄을 남기고 절을 고르지 않은 요청으로 답한다. 이력의 키 · 저장은 절과 상관없이 같다
-     */
-    fun chat(requestId: String, sessionId: String, docPath: String, question: String,
-             owner: Boolean, receivedAt: java.time.Instant?, visitorAddress: String?, companionDocPath: String?, visitorToken: String?,
-             sectionId: String?, onEvent: (ChatEvent) -> Unit) {
+             sectionId: String? = null, onEvent: (ChatEvent) -> Unit) {
         val progressFragment = learnerProgressOf(requestId, visitorToken, docPath)
-        val messages = buildMessages(requestId, docPath, companionDocPath, history(sessionId, docPath), question, progressFragment, sectionId)
+        val (messages, foundSectionId) = buildMessages(requestId, docPath, companionDocPath, history(sessionId, docPath), question, progressFragment, sectionId)
         val answer = StringBuilder()
         var completed = false
         var failure: String? = null
@@ -346,7 +340,7 @@ class ChatService(
                 if (!canAutoEscalate(unreachable, deadline)) throw unreachable
                 // 주인은 계수를 묻지 않는다 · 방문자는 센 뒤에 부른다(명세 불변식 2)
                 if (!owner && !visitorQuotaAllows(requestId, visitorAddress)) throw unreachable
-                escalateInStream(requestId, sessionId, docPath, companionDocPath, question, deadline, progressFragment, sectionId, onEvent)
+                escalateInStream(requestId, sessionId, docPath, companionDocPath, question, deadline, progressFragment, foundSectionId, onEvent)
                 return
             }
         } finally {

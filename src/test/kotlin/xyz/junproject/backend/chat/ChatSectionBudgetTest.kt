@@ -88,7 +88,21 @@ class ChatSectionBudgetTest {
             if (visitor) add(SectionTestFakes.visitorCookie)
             if (owner) add(TopicAgentFakes.ownerCookie)
         }.toTypedArray()
-        return SectionTestFakes.chat(mockMvc, path, question, *cookies, sectionId = sectionId, companionDocPath = companion)
+        return recorded { SectionTestFakes.chat(mockMvc, path, question, *cookies, sectionId = sectionId, companionDocPath = companion) }
+    }
+
+    /**
+     * 채팅은 done 을 보낸 뒤에 기록을 쓴다 — done 으로 끝난 채팅은 그 기록(질문 · 답 두 줄)이 생길 때까지 최대 2초 기다린다
+     * (다음 단계의 `fakes.redis.clear()` 뒤에 늦은 기록이 끼어들거나, 기록을 읽는 동안 쓰이지 않게)
+     */
+    private fun recorded(send: () -> StreamedResponse): StreamedResponse {
+        val before = fakes.redis.lists.values.sumOf { it.size }
+        val response = send()
+        if (response.has("done")) {
+            val waitUntil = System.currentTimeMillis() + 2_000
+            while (System.currentTimeMillis() < waitUntil && fakes.redis.lists.values.sumOf { it.size } < before + 2) Thread.sleep(5)
+        }
+        return response
     }
 
     private fun assertDone(response: StreamedResponse) {
@@ -337,7 +351,8 @@ class ChatSectionBudgetTest {
         val system = systemOf(messages)
         assertTrue(system.contains("SECTION-END-MARK"), "고른 절이 잘렸다(함께 보는 글이 먼저 몫을 썼다)")
         assertFalse(system.contains(SECTION_CUT_NOTICE), "고른 절을 잘랐다")
-        assertEquals(2_000, system.count { it == '다' }, "고른 절의 글을 다 싣지 않았다")
+        // 지시문에도 '다'가 있다 — 지금 보는 절의 표지 뒤의 글에서만 센다
+        assertEquals(2_000, system.substringAfter("[지금 보는 절:").count { it == '다' }, "고른 절의 글을 다 싣지 않았다")
         val companionLetters = system.count { it == 'ㅊ' }
         assertTrue(2_000 + companionLetters <= DOCUMENT_BUDGET, "글의 몫이 3400 을 넘는다: 절 2000 + 함께 $companionLetters")
         assertTrue(messageCodePoints(messages) <= MESSAGE_BUDGET, "${messageCodePoints(messages)}")
@@ -417,12 +432,12 @@ class ChatSectionBudgetTest {
     @Test
     fun `모르는 section_id 는 절을 고르지 않은 요청과 같은 메시지로 답하고 WARN 을 남긴다`() {
         SectionTestFakes.install(mapOf(PATH to CHAT_DOC))
-        assertDone(SectionTestFakes.chat(mockMvc, PATH, QUESTION, sessionCookie, requestId = "req-section-plain"))
+        assertDone(recorded { SectionTestFakes.chat(mockMvc, PATH, QUESTION, sessionCookie, requestId = "req-section-plain") })
         val baseline = lastMessages()
         assertTrue(warningsOf("req-section-plain").isEmpty(), "대조: 절을 고르지 않은 요청에 WARN 이 있다: ${warningsOf("req-section-plain")}")
 
         fakes.redis.clear()
-        assertDone(SectionTestFakes.chat(mockMvc, PATH, QUESTION, sessionCookie, sectionId = "deadbeef", requestId = "req-section-unknown"))
+        assertDone(recorded { SectionTestFakes.chat(mockMvc, PATH, QUESTION, sessionCookie, sectionId = "deadbeef", requestId = "req-section-unknown") })
         assertEquals(baseline, lastMessages(), "모르는 절의 메시지가 절을 고르지 않은 요청과 다르다")
         assertTrue(warningsOf("req-section-unknown").isNotEmpty(), "모르는 절에 WARN 이 없다: ${logs.lines.takeLast(5)}")
     }
@@ -491,7 +506,8 @@ class ChatSectionBudgetTest {
         SectionTestFakes.install(mapOf(PATH to CHAT_DOC))
         assertDone(chat(question = "첫 질문", sectionId = sectionId("둘째 절")))
         assertDone(chat(question = "둘째 질문", sectionId = sectionId("셋째 절")))
-        val chatKeys = fakes.redis.lists.keys.filter { it.startsWith("chat:") }
+        // 채팅의 기록은 done 뒤에 쓰인다 — chat() 이 그 기록이 생길 때까지 기다린 뒤 돌아온다([recorded])
+        val chatKeys = fakes.redis.lists.keys.toList().filter { it.startsWith("chat:") }
         assertEquals(listOf("chat:$SESSION:$PATH"), chatKeys, "기록의 키가 글 하나가 아니다")
         val stored = fakes.redis.lists.getValue("chat:$SESSION:$PATH").map {
             @Suppress("UNCHECKED_CAST")
