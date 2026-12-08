@@ -571,7 +571,8 @@ class StudyProgressService(
             VisitorLookup.Unavailable -> return GradeOutcome.StorageUnavailable
         }
         return try {
-            if (records.studyAttemptOf(visitor.id, attemptId) != null) {
+            // 학습 흐름(round 와 상관없이) · 복습의 시도는 그 흐름에서만 채점한다(S4 고침 2 의 6)
+            if (records.isStudyFlowAttempt(visitor.id, attemptId)) {
                 requestLog.log(requestId, "progress grade rejected(study attempt)", "warning")
                 return GradeOutcome.StudyAttempt
             }

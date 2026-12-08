@@ -238,9 +238,12 @@ class ProgressStore(
             CREATE TABLE IF NOT EXISTS review_attempt (
                 attempt_id   UUID PRIMARY KEY REFERENCES quiz_attempt (attempt_id) ON DELETE CASCADE,
                 variant      INT,
-                submitted_at TIMESTAMPTZ NOT NULL
+                submitted_at TIMESTAMPTZ NOT NULL,
+                give_up_id   UUID UNIQUE
             )
             """,
+            // 채점 대기 중 포기한 요청의 번호(S4 고침 2 의 3) — 위의 표를 먼저 만든 DB 에도
+            "ALTER TABLE review_attempt ADD COLUMN IF NOT EXISTS give_up_id UUID UNIQUE",
         )
 
         /**
@@ -384,15 +387,18 @@ class ProgressStore(
          */
         fun readReviewRecords(connection: Connection, visitorId: Long, dayStart: Instant, dayEnd: Instant): ReviewRecords {
             val attempts = connection.prepareStatement(
-                "SELECT a.attempt_id, a.topic_path, a.question_number, a.question_hash, a.answer, a.content_sha, r.variant, r.submitted_at, " +
+                "SELECT a.attempt_id, a.topic_path, a.question_number, a.question_hash, a.answer, a.content_sha, r.variant, r.submitted_at, r.give_up_id, " +
                     "g.grade, g.graded_at, s.attempt_id IS NOT NULL AS staged, s.element_count FROM review_attempt r " +
                     "JOIN quiz_attempt a ON a.attempt_id = r.attempt_id LEFT JOIN quiz_grade g ON g.attempt_id = r.attempt_id " +
                     "LEFT JOIN study_attempt s ON s.attempt_id = r.attempt_id " +
-                    "WHERE a.visitor_id = ? AND ((r.submitted_at >= ? AND r.submitted_at < ?) OR g.attempt_id IS NULL) ORDER BY r.submitted_at, a.attempt_id",
+                    "WHERE a.visitor_id = ? AND ((r.submitted_at >= ? AND r.submitted_at < ?) OR g.attempt_id IS NULL OR (g.graded_at >= ? AND g.graded_at < ?)) " +
+                    "ORDER BY r.submitted_at, a.attempt_id",
             ).use { statement ->
                 statement.setLong(1, visitorId)
                 statement.setObject(2, timestamp(dayStart))
                 statement.setObject(3, timestamp(dayEnd))
+                statement.setObject(4, timestamp(dayStart))
+                statement.setObject(5, timestamp(dayEnd))
                 statement.executeQuery().use { result ->
                     buildList {
                         while (result.next()) add(ReviewAttemptRecord(
@@ -408,6 +414,7 @@ class ProgressStore(
                             gradedAt = result.getObject("graded_at", OffsetDateTime::class.java)?.toInstant(),
                             staged = result.getBoolean("staged"),
                             elementCount = (result.getObject("element_count") as Number?)?.toInt(),
+                            giveUpId = result.getObject("give_up_id", UUID::class.java),
                         ))
                     }
                 }
@@ -1059,6 +1066,11 @@ class ProgressStore(
             }
         }) }
 
+    override fun isStudyFlowAttempt(visitorId: Long, attemptId: UUID): Boolean = reach { database ->
+        database.queryForObject("SELECT EXISTS (SELECT 1 FROM quiz_attempt a $VISIBILITY_JOIN WHERE a.attempt_id = ? AND a.visitor_id = ? " +
+            "AND (s.attempt_id IS NOT NULL OR r.attempt_id IS NOT NULL))", Boolean::class.java, attemptId, visitorId) == true
+    }
+
     override fun reviewRecordsOf(visitorId: Long, dayStart: Instant, dayEnd: Instant): ReviewRecords =
         reach { database -> database.execute(ConnectionCallback { connection -> readReviewRecords(connection, visitorId, dayStart, dayEnd) }) }
 
@@ -1126,6 +1138,28 @@ class ProgressStore(
         }
 
         override fun reviewRecords(dayStart: Instant, dayEnd: Instant): ReviewRecords = readReviewRecords(connection, visitorId, dayStart, dayEnd)
+
+        override fun giveUpReviewAttempt(attemptId: UUID, giveUpId: UUID, gradedAt: Instant) {
+            insertGrade(attemptId, Grade.WRONG, gradedAt)
+            connection.prepareStatement("UPDATE review_attempt SET give_up_id = ? WHERE attempt_id = ?").use { statement ->
+                statement.setObject(1, giveUpId)
+                statement.setObject(2, attemptId)
+                check(statement.executeUpdate() == 1) { "review_attempt missing for the give up" }
+            }
+        }
+
+        override fun reviewGiveUpOwner(giveUpId: UUID): StudyRowOwner? = ownerOf(connection,
+            "SELECT a.visitor_id, a.topic_path, a.question_number, false, true FROM review_attempt r JOIN quiz_attempt a ON a.attempt_id = r.attempt_id " +
+                "WHERE r.give_up_id = ?", giveUpId)
+
+        override fun questionAttempts(topicPath: String, questionNumber: Int): List<AttemptSummary> =
+            connection.prepareStatement("SELECT $SUMMARY_COLUMNS WHERE a.visitor_id = ? AND a.topic_path = ? AND a.question_number = ? AND $VISIBLE " +
+                "ORDER BY a.submitted_at, a.attempt_id").use { statement ->
+                statement.setLong(1, visitorId)
+                statement.setString(2, topicPath)
+                statement.setInt(3, questionNumber)
+                statement.executeQuery().use { result -> buildList { var index = 0; while (result.next()) add(summaryRow.mapRow(result, index++)!!) } }
+            }
 
         override fun insertReviewAttempt(attempt: NewReviewAttempt) {
             val submission = attempt.submission

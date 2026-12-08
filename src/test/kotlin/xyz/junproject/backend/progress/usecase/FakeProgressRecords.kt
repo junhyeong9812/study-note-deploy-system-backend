@@ -16,8 +16,8 @@ data class StoredReadingMark(val markId: Long, val visitorId: Long, val topicPat
 data class StoredStudyAttempt(val kind: StudyAttemptKind, val ordinal: Int, val hintsUsed: Int, val studySha: String, val elementCount: Int?,
                               val submittedAt: Instant, val round: String = "learn")
 
-/** 가짜 저장소의 복습 시도 칸(표의 review_attempt — S4) */
-data class StoredReviewAttempt(val variant: Int?, val submittedAt: Instant)
+/** 가짜 저장소의 복습 시도 칸(표의 review_attempt — S4) — [giveUpId] = 채점 대기 중 포기한 요청의 번호(고침 2 의 3) */
+data class StoredReviewAttempt(val variant: Int?, val submittedAt: Instant, val giveUpId: UUID? = null)
 
 /**
  * 메모리 저장소 — [ProgressRecords] 의 계약(같은 번호는 한 줄 · 첫 채점이 남음 · 남의 것은 null · 읽음 표시는 덧붙이기만 · 방문자를 지우면 그 표시도 ·
@@ -389,13 +389,20 @@ class FakeProgressRecords : ProgressRecords {
             val stored = attempts.getValue(id)
             val study = studyAttempts[id]
             ReviewAttemptRecord(id, stored.topicPath, stored.questionNumber, stored.questionHash, stored.answer, stored.contentSha, review.variant,
-                review.submittedAt, stored.grade, stored.gradedAt, study != null, study?.elementCount)
+                review.submittedAt, stored.grade, stored.gradedAt, study != null, study?.elementCount, review.giveUpId)
         }
-        val picked = owned.filter { (!it.submittedAt.isBefore(dayStart) && it.submittedAt.isBefore(dayEnd)) || it.grade == null }
+        fun within(at: Instant?) = at != null && !at.isBefore(dayStart) && at.isBefore(dayEnd)
+        val picked = owned.filter { within(it.submittedAt) || it.grade == null || within(it.gradedAt) }
             .sortedWith(compareBy({ it.submittedAt }, { it.attemptId.toString() }))
         val ids = picked.map { it.attemptId }.toSet()
         return ReviewRecords(picked, studyChecks.filter { it.attemptId in ids }.sortedWith(compareBy({ it.attemptId.toString() }, { it.source.word }, { it.elementNo })),
             owned.filter { it.grade != null }.groupingBy { it.key }.eachCount())
+    }
+
+    /** 저장소의 isStudyFlowAttempt — 학습 시도(round 와 상관없이) 또는 복습 시도 */
+    override fun isStudyFlowAttempt(visitorId: Long, attemptId: UUID): Boolean {
+        call("isStudyFlowAttempt")
+        return synchronized(studyPredictions) { attemptOwners[attemptId] == visitorId && (attemptId in studyAttempts || attemptId in reviewAttempts) }
     }
 
     override fun reviewRecordsOf(visitorId: Long, dayStart: Instant, dayEnd: Instant): ReviewRecords {
@@ -481,6 +488,24 @@ class FakeProgressRecords : ProgressRecords {
         }
 
         override fun reviewRecords(dayStart: Instant, dayEnd: Instant): ReviewRecords = reviewRecordsLocked(visitorId, dayStart, dayEnd)
+
+        /** 대기 시도에 틀림 + 포기 번호(표의 give_up_id — UNIQUE) */
+        override fun giveUpReviewAttempt(attemptId: UUID, giveUpId: UUID, gradedAt: Instant) {
+            if (reviewAttempts.values.any { it.giveUpId == giveUpId }) throw DuplicateKeyException("review_attempt give_up_id taken (fake)")
+            val review = reviewAttempts[attemptId] ?: throw DataIntegrityViolationException("review_attempt missing for the give up (fake)")
+            insertGrade(attemptId, Grade.WRONG, gradedAt)
+            reviewAttempts[attemptId] = review.copy(giveUpId = giveUpId)
+            undo += { reviewAttempts[attemptId]?.let { reviewAttempts[attemptId] = it.copy(giveUpId = null) } }
+        }
+
+        override fun reviewGiveUpOwner(giveUpId: UUID): StudyRowOwner? =
+            reviewAttempts.entries.firstOrNull { it.value.giveUpId == giveUpId }?.let { (attemptId, _) ->
+                val stored = attempts.getValue(attemptId)
+                StudyRowOwner(attemptOwners.getValue(attemptId), stored.topicPath, stored.questionNumber, study = false, review = true)
+            }
+
+        override fun questionAttempts(topicPath: String, questionNumber: Int): List<AttemptSummary> =
+            visibleOf(visitorId).filter { it.topicPath == topicPath && it.questionNumber == questionNumber }.sortedBy { it.submittedAt }.map(::visibleSummaryOf)
 
         /** 시도 줄 + 복습 칸(+ 단계 주제면 round review 의 학습 시도 칸) + 채점이 있으면 채점(낸 시각에) */
         override fun insertReviewAttempt(attempt: NewReviewAttempt) {

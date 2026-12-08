@@ -131,7 +131,7 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 | `POST /api/study/connections` `{connection_id, topic, texts:[…]}` | 통합이 CONNECT 일 때만 · 연결 쓰기의 수만큼 칸마다 공백을 뺀 10 ~ 4,000자 · 하루 300 줄 |
 
 - **표**(덧붙이기만 — `CREATE TABLE IF NOT EXISTS`): `study_attempt`(학습 시도 — `quiz_attempt` 의 줄에 붙는다 · kind · ordinal · hints_used · study_sha · element_count) · `study_hint` · `study_element_check`(Claude 의 제안 · 학습자의 확정 · 요소 0 은 표지 줄) · `study_connection`. 방문자 · 시도를 지우면 CASCADE 로 함께 지워진다.
-- **위키와의 경계**: 학습 흐름의 질문 상태는 학습 시도로만 센다. `POST /api/quiz/grades` 는 학습 시도를 409 `study_attempt` 로 거절한다. 확정 전의 학습 시도는 질문 상태 · 복습 · 다시 보기 · 히스토리에서 빠지고, 확정 · 포기된 시도는 위키의 시도처럼 보인다 — 힌트를 쓴 · 포기한 · 둘째 시도의 맞음은 복습 단계를 올리지 않고 1일 단계로 돌린다.
+- **위키와의 경계**: 학습 흐름의 질문 상태는 학습 시도로만 센다. `POST /api/quiz/grades` 는 학습 · 복습 시도를 409 `study_attempt` 로 거절한다. 확정 전의 학습 시도는 질문 상태 · 복습 · 다시 보기 · 히스토리에서 빠지고, 확정 · 포기된 시도는 위키의 시도처럼 보인다 — 힌트를 쓴 · 포기한 · 둘째 시도의 맞음은 복습 단계를 올리지 않고 1일 단계로 돌린다.
 - **로그**: 초안 · 답 · 연결 · 근거 구절 · Claude 의 원 출력 · 요소 · 정답 · 힌트의 글자를 남기지 않는다(주제 · 질문 번호 · 수 · 결과의 갈래만).
 - **새 절의 잠금(S4)**: 학습 콘텐츠가 있는 주제의 응답에 `review_gate: {pending: N}`(오늘의 복습에서 끝내지 않은 항목 수 · 쿠키 없음 0 · 계산 실패 `{pending: null, unavailable: true}` — 잠그지 않는다). N > 0 이면 예측하지 않은 새 절(PREDICT)이 `REVIEW_LOCKED`(`order` · `kind` · `state` · `id` 만)이고 그 예측은 409 `review_pending`(같은 `prediction_id` 의 재전송은 먼저 처음 결과). 이미 예측한 절은 그대로다.
 
@@ -141,14 +141,15 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 
 | 길 | 받는 것 · 거절 |
 |---|---|
-| `GET /api/review/today` | `{progress, items, done_today, cap: 20, remaining, truncated, missing_topics, unsplittable_topics, missing_questions}` — 항목 `{topic, question, question_hash, text, variant, mode(elements · self), stage, next_review_on, state(ANSWER · CONFIRM · GRADE · DONE)}` + 상태마다 `attempt_id` · `elements` · `suggestion` · `answer_text` · `grade` · `variant_answer`. 차례 = 끝내지 않은 것(다음 복습일 · 주제 · 번호) 뒤에 오늘 끝낸 것. 상한 20 = 오늘 시작한 문제 수(시작한 것 + 시작하지 않은 복습일 질문을 `20 − 시작한 수` 개까지 · 밀린 수 = `remaining`). 저장소 장애는 `progress: "unavailable"` · 글 저장소 장애는 503 |
-| `POST /api/review/answers` `{attempt_id, topic, question, question_hash, variant, answer}` · `POST /api/review/give-ups` `{attempt_id, topic, question, question_hash, variant}` | 차례: 같은 번호의 재전송(처음 결과) → 남의 · 다른 질문 · 위키 · 학습 흐름의 번호 409 `id_taken` → 422 → 409 `not_current` → 409 `question_changed` → 409 `not_in_today` → 409 `pending_attempt`(포기는 그 대기 시도에 틀림을 채점 — 새 줄 없이) → 409 `variant_changed` → 429 `daily_limit`(위키 · 학습과 함께 하루 1,000). 오늘 끝낸 질문은 409 `not_current` |
+| `GET /api/review/today` | `{progress, items, done_today, cap: 20, remaining, truncated, missing_topics, unsplittable_topics, missing_questions}` — 항목 `{topic, question, question_hash, text, variant, mode(elements · self), stage, next_review_on, state(ANSWER · CONFIRM · GRADE · DONE)}` + 상태마다 `attempt_id` · `elements` · `suggestion` · `answer_text` · `grade` · `variant_answer` · 풀 수 없게 된 채점 대기(해시가 바뀜 · 확정할 판을 읽을 수 없음)는 `give_up_only: true`(요소 · 정답 글 없이 — 포기로만 끝낸다 · 잠금 수에 든다). 차례 = 끝내지 않은 것(다음 복습일 · 주제 · 번호) 뒤에 오늘 끝낸 것(다음 복습일 · 익힘은 맨 끝). 오늘의 자리 = 채점 대기(날짜와 상관없이) · 오늘 낸 것 · 오늘 채점된 것의 복습 시도이고, 상한 20 은 그 자리의 질문 수(지금 판의 해시와 상관없이 센다 — 보이는 것만 지금 판으로 거른다) + 시작하지 않은 복습일 질문을 남은 수까지(밀린 수 = `remaining`). 저장소 장애는 `progress: "unavailable"` · 글 저장소 장애는 503 |
+| `POST /api/review/answers` `{attempt_id, topic, question, question_hash, variant, answer}` · `POST /api/review/give-ups` `{attempt_id, topic, question, question_hash, variant}` | 차례: 같은 번호의 재전송(처음 결과 · `already: true` — 대기 시도를 포기한 번호도 `review_attempt.give_up_id` 로 알아본다) → 남의 · 다른 질문 · 위키 · 학습 흐름의 번호 409 `id_taken` → 422 → 409 `not_current` → 409 `question_changed`(채점 대기 시도의 포기는 보지 않는다) → 409 `not_in_today`(잠금 안에서 그 질문의 보이는 시도로 복습일인가를 다시 판정) → 409 `pending_attempt`(포기는 그 대기 시도에 틀림을 채점 — 새 줄 없이) → 409 `variant_changed` → 429 `daily_limit`(위키 · 학습과 함께 하루 1,000). 오늘 끝낸 질문은 409 `not_current` |
 | `POST /api/review/suggestions` `{attempt_id}` | elements 의 확정 대기 시도만(self 는 409 — Claude · 한도를 쓰지 않는다) · 학습 흐름의 제안과 같은 점유 · 한도 · 실패 꼴. 재료 = 보인 바꾼 질문 · 원래 질문 · 원래 질문의 요소 · 학습자 답 |
 | `POST /api/review/confirmations` `{attempt_id, elements}` · `POST /api/review/grades` `{attempt_id, grade}` | 확정(elements — 원래 질문의 요소 수와 다르면 422 · RETRY 없이 DONE · 판이 바뀌어 요소를 모르면 409 `content_changed` · 학습과 함께 하루 300) · 스스로 채점(self — CORRECT · PARTIAL · WRONG) |
 
-- **모드 · 바꾼 질문**: 학습 콘텐츠에 그 질문의 요소가 있으면 elements, 아니면 self. 바꾼 질문 = 그 질문의 채점된 복습 시도 수 mod 바꾼 질문 수(0 부터 · self 는 null) — 바꾼 질문으로 답해도 시도는 원래 질문의 번호 · 해시로 남아 원래 질문의 일정이 움직인다.
+- **모드 · 바꾼 질문**: 학습 콘텐츠에 그 질문이 있고 정답 요소가 하나 이상이면 elements, 아니면 self(`study_attempt` 를 쓰지 않는다). 바꾼 질문 = 그 질문의 채점된 복습 시도 수 mod 바꾼 질문 수(0 부터 · self 는 null) — 바꾼 질문으로 답해도 시도는 원래 질문의 번호 · 해시로 남아 원래 질문의 일정이 움직인다.
 - **일정**: 저장하지 않고 계산한다(`ReviewCalculation` — 위키의 `GET /api/quiz/review` 와 같은 계산). 간격 1 · 3 · 7 · 21 · 60 · 180일 → 익힘. 옛 규칙의 익힘(7일 단계의 맞음)은 기록을 고치지 않고 그날부터 21일 뒤에 다시 나온다.
-- **표**(덧붙이기만): `review_attempt(attempt_id, variant, submitted_at)` — 시도가 지워지면 함께. elements 의 복습 시도는 `study_attempt(round='review', ordinal=1, hints_used=0)` 도 남긴다. 채점 없는 복습 시도는 시도를 읽는 모든 길(상태 · 위키의 복습 · 다시 보기 · 히스토리)에서 빠지고, 도움 받은 시도(ASSISTED)는 학습 흐름(`round='learn'`)의 것만 센다.
+- **표**(덧붙이기만): `review_attempt(attempt_id, variant, submitted_at, give_up_id UNIQUE)` — 시도가 지워지면 함께. elements 의 복습 시도는 `study_attempt(round='review', ordinal=1, hints_used=0)` 도 남긴다. 채점 없는 복습 시도는 시도를 읽는 모든 길(상태 · 위키의 복습 · 다시 보기 · 히스토리)에서 빠지고, 도움 받은 시도(ASSISTED)는 학습 흐름(`round='learn'`)의 것만 센다.
+- **위키 채점의 가드**: `POST /api/quiz/grades` 는 학습 흐름(round 와 상관없이) · 복습의 시도를 409 `study_attempt` 로 거절한다(요소 확정 · 스스로 채점을 건너뛰지 못하게).
 - **로그**: 학습자의 답 · 요소 · 정답 · 바꾼 질문의 글을 남기지 않는다(주제 · 질문 번호 · 수 · 갈래만).
 
 ## 채팅의 함께 보는 글

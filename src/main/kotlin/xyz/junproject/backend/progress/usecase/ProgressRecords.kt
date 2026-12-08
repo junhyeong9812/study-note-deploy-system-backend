@@ -224,6 +224,17 @@ interface StudyRetrieveSession {
     /** 복습 시도를 넣는다(S4) — `quiz_attempt` + `review_attempt`(+ 단계 주제면 `study_attempt` 의 `round='review'` · + [NewReviewAttempt.grade] 면 채점) */
     fun insertReviewAttempt(attempt: NewReviewAttempt): Unit =
         throw org.springframework.dao.DataAccessResourceFailureException("this progress store keeps no review records")
+    /**
+     * 채점 대기 복습 시도의 포기(S4 고침 2 의 3) — 그 시도에 틀림을 채점하고 포기 요청의 번호([giveUpId])를 그 시도의 `review_attempt.give_up_id` 에 남긴다
+     * (같은 번호의 재전송을 알아본다 · 번호는 겹치지 않는다 — 겹치면 키 위반)
+     */
+    fun giveUpReviewAttempt(attemptId: UUID, giveUpId: UUID, gradedAt: Instant): Unit =
+        throw org.springframework.dao.DataAccessResourceFailureException("this progress store keeps no review records")
+    /** 그 포기 번호를 남긴 복습 시도의 주인(S4 고침 2 의 3 — 없으면 null) — `review = true` · `study = false` */
+    fun reviewGiveUpOwner(giveUpId: UUID): StudyRowOwner? = null
+    /** 그 질문의 보이는 시도(낸 시각의 차례 · 본문 없이) — 잠금 아래에서 복습일인가를 다시 판정한다(S4 고침 2 의 4) */
+    fun questionAttempts(topicPath: String, questionNumber: Int): List<AttemptSummary> =
+        throw org.springframework.dao.DataAccessResourceFailureException("this progress store keeps no review records")
 }
 
 // ── 오늘의 복습(S4)의 기록 ────────────────────────────────────
@@ -249,12 +260,14 @@ data class ReviewAttemptRecord(
     val gradedAt: Instant?,
     val staged: Boolean,
     val elementCount: Int?,
+    /** 채점 대기 중 포기한 요청의 번호(S4 고침 2 의 3 — 없으면 null) */
+    val giveUpId: UUID? = null,
 ) {
     val key: ReviewQuestionKey get() = ReviewQuestionKey(topicPath, questionNumber, questionHash)
 }
 
 /**
- * 한 방문자의 복습 기록 — [attempts] = 그날([dayStart, dayEnd))에 낸 것과 아직 채점이 없는 것(낸 시각의 차례) ·
+ * 한 방문자의 복습 기록 — [attempts] = 그날([dayStart, dayEnd))에 낸 것 · 그날 채점된 것 · 아직 채점이 없는 것(낸 시각의 차례 — S4 고침 2 의 1) ·
  * [checks] = 그 시도들의 요소 확인 · [gradedCounts] = 질문마다 채점된 복습 시도의 수(바꾼 질문을 돌리는 차례)
  */
 data class ReviewRecords(val attempts: List<ReviewAttemptRecord>, val checks: List<StudyElementCheck>, val gradedCounts: Map<ReviewQuestionKey, Int>) {
@@ -405,6 +418,10 @@ interface ProgressRecords {
      */
     fun <T> inStudyLock(visitorId: Long, topicPath: String, work: (StudyRetrieveSession) -> T): T =
         throw org.springframework.dao.DataAccessResourceFailureException("this progress store keeps no study retrieve records")
+    /**
+     * 학습 흐름(round 와 상관없이 `study_attempt`) 또는 복습(`review_attempt`)의 시도인가 — 위키 채점의 가드(S4 고침 2 의 6). 기본: 학습 흐름의 시도만
+     */
+    fun isStudyFlowAttempt(visitorId: Long, attemptId: UUID): Boolean = studyAttemptOf(visitorId, attemptId) != null
     /** 이 방문자의 복습 기록(S4 — 잠금 없이 읽는다). 기본(복습의 기록을 두지 않는 저장소): 없음 */
     fun reviewRecordsOf(visitorId: Long, dayStart: Instant, dayEnd: Instant): ReviewRecords = ReviewRecords.EMPTY
 }

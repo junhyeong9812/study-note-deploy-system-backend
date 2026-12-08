@@ -12,7 +12,7 @@ enum class ReviewMode { ELEMENTS, SELF }
 enum class ReviewItemState { ANSWER, CONFIRM, GRADE, DONE }
 
 /**
- * 오늘의 복습 항목 하나(S4 — 꼴은 TESTING-study-review.md). [variant] = 보인 바꾼 질문의 번호(0 부터 · self 는 늘 null) ·
+ * 오늘의 복습 항목 하나(S4 — 꼴은 TESTING-study-review.md · [giveUpOnly] 는 고침 2). [variant] = 보인 바꾼 질문의 번호(0 부터 · self 는 늘 null) ·
  * [progress] = 지금의 일정(DONE 은 채점 뒤의 것). 상태마다의 칸: CONFIRM = [attemptId] · [elements] · [suggestion] /
  * GRADE = [attemptId] · [answerText] / DONE = [attemptId] · [answerText] · [grade] · [elements](elements) · [variantAnswer](바꾼 질문에 답이 있으면)
  */
@@ -31,6 +31,8 @@ data class ReviewTodayItem(
     val answerText: String? = null,
     val grade: Grade? = null,
     val variantAnswer: String? = null,
+    /** 풀 수 없게 된 채점 대기(고침 2 의 2 — 해시가 바뀜 · 판을 읽을 수 없음) — 포기로만 끝낸다(요소 · 정답 글 · 제안 없이) */
+    val giveUpOnly: Boolean = false,
 )
 
 /**
@@ -47,6 +49,8 @@ data class ReviewToday(
     val missingTopics: Int,
     val unsplittableTopics: Int,
     val missingQuestions: Int,
+    /** 같은 번호의 재전송에 돌려준 처음 결과(POST 만 — 아니면 null 이고 싣지 않는다) */
+    val already: Boolean? = null,
 ) {
     companion object {
         fun empty(progress: ProgressLoad, cap: Int) = ReviewToday(progress, emptyList(), 0, cap, 0, false, 0, 0, 0)

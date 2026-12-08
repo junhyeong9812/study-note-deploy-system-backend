@@ -58,7 +58,7 @@ class ReviewController(
         "missing_topics" to today.missingTopics,
         "unsplittable_topics" to today.unsplittableTopics,
         "missing_questions" to today.missingQuestions,
-    )
+    ).apply { today.already?.let { put("already", it) } }
 
     /** 항목 하나 — 없는 칸은 싣지 않는다(`variant` 만 null 을 싣는다) */
     private fun itemJson(item: ReviewTodayItem): Map<String, Any?> = buildMap {
@@ -72,6 +72,7 @@ class ReviewController(
         item.progress.nextReviewOn?.let { put("next_review_on", it.toString()) }
         put("state", item.state.name)
         item.attemptId?.let { put("attempt_id", it.toString()) }
+        if (item.giveUpOnly) put("give_up_only", true)
         item.elements?.let { put("elements", it) }
         item.suggestion?.let { put("suggestion", suggestionJson(it)) }
         item.answerText?.let { put("answer_text", it) }

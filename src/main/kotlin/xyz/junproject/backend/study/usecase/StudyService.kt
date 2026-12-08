@@ -49,6 +49,7 @@ import xyz.junproject.backend.study.domain.QuestionStatus
 import xyz.junproject.backend.study.domain.StudyIntegration
 import xyz.junproject.backend.study.domain.StudyQuestion
 import xyz.junproject.backend.study.domain.StudyRetrieval
+import xyz.junproject.backend.progress.domain.QuestionProgress
 import xyz.junproject.backend.progress.domain.ReviewSchedule
 import xyz.junproject.backend.progress.usecase.AttemptSummary
 import xyz.junproject.backend.progress.usecase.NewReviewAttempt
@@ -1104,13 +1105,22 @@ class StudyService(
         readAt(head, "$topic/1-question.md")?.let { QuizSplitter.split(it, readAt(head, "$topic/3-answer.md") ?: "") }
     }
 
+    /** 지금 판의 그 질문(퀴즈로 쪼갠 것 — 없으면 null) */
+    private fun quizQuestionOf(head: String, topic: String, number: Int) =
+        (reviewSplitOf(head, topic) as? QuizSplitResult.Split)?.questions?.firstOrNull { it.number == number }
+
     /**
      * 오늘의 복습의 바탕 — 보이는 시도(채점 없는 복습 시도는 빠진다)를 지금 판의 질문마다 접은 일정([ReviewCalculation] — 위키의 오늘 복습할 것과 같은 계산).
      * [due] = 오늘 복습일인 지금 질문(다음 복습일 · 주제 · 번호의 차례). 글 저장소의 장애는 [ContentUnavailable]
      */
-    private class ReviewBasis(val head: String, val calculated: ReviewProgress, val due: List<ReviewItem>, val truncated: Boolean) {
+    private class ReviewBasis(val head: String, private val attempts: List<AttemptSummary>, val calculated: ReviewProgress, val due: List<ReviewItem>,
+                              val truncated: Boolean) {
         private val byKey = calculated.items.associateBy { ReviewQuestionKey(it.topic, it.question.number, it.question.hash) }
+        /** 지금 판의 그 질문(같은 번호 · 같은 해시)의 일정 — 지금 판의 질문이 아니면 null */
         fun itemOf(key: ReviewQuestionKey): ReviewItem? = byKey[key]
+        /** 그 질문(해시가 지금 판과 달라도)의 일정 — 풀 수 없게 된 대기 시도의 칸 */
+        fun progressOf(key: ReviewQuestionKey): QuestionProgress = itemOf(key)?.progress ?: ReviewSchedule.progressOf(
+            attempts.filter { it.topicPath == key.topicPath && it.questionNumber == key.questionNumber && it.questionHash == key.questionHash }.map { it.reviewed() })
     }
 
     private fun reviewBasisOf(attempts: List<AttemptSummary>, now: java.time.Instant): ReviewBasis {
@@ -1118,25 +1128,31 @@ class StudyService(
         val kept = attempts.takeLast(QuizService.REVIEW_ATTEMPT_LIMIT)
         val calculated = ReviewCalculation.progressOf(kept) { topic -> reviewSplitOf(head, topic) }
         val today = ReviewSchedule.dateOf(now)
-        return ReviewBasis(head, calculated, calculated.items.filter { it.progress.isDueOn(today) }.sortedWith(ReviewCalculation.ORDER),
+        return ReviewBasis(head, kept, calculated, calculated.items.filter { it.progress.isDueOn(today) }.sortedWith(ReviewCalculation.ORDER),
             attempts.size > QuizService.REVIEW_ATTEMPT_LIMIT)
     }
 
     /**
-     * 오늘 목록의 자리(고침 1 의 4) — [started] = 시작한 질문(오늘 낸 · 아직 채점이 없는 복습 시도가 있는 지금 질문 — 질문마다 가장 나중 시도) ·
-     * [fresh] = 아직 시작하지 않은 복습일 질문을 `상한 − 시작한 수` 개까지 · [remaining] = 그 밖으로 밀린 수
+     * 오늘 목록의 자리(고침 2 의 1) — 자리 = 채점 대기(날짜와 상관없이) · 오늘 낸 것 · 오늘 채점된 것의 복습 시도(질문마다 가장 나중 것).
+     * 상한 수 = 그 자리들의 질문 수(지금 판의 해시와 상관없이 — 판이 바뀌어도 상한이 풀리지 않는다). [started] = 보이는 자리(지금 판의 질문 + 채점 대기는
+     * 해시가 달라도 — 포기로만 끝낼 수 있다) · [fresh] = 아직 시작하지 않은 복습일 질문을 `상한 − 자리 수` 개까지 · [remaining] = 그 밖으로 밀린 수
      */
     private class ReviewSlots(val started: Map<ReviewQuestionKey, ReviewAttemptRecord>, val fresh: List<ReviewItem>, val remaining: Int) {
         /** 끝내지 않은 항목 수 — 새 절의 잠금 */
         val pending: Int get() = started.values.count { it.grade == null } + fresh.size
+
+        /** 그 질문(주제 · 번호 — 해시와 상관없이)의 채점 대기 시도 */
+        fun pendingOf(topic: String, number: Int): ReviewAttemptRecord? =
+            started.values.firstOrNull { it.topicPath == topic && it.questionNumber == number && it.grade == null }
     }
 
     private fun slotsOf(basis: ReviewBasis, review: ReviewRecords): ReviewSlots {
-        val started = LinkedHashMap<ReviewQuestionKey, ReviewAttemptRecord>()
-        // 지금 질문(같은 번호 · 같은 해시)의 것만 — 낸 시각의 차례라 뒤의 것이 남는다
-        review.attempts.filter { basis.itemOf(it.key) != null }.forEach { started[it.key] = it }
-        val notStarted = basis.due.filter { ReviewQuestionKey(it.topic, it.question.number, it.question.hash) !in started }
-        val room = (REVIEW_DAILY_CAP - started.size).coerceAtLeast(0)
+        val all = LinkedHashMap<ReviewQuestionKey, ReviewAttemptRecord>()
+        review.attempts.forEach { all[it.key] = it }                      // 낸 시각의 차례라 뒤의 것이 남는다
+        val started = all.filter { (key, attempt) -> basis.itemOf(key) != null || attempt.grade == null }
+        val startedQuestions = all.keys.map { it.topicPath to it.questionNumber }.toSet()
+        val notStarted = basis.due.filter { (it.topic to it.question.number) !in startedQuestions }
+        val room = (REVIEW_DAILY_CAP - all.size).coerceAtLeast(0)
         return ReviewSlots(started, notStarted.take(room), (notStarted.size - room).coerceAtLeast(0))
     }
 
@@ -1147,8 +1163,15 @@ class StudyService(
 
         fun of(topic: String): TopicContent.Available? = read.getOrPut(topic) { contentOf(topic, head) as? TopicContent.Available }
         fun versionsOf(topic: String): Versions? = versions.getOrPut(topic) { of(topic)?.let { Versions(topic, it) } }
-        /** 지금 판의 그 질문의 학습 콘텐츠(요소 · 바꾼 질문) — 없으면 self */
-        fun studyQuestionOf(topic: String, number: Int): StudyQuestion? = versionsOf(topic)?.currentQuestion(number)
+        /** elements 모드의 질문(고침 2 의 5) — 지금 판의 학습 콘텐츠에 그 질문이 있고 정답 요소가 하나 이상. 아니면 null(self) */
+        fun studyQuestionOf(topic: String, number: Int): StudyQuestion? =
+            versionsOf(topic)?.currentQuestion(number)?.takeIf { it.answerElements.isNotEmpty() }
+
+        /** 확정 대기 시도의 판(요소)을 읽을 수 없는가(고침 2 의 2) — 콘텐츠가 없어짐 · 꼴이 어긋남 · 판이 바뀌어 요소 수가 다름 */
+        fun unreadable(attempt: ReviewAttemptRecord): Boolean {
+            val versions = versionsOf(attempt.topicPath) ?: return true
+            return versions.questionAt(attempt.contentSha, attempt.questionNumber, attempt.elementCount) == VersionQuestion.Changed
+        }
     }
 
     /** 아직 시작하지 않은 질문에 서버가 고를 바꾼 질문 — 채점된 복습 시도 수 mod 바꾼 질문 수(0 부터 · 바꾼 질문이 없으면 null) */
@@ -1157,28 +1180,37 @@ class StudyService(
         return if (count == 0) null else (review.gradedCounts[key] ?: 0) % count
     }
 
+    /** 목록의 차례 — 다음 복습일(날짜 없는 익힘은 맨 끝) · 주제 · 번호 */
+    private val reviewOrder: Comparator<ReviewTodayItem> =
+        compareBy<ReviewTodayItem, java.time.LocalDate?>(nullsLast()) { it.progress.nextReviewOn }.thenBy { it.topic }.thenBy { it.number }
+
     /** 오늘의 복습 목록 — 끝내지 않은 것을 차례대로, 오늘 끝낸 것을 끝에. 글 저장소의 장애는 [ContentUnavailable] */
-    private fun todayOf(basis: ReviewBasis, review: ReviewRecords): ReviewToday {
+    private fun todayOf(basis: ReviewBasis, review: ReviewRecords, already: Boolean? = null): ReviewToday {
         val slots = slotsOf(basis, review)
         val contents = ReviewContents(basis.head)
         fun answerOf(topic: String, number: Int): String? = (reviewSplitOf(basis.head, topic) as? QuizSplitResult.Split)?.answerOf(number)?.text
         val startedItems = slots.started.map { (key, attempt) ->
-            val item = basis.itemOf(key)!!
-            val studyQuestion = if (attempt.staged) contents.studyQuestionOf(key.topicPath, key.questionNumber) else null
-            val variant = attempt.variant
-            val shown = variant?.let { studyQuestion?.rephrasedQuestions?.getOrNull(it) }
+            val item = basis.itemOf(key)
+            val mode = if (attempt.staged) ReviewMode.ELEMENTS else ReviewMode.SELF
             val state = when {
                 attempt.grade != null -> ReviewItemState.DONE
                 attempt.staged -> ReviewItemState.CONFIRM
                 else -> ReviewItemState.GRADE
             }
+            // 풀 수 없게 된 대기 시도(고침 2 의 2) — 해시가 지금 판과 다르거나 확정할 판(요소)을 읽을 수 없다. 포기로만 끝낸다(요소 · 정답 글 없이)
+            if (state != ReviewItemState.DONE && (item == null || (attempt.staged && contents.unreadable(attempt)))) {
+                return@map ReviewTodayItem(key.topicPath, key.questionNumber, key.questionHash,
+                    quizQuestionOf(basis.head, key.topicPath, key.questionNumber)?.text ?: "Q${key.questionNumber}", attempt.variant, mode,
+                    basis.progressOf(key), state, attempt.attemptId, giveUpOnly = true)
+            }
+            val shown = attempt.variant?.let { variant -> contents.versionsOf(key.topicPath)?.currentQuestion(key.questionNumber)?.rephrasedQuestions?.getOrNull(variant) }
             val elements = when {
                 !attempt.staged -> null
                 state == ReviewItemState.CONFIRM -> contents.versionsOf(key.topicPath)?.shownQuestionAt(attempt.contentSha, key.questionNumber)?.answerElements
-                else -> studyQuestion?.answerElements
+                else -> contents.versionsOf(key.topicPath)?.currentQuestion(key.questionNumber)?.answerElements
             }
-            ReviewTodayItem(key.topicPath, key.questionNumber, key.questionHash, shown?.text ?: item.question.text, variant,
-                if (attempt.staged) ReviewMode.ELEMENTS else ReviewMode.SELF, item.progress, state, attempt.attemptId,
+            ReviewTodayItem(key.topicPath, key.questionNumber, key.questionHash, shown?.text ?: item!!.question.text, attempt.variant, mode,
+                item!!.progress, state, attempt.attemptId,
                 elements = elements,
                 suggestion = if (state == ReviewItemState.CONFIRM) suggestionOf(review.checks, attempt.attemptId) else null,
                 answerText = if (state == ReviewItemState.CONFIRM) null else answerOf(key.topicPath, key.questionNumber),
@@ -1193,11 +1225,10 @@ class StudyService(
                 variant?.let { studyQuestion?.rephrasedQuestions?.get(it)?.text } ?: item.question.text, variant,
                 if (studyQuestion != null) ReviewMode.ELEMENTS else ReviewMode.SELF, item.progress, ReviewItemState.ANSWER)
         }
-        val order = compareBy<ReviewTodayItem>({ it.progress.nextReviewOn }, { it.topic }, { it.number })
         val (done, open) = (startedItems + freshItems).partition { it.state == ReviewItemState.DONE }
         val calculated = basis.calculated
-        return ReviewToday(ProgressLoad.LOADED, open.sortedWith(order) + done.sortedWith(order), done.size, REVIEW_DAILY_CAP, slots.remaining,
-            basis.truncated, calculated.missingTopics, calculated.unsplittableTopics, calculated.missingQuestions)
+        return ReviewToday(ProgressLoad.LOADED, open.sortedWith(reviewOrder) + done.sortedWith(reviewOrder), done.size, REVIEW_DAILY_CAP, slots.remaining,
+            basis.truncated, calculated.missingTopics, calculated.unsplittableTopics, calculated.missingQuestions, already)
     }
 
     /** 오늘의 복습 목록(`GET /api/review/today`) — 쿠키 없음 · 모르는 방문자는 빈 목록(none · 방문자를 만들지 않는다) · 저장소 장애는 unavailable · 글 저장소 장애는 503 */
@@ -1211,31 +1242,31 @@ class StudyService(
         return todayResponse(requestId, "review today", reading)
     }
 
-    private fun todayResponse(requestId: String, action: String, reading: ReviewReading): StudyOutcome<ReviewToday> {
+    private fun todayResponse(requestId: String, action: String, reading: ReviewReading, already: Boolean? = null): StudyOutcome<ReviewToday> {
         val today = try {
-            todayOf(reviewBasisOf(reading.attempts, clock.instant()), reading.review)
+            todayOf(reviewBasisOf(reading.attempts, clock.instant()), reading.review, already)
         } catch (failure: ContentUnavailable) {
             return contentFailure(requestId, action, "-", failure)
         }
         requestLog.log(requestId, "study $action items=${today.items.size} done=${today.doneToday} remaining=${today.remaining} " +
-            "truncated=${today.truncated} missingTopics=${today.missingTopics} unsplittableTopics=${today.unsplittableTopics} " +
-            "missingQuestions=${today.missingQuestions}")
+            "giveUpOnly=${today.items.count { it.giveUpOnly }} truncated=${today.truncated} missingTopics=${today.missingTopics} " +
+            "unsplittableTopics=${today.unsplittableTopics} missingQuestions=${today.missingQuestions}")
         return StudyOutcome.Done(today)
     }
 
-    /** 쓰기 뒤의 오늘 목록 — 다시 읽어 계산한다 */
-    private fun todayAfterWrite(requestId: String, action: String, visitorId: Long): StudyOutcome<ReviewToday> {
+    /** 쓰기 뒤의 오늘 목록 — 다시 읽어 계산한다. [already] = 같은 번호의 재전송(처음 결과) */
+    private fun todayAfterWrite(requestId: String, action: String, visitorId: Long, already: Boolean? = null): StudyOutcome<ReviewToday> {
         val reading = try {
             progress.reviewReadingOf(visitorId, QuizService.REVIEW_ATTEMPT_LIMIT + 1, clock.instant())
         } catch (error: DataAccessException) {
             return storageFailed(requestId, action, error)
         }
-        return todayResponse(requestId, action, reading)
+        return todayResponse(requestId, action, reading, already)
     }
 
     /**
-     * 새 절의 잠금(S4 — 조각 4 의 계약 backend 4 · 고침 1 의 10) — 오늘 목록에서 끝내지 않은 항목 수. 방문자가 없으면 0 · 계산이 실패하면(저장소 · 글 저장소)
-     * `pending = null` 로 잠그지 않는다. 방문자 줄 잠금 밖에서 셈한다
+     * 새 절의 잠금(S4 — 조각 4 의 계약 backend 4 · 고침 1 의 10) — 오늘 목록에서 끝내지 않은 항목 수(포기로만 끝낼 수 있는 항목도). 방문자가 없으면 0 ·
+     * 계산이 실패하면(저장소 · 글 저장소) `pending = null` 로 잠그지 않는다. 방문자 줄 잠금 밖에서 셈한다
      */
     private fun reviewGateOf(requestId: String, visitorId: Long?): ReviewGate {
         if (visitorId == null) return ReviewGate(0)
@@ -1259,14 +1290,28 @@ class StudyService(
         VisitorLookup.Unavailable -> ReviewGate(null)
     }
 
-    /** 잠금 아래의 판정 — null 이면 넣었다(또는 같은 번호의 재전송) */
+    /** 잠금 아래의 판정 — null 이면 넣었다 · [REPLAY] 면 같은 번호의 재전송 */
     private class ReviewRefusal(val reason: StudyRejection, val why: String)
 
+    /** 같은 번호의 재전송을 알리는 표지(잠금 아래의 판정 결과) */
+    private val replayMark = ReviewRefusal(StudyRejection.ID_TAKEN, "replay")
+
     /**
-     * 복습의 답 · 포기(고침 1 의 1 · 5 · 6 · 8) — 판정 차례: 같은 번호의 재전송(이 방문자의 그 질문의 복습 시도 — 처음 결과) → 남의 · 다른 질문 · 위키 · 학습 흐름의 번호
-     * 409 id_taken → 입력 422 → 쿠키 없음 · 모르는 방문자 409 not_current(만들지 않는다) → 질문 해시 409 question_changed → 오늘 목록 밖 409 not_in_today →
-     * 채점 대기 409 pending_attempt(포기는 그 대기 시도에 틀림을 채점한다 — 새 줄 없이) → 바꾼 질문 409 variant_changed → 위키 · 학습과 함께 하루 시도 1,000(429).
-     * 오늘 끝낸 질문은 409 not_current. 목록 · 대기 · 상한은 방문자 줄 잠금 아래에서 다시 읽은 복습 기록으로 판정한다(동시의 답)
+     * 그 번호의 주인으로 본 재전송 판정 — 시도 번호(`quiz_attempt`)나 포기 번호(`review_attempt.give_up_id` — 고침 2 의 3)가 이 방문자의 그 질문의 복습이면 재전송([replayMark]),
+     * 남의 · 다른 질문 · 위키 · 학습 흐름의 번호면 id_taken, 처음 보는 번호면 null
+     */
+    private fun ownerJudgement(session: StudyRetrieveSession, visitorId: Long, attemptId: UUID, topic: String?, question: String?): ReviewRefusal? {
+        val owner = session.attemptOwner(attemptId) ?: session.reviewGiveUpOwner(attemptId) ?: return null
+        val replay = owner.visitorId == visitorId && owner.review && owner.topicPath == topic && question == "Q${owner.questionNumber}"
+        return if (replay) replayMark else ReviewRefusal(StudyRejection.ID_TAKEN, "attempt id")
+    }
+
+    /**
+     * 복습의 답 · 포기(고침 1 의 1 · 5 · 6 · 8 · 고침 2 의 2 ~ 4) — 판정 차례: 같은 번호의 재전송(이 방문자의 그 질문의 복습 시도 · 포기 번호 — 처음 결과 · `already`) →
+     * 남의 · 다른 질문 · 위키 · 학습 흐름의 번호 409 id_taken → 입력 422 → 쿠키 없음 · 모르는 방문자 409 not_current(만들지 않는다) → 질문 해시 409 question_changed
+     * (채점 대기 시도의 포기는 보지 않는다 — 대기 시도의 해시로) → 오늘 목록 밖 409 not_in_today(잠금 안에서 그 질문의 보이는 시도로 복습일인가를 다시 판정) →
+     * 채점 대기 409 pending_attempt(포기는 그 대기 시도에 틀림을 채점하고 포기 번호를 남긴다 — 새 시도 줄 없이) → 바꾼 질문 409 variant_changed →
+     * 위키 · 학습과 함께 하루 시도 1,000(429). 오늘 끝낸 질문은 409 not_current. 목록 · 대기 · 상한은 방문자 줄 잠금 아래에서 다시 읽은 복습 기록으로 판정한다
      */
     fun reviewAnswer(requestId: String, presentedToken: String?, request: ReviewAnswerRequest): StudyOutcome<ReviewToday> {
         val action = if (request.giveUp) "review give up" else "review answer"
@@ -1276,17 +1321,15 @@ class StudyService(
         val knownVisitor = (lookup as? VisitorLookup.Found)?.visitor?.id
         // 같은 번호 — 재전송이면 처음 결과, 아니면 id_taken(입력의 꼴보다 먼저)
         if (knownVisitor != null) {
-            val owner = try {
-                progress.inStudyLock(knownVisitor, request.topic.orEmpty()) { session -> session.attemptOwner(attemptId) }
+            val judged = try {
+                progress.inStudyLock(knownVisitor, request.topic.orEmpty()) { session ->
+                    ownerJudgement(session, knownVisitor, attemptId, request.topic, request.question)
+                }
             } catch (error: DataAccessException) {
                 return storageFailed(requestId, action, error)
             }
-            if (owner != null) {
-                val replay = owner.visitorId == knownVisitor && owner.review && owner.topicPath == request.topic &&
-                    request.question == "Q${owner.questionNumber}"
-                return if (replay) todayAfterWrite(requestId, action, knownVisitor).also { requestLog.log(requestId, "study $action already") }
-                else rejected(requestId, action, StudyRejection.ID_TAKEN, "attempt id")
-            }
+            if (judged === replayMark) return todayAfterWrite(requestId, action, knownVisitor, already = true).also { requestLog.log(requestId, "study $action already") }
+            if (judged != null) return rejected(requestId, action, judged.reason, judged.why)
         }
         val topic = request.topic?.takeIf(::isTopicPath) ?: return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "topic")
         val number = questionNumberOf(request.question) ?: return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "question")
@@ -1302,52 +1345,50 @@ class StudyService(
         }
         val subject = "topic=$topic question=$number" + if (request.giveUp) "" else " length=${codePointsOf(text)}"
         val now = clock.instant()
+        val today = ReviewSchedule.dateOf(now)
         val (dayStart, dayEnd) = progress.dayOf(now)
         val reading = try {
             progress.reviewReadingOf(visitorId, QuizService.REVIEW_ATTEMPT_LIMIT + 1, now)
         } catch (error: DataAccessException) {
             return storageFailed(requestId, action, error)
         }
+        // 채점 대기 시도의 포기는 질문 해시 · 지금 판의 질문을 보지 않는다(고침 2 의 2 — 대기 시도의 해시로 판정)
+        val pendingGiveUp = request.giveUp && reading.review.attempts.any { it.topicPath == topic && it.questionNumber == number && it.grade == null }
         val prepared = try {
             val basis = reviewBasisOf(reading.attempts, now)
-            val question = when (val split = reviewSplitOf(basis.head, topic)) {
-                is QuizSplitResult.Split -> split.questions.firstOrNull { it.number == number }
-                    ?: return rejected(requestId, action, StudyRejection.NOT_FOUND, "$subject no question")
-                else -> return rejected(requestId, action, StudyRejection.NOT_FOUND, "$subject no quiz")
+            val question = if (pendingGiveUp) null else {
+                val found = when (val split = reviewSplitOf(basis.head, topic)) {
+                    is QuizSplitResult.Split -> split.questions.firstOrNull { it.number == number }
+                        ?: return rejected(requestId, action, StudyRejection.NOT_FOUND, "$subject no question")
+                    else -> return rejected(requestId, action, StudyRejection.NOT_FOUND, "$subject no quiz")
+                }
+                if (found.hash != questionHash) return rejected(requestId, action, StudyRejection.QUESTION_CHANGED, subject)
+                found
             }
-            if (question.hash != questionHash) return rejected(requestId, action, StudyRejection.QUESTION_CHANGED, subject)
-            Triple(basis, question, ReviewContents(basis.head).studyQuestionOf(topic, number))
+            Triple(basis, question, if (question == null) null else ReviewContents(basis.head).studyQuestionOf(topic, number))
         } catch (failure: ContentUnavailable) {
             return contentFailure(requestId, action, topic, failure)
         }
         val (basis, question, studyQuestion) = prepared
-        val key = ReviewQuestionKey(topic, number, question.hash)
         val refusal = try {
             progress.inStudyLock(visitorId, topic) { session ->
-                session.attemptOwner(attemptId)?.let { owner ->
-                    val replay = owner.visitorId == visitorId && owner.review && owner.topicPath == topic && owner.questionNumber == number
-                    return@inStudyLock if (replay) null else ReviewRefusal(StudyRejection.ID_TAKEN, "attempt id")
-                }
+                ownerJudgement(session, visitorId, attemptId, topic, request.question)?.let { return@inStudyLock it }
                 val review = session.reviewRecords(dayStart, dayEnd)
                 val slots = slotsOf(basis, review)
-                val started = slots.started[key]
+                val pending = slots.pendingOf(topic, number)
                 when {
-                    started == null && slots.fresh.none { it.topic == topic && it.question.number == number } -> ReviewRefusal(StudyRejection.NOT_IN_TODAY, "not in today")
-                    started != null && started.grade != null -> ReviewRefusal(StudyRejection.NOT_CURRENT, "done today")
-                    started != null && request.giveUp -> {
-                        // 확정 · 채점 대기 중의 포기 — 그 대기 시도에 틀림(새 시도 줄 없이 — 보낸 번호는 남지 않는다)
-                        session.insertGrade(started.attemptId, Grade.WRONG, now)
+                    pending != null && request.giveUp -> {
+                        // 채점 대기 중의 포기 — 그 대기 시도에 틀림 + 포기 번호(새 시도 줄 없이 — 같은 번호의 재전송을 알아본다)
+                        session.giveUpReviewAttempt(pending.attemptId, attemptId, now)
                         null
                     }
-                    started != null -> ReviewRefusal(StudyRejection.PENDING_ATTEMPT, "pending")
-                    request.variant != variantFor(studyQuestion, key, review) -> ReviewRefusal(StudyRejection.VARIANT_CHANGED, "variant")
-                    session.count(StudyDailyCount.ATTEMPTS, dayStart, dayEnd) >= StudyProgressService.DAILY_ATTEMPT_LIMIT ->
-                        ReviewRefusal(StudyRejection.DAILY_LIMIT, "attempts")
-                    else -> {
-                        session.insertReviewAttempt(NewReviewAttempt(AnswerSubmission(attemptId, topic, number, text, basis.head, question.hash),
-                            request.variant, studyQuestion?.answerElements?.size, now, if (request.giveUp) Grade.WRONG else null))
-                        null
-                    }
+                    question == null -> ReviewRefusal(StudyRejection.NOT_CURRENT, "no pending attempt")
+                    else -> freshJudgement(session, slots, review, question, studyQuestion, request, today, dayStart, dayEnd)
+                        ?: run {
+                            session.insertReviewAttempt(NewReviewAttempt(AnswerSubmission(attemptId, topic, number, text, basis.head, question.hash),
+                                request.variant, studyQuestion?.answerElements?.size, now, if (request.giveUp) Grade.WRONG else null))
+                            null
+                        }
                 }
             }
         } catch (_: DuplicateKeyException) {
@@ -1355,9 +1396,33 @@ class StudyService(
         } catch (error: DataAccessException) {
             return storageFailed(requestId, action, error)
         }
+        if (refusal === replayMark) return todayAfterWrite(requestId, action, visitorId, already = true).also { requestLog.log(requestId, "study $action already") }
         if (refusal != null) return rejected(requestId, action, refusal.reason, "$subject ${refusal.why}")
-        requestLog.log(requestId, "study $action saved $subject variant=${request.variant ?: "-"}")
+        requestLog.log(requestId, "study $action saved $subject variant=${request.variant ?: "-"}" + if (pendingGiveUp) " pending" else "")
         return todayAfterWrite(requestId, action, visitorId)
+    }
+
+    /**
+     * 시작하지 않은 질문의 답 · 포기의 잠금 아래 판정(null 이면 받는다) — 오늘 목록의 자리(상한) · 그 질문의 보이는 시도로 다시 본 복습일(고침 2 의 4) ·
+     * 대기 · 끝냄 · 바꾼 질문 · 하루 시도
+     */
+    private fun freshJudgement(session: StudyRetrieveSession, slots: ReviewSlots, review: ReviewRecords, question: xyz.junproject.backend.quiz.domain.QuizQuestion,
+                               studyQuestion: StudyQuestion?, request: ReviewAnswerRequest, today: java.time.LocalDate,
+                               dayStart: java.time.Instant, dayEnd: java.time.Instant): ReviewRefusal? {
+        val topic = request.topic!!
+        val key = ReviewQuestionKey(topic, question.number, question.hash)
+        val started = slots.started[key]
+        return when {
+            started == null && slots.fresh.none { it.topic == topic && it.question.number == question.number } -> ReviewRefusal(StudyRejection.NOT_IN_TODAY, "not in today")
+            started != null && started.grade != null -> ReviewRefusal(StudyRejection.NOT_CURRENT, "done today")
+            started != null || slots.pendingOf(topic, question.number) != null -> ReviewRefusal(StudyRejection.PENDING_ATTEMPT, "pending")
+            // 잠금 밖의 목록과 그 사이의 위키 · 학습 채점이 엇갈리지 않게 — 그 질문의 보이는 시도로 다시
+            !ReviewSchedule.progressOf(session.questionAttempts(topic, question.number).filter { it.questionHash == question.hash }.map { it.reviewed() })
+                .isDueOn(today) -> ReviewRefusal(StudyRejection.NOT_IN_TODAY, "not due under lock")
+            request.variant != variantFor(studyQuestion, key, review) -> ReviewRefusal(StudyRejection.VARIANT_CHANGED, "variant")
+            session.count(StudyDailyCount.ATTEMPTS, dayStart, dayEnd) >= StudyProgressService.DAILY_ATTEMPT_LIMIT -> ReviewRefusal(StudyRejection.DAILY_LIMIT, "attempts")
+            else -> null
+        }
     }
 
     /** 이 방문자의 복습 시도(오늘 낸 것 · 채점이 없는 것) — 없으면 409 not_current(남의 시도인지 알리지 않는다) */
