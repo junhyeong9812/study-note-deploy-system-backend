@@ -7,10 +7,7 @@ import java.time.ZoneId
 /** 스스로 매긴 결과 — 맞음 · 부분 · 틀림 */
 enum class Grade { CORRECT, PARTIAL, WRONG }
 
-/**
- * 복습 단계 — 다음 복습까지의 날 수. 익힘은 복습 목록에서 빠진다.
- * 껍데기(S4 — 명세 "조각 4 의 계약 — 고침 1"의 11): 21 · 60 · 180일 단계의 이름만 더했다 — 전이(7일 단계의 맞음 → 21일)는 S4 의 구현 워커가 쓴다
- */
+/** 복습 단계 — 다음 복습까지의 날 수(절 단위 학습 프로세스 "조각 4 의 계약" backend 1 · "고침 1"의 11). 익힘은 복습 목록에서 빠진다 */
 enum class ReviewStage(val intervalDays: Long?) {
     ONE_DAY(1), THREE_DAYS(3), SEVEN_DAYS(7), TWENTY_ONE_DAYS(21), SIXTY_DAYS(60), ONE_HUNDRED_EIGHTY_DAYS(180), MASTERED(null)
 }
@@ -30,7 +27,7 @@ data class QuestionProgress(val stage: ReviewStage?, val nextReviewOn: LocalDate
     fun isDueOn(today: LocalDate): Boolean = nextReviewOn != null && !today.isBefore(nextReviewOn)
 }
 
-/** 복습 간격 1 · 3 · 7일(명세 2.3 · 11.2) — 날짜는 한국 시각 */
+/** 복습 간격 1 · 3 · 7 · 21 · 60 · 180일(조각 4 — 명세 2.3 · 11.2 의 1 · 3 · 7일을 늘렸다) — 날짜는 한국 시각 */
 object ReviewSchedule {
     val ZONE: ZoneId = ZoneId.of("Asia/Seoul")
 
@@ -39,7 +36,8 @@ object ReviewSchedule {
     /**
      * 낸 시각 차례로 시도를 밟는다. 틀림 · 부분 · 채점 안 함은 1일 단계로 돌리고 다음 복습은 그 다음 날.
      * 맞힘은 첫 시도면 1일 단계, 복습일이 되었으면(늦어도) 한 단계 오르고 다음 복습일은 맞힌 날부터 센다,
-     * 복습일 전이면 그대로(기록만 남는다), 익힘이면 익힘 그대로. 도움을 받은 맞음([ReviewedAttempt.assisted])은 어느 단계에서든 1일 단계로 돌린다.
+     * 복습일 전이면 그대로(기록만 남는다), 익힘이면 익힘 그대로. 180일 단계를 맞혀야 익힘이다 — 저장된 단계가 없으므로 옛 규칙의 익힘(7일 단계의 맞음)은
+     * 계산만 바뀌어 그날부터 21일 뒤에 다시 복습할 것이 된다. 도움을 받은 맞음([ReviewedAttempt.assisted])은 어느 단계에서든 1일 단계로 돌린다.
      */
     fun progressOf(attempts: List<ReviewedAttempt>): QuestionProgress =
         attempts.sortedBy { it.submittedAt }.fold(QuestionProgress(null, null, false)) { current, attempt ->
@@ -63,9 +61,10 @@ object ReviewSchedule {
         val next = when (stage) {
             ReviewStage.ONE_DAY -> ReviewStage.THREE_DAYS
             ReviewStage.THREE_DAYS -> ReviewStage.SEVEN_DAYS
-            // 껍데기: 새 단계로의 전이는 S4 의 구현 워커가 쓴다(지금은 옛 규칙 그대로 — 7일 단계의 맞음이 익힘)
-            ReviewStage.SEVEN_DAYS, ReviewStage.TWENTY_ONE_DAYS, ReviewStage.SIXTY_DAYS, ReviewStage.ONE_HUNDRED_EIGHTY_DAYS,
-            ReviewStage.MASTERED -> ReviewStage.MASTERED
+            ReviewStage.SEVEN_DAYS -> ReviewStage.TWENTY_ONE_DAYS
+            ReviewStage.TWENTY_ONE_DAYS -> ReviewStage.SIXTY_DAYS
+            ReviewStage.SIXTY_DAYS -> ReviewStage.ONE_HUNDRED_EIGHTY_DAYS
+            ReviewStage.ONE_HUNDRED_EIGHTY_DAYS, ReviewStage.MASTERED -> ReviewStage.MASTERED
         }
         return QuestionProgress(next, next.intervalDays?.let(day::plusDays), false)
     }
