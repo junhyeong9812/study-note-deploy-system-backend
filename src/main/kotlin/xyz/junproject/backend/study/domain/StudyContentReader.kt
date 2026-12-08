@@ -8,10 +8,11 @@ import xyz.junproject.backend.quiz.domain.QuizSplitter
 
 /**
  * `4-study.md` 의 글 + 같은 주제의 `1-question.md` · `2-summary.md` 의 글 → [StudyContentReading](구조 또는 꼴이 어긋남).
- * 순수 함수 — 예외를 던지지 않는다(꼴이 어긋나면 [StudyContentReading.Malformed]). 규칙은 명세 "조각 2 의 계약" 과 "고침 1" — 한 글이 여러 규칙을 어기면 처음 만난 하나만.
- * 보는 차례: 빈 글 · H1 → `##` 의 이름 · 차례 · 빠짐 → 줄의 꼴(꼴이 아닌 줄 · 질문의 이름) → 내용(질문 파일 · 절 · 질문의 자리 · 재료의 수 · 통합).
- * 코드 울타리 안의 줄과 울타리 줄은 머리로도 꼴로도 보지 않는다(울타리 판정은 [DocumentSections] 의 것) · 첫 `##` 앞(제목과 머리말)은 H1 만 본다 ·
- * 빈 불릿(`-` 뿐인 줄)은 건너뛴다(빈 불릿 · 머리말 · 링크 · 언어 태그는 검사기만 본다).
+ * 순수 함수 — 예외를 던지지 않는다(꼴이 어긋나면 [StudyContentReading.Malformed]). 규칙은 명세 "조각 2 의 계약" · "고침 1" · "고침 2" — 한 글이 여러 규칙을 어기면 처음 만난 하나만.
+ * 보는 차례: 빈 글 · H1 → `##` 의 이름 · 차례 · 빠짐 · 빈 `## 절` · 빈 `## 새 질문` → 줄의 꼴(꼴이 아닌 줄 · 질문의 이름 · 답 구분자) → 내용(질문 파일 · 절 · 질문의 자리 · 재료의 수 · 통합).
+ * 코드 울타리는 [DocumentSections] 의 판정으로 가려 그 안의 `##` · `###` 를 머리로 보지 않지만, 울타리 줄과 그 안의 줄도 꼴을 본다(학습 글의 어느 자리에도 울타리의 꼴은 없다 —
+ * 울타리 안에 글을 숨기지 못한다). H1 과 첫 `##` 사이에는 빈 줄만. 빈 불릿(`-` 뿐인 줄)은 건너뛴다(빈 불릿 · 링크 · 언어 태그는 검사기만 본다).
+ * "비어 있다"는 유니코드 공백(NBSP · U+3000 포함 — Kotlin 의 `isBlank` · `trim`)으로 판정하고, 칸의 글은 앞뒤 공백을 뗀다.
  */
 object StudyContentReader {
     private const val SECTIONS = "절"
@@ -27,15 +28,26 @@ object StudyContentReader {
     /** `###` 를 두지 않고 줄만 두는 `##` — 그 안의 `###` 줄은 꼴이 아닌 줄이다 */
     private val PARTS_WITHOUT_ITEMS = setOf(NEW_QUESTIONS, INTEGRATION)
 
-    private val QUESTION_NAME = Regex("""[QN]\d+""")
-    private val PRE_READING_LINE = Regex("""- 읽기 전 질문: (\S.*)""")
+    /** 질문의 이름 — 수는 ASCII `[1-9][0-9]*`(`Q0` · `Q01` · 전각 숫자는 이름 오류) */
+    private val QUESTION_NAME = Regex("""[QN][1-9][0-9]*""")
+    private val NEW_QUESTION_NAME = Regex("""N[1-9][0-9]*""")
+    private val PRE_READING_LINE = Regex("""- 읽기 전 질문: (.*)""")
     private val QUIZ_LINE = Regex("""- 퀴즈: (.*)""")
-    private val CONNECTING_LINE = Regex("""- 연결 쓰기: (\S.*)""")
-    private val NEW_QUESTION_LINE = Regex("""- (N\d+)\. \S.*""")
-    private val HINT_LINE = Regex("""(\d+)\. (\S.*)""")
-    private val BULLET_LINE = Regex("""- (\S.*)""")
+    private val CONNECTING_LINE = Regex("""- 연결 쓰기: (.*)""")
+    /** 새 질문 줄의 머리 — `- N<…>. ` 뒤가 [NEW_QUESTION_BODY] */
+    private val NEW_QUESTION_LINE = Regex("""- (N[^\s.]*)\. (.*)""")
+    /** `(<유형>) <질문>` — 유형과 질문은 비어 있지 않다(공백뿐도 빈 것) */
+    private val NEW_QUESTION_BODY = Regex("""\(([^()]*)\) (.*)""")
+    private val HINT_LINE = Regex("""(\d+)\. (.*)""")
+    private val BULLET_LINE = Regex("""- (.*)""")
     private val EMPTY_BULLET = Regex("""\s*-\s*""")
+    /** 바꾼 질문의 답 구분자 — 정확히 이것(대시는 U+2014 · 앞뒤 빈칸 하나씩) */
     private const val ANSWER_SEPARATOR = " — 답: "
+    /**
+     * 구분자가 아니면서 답을 붙이려 한 꼴 — 대시(U+2014 · U+2013 · `-`)나 여는 괄호 뒤(공백을 사이에 둘 수 있다)의 `답` 과 `:`(공백을 사이에 둘 수 있다).
+     * 정확한 구분자 하나를 뗀 나머지에 이것이 있으면 답이 질문 글에 남는다(고침 2 의 6)
+     */
+    private val ANSWER_SEPARATOR_VARIANT = Regex("""[\u2014\u2013\-(][\s\u00A0\u3000]*답[\s\u00A0\u3000]*:""")
 
     private const val HINT_COUNT = 3
     private val ANSWER_ELEMENT_RANGE = 2..6
@@ -67,9 +79,15 @@ object StudyContentReader {
         val lines = mutableListOf<String>()
     }
 
+    /** 힌트 한 칸 — 적힌 번호와 글 */
+    private class Hint(val number: String, val text: String)
+
     /** 질문의 재료 블록(힌트 · 정답의 요소 · 바꾼 질문) — 이름 → 줄들 */
-    private class Materials(val hints: Map<String, List<MatchResult>>, val elements: Map<String, List<String>>,
-                            val rephrased: Map<String, List<String>>)
+    private class Materials(val hints: Map<String, List<Hint>>, val elements: Map<String, List<String>>,
+                            val rephrased: Map<String, List<StudyRephrasedQuestion>>)
+
+    /** 글을 나눈 것 — [introLines] 는 H1 과 첫 `##` 사이의 줄, [partNames] 는 나온 `##` 이름의 차례 */
+    private class Layout(val introLines: List<String>, val parts: Map<String, Part>, val partNames: List<String>)
 
     /** 적은 절 하나의 줄을 읽은 것 — [quiz] 는 `- 퀴즈:` 줄의 이름들(줄이 없으면 null) */
     private class WrittenSection(val title: String, val preReadingQuestion: String?, val quiz: List<String>?)
@@ -77,9 +95,10 @@ object StudyContentReader {
     private fun readContent(study: String, questionMarkdown: String, summary: String): StudyContent {
         // ── 큰 꼴 ──
         checkTitle(study)
-        val (parts, partNames) = partsOf(study)
+        val layout = layoutOf(study)
+        val parts = layout.parts
         var lastIndex = -1
-        for (name in partNames) {
+        for (name in layout.partNames) {
             val index = PART_NAMES.indexOf(name)
             if (index < 0) reject(StudyContentProblem.UNKNOWN_PART, "모르는 절 `## $name` — ${PART_NAMES.joinToString(" · ")} 만 둔다")
             if (index <= lastIndex) reject(StudyContentProblem.PART_ORDER, "`## $name` 의 차례가 틀림 — ${PART_NAMES.joinToString(" · ")} 차례로 한 번씩")
@@ -88,14 +107,25 @@ object StudyContentReader {
         PART_NAMES.firstOrNull { name -> name !in parts && name !in OPTIONAL_PARTS }?.let { name ->
             reject(StudyContentProblem.MISSING_PART, "`## $name` 절이 없음")
         }
+        if (parts.getValue(SECTIONS).items.isEmpty()) reject(StudyContentProblem.EMPTY_SECTION_PART, "`## $SECTIONS` 에 `###` 절이 하나도 없음")
+        parts[NEW_QUESTIONS]?.let { part ->
+            if (part.lines.all(::isEmptyLine)) reject(StudyContentProblem.EMPTY_NEW_QUESTION_PART, "`## $NEW_QUESTIONS` 에 목록이 없음 — 새 질문이 없으면 이 절을 쓰지 않는다")
+        }
 
         // ── 줄의 꼴 ── (`##` 가 정해진 차례이므로 글의 차례대로 본다)
+        layout.introLines.firstOrNull { line -> line.isNotBlank() }?.let { line -> unexpectedLine("H1 과 첫 `##` 사이(빈 줄만 둔다)", line) }
         val writtenSections = readSectionLines(parts.getValue(SECTIONS))
         val newQuestions = parts[NEW_QUESTIONS]?.let { part -> readNewQuestionLines(part) } ?: emptyMap()
         val materials = Materials(
-            hints = readMaterialLines(parts.getValue(HINTS), HINT_LINE).mapValues { (_, matches) -> matches },
-            elements = readMaterialLines(parts.getValue(ANSWER_ELEMENTS), BULLET_LINE).mapValues { (_, matches) -> matches.map { it.groupValues[1] } },
-            rephrased = readMaterialLines(parts.getValue(REPHRASED_QUESTIONS), BULLET_LINE).mapValues { (_, matches) -> matches.map { it.groupValues[1] } },
+            hints = readMaterialLines(parts.getValue(HINTS)) { _, line ->
+                HINT_LINE.matchEntire(line)?.let { match -> nonBlank(match.groupValues[2])?.let { text -> Hint(match.groupValues[1], text) } }
+            },
+            elements = readMaterialLines(parts.getValue(ANSWER_ELEMENTS)) { _, line ->
+                BULLET_LINE.matchEntire(line)?.let { match -> nonBlank(match.groupValues[1]) }
+            },
+            rephrased = readMaterialLines(parts.getValue(REPHRASED_QUESTIONS)) { where, line ->
+                BULLET_LINE.matchEntire(line)?.let { match -> nonBlank(match.groupValues[1]) }?.let { text -> rephrasedQuestionOf(where, text) }
+            },
         )
         val (connectingQuestions, integrationQuiz) = readIntegrationLines(parts.getValue(INTEGRATION))
 
@@ -134,50 +164,61 @@ object StudyContentReader {
         return StudyContent(sections, StudyIntegration(connectingQuestions, integrationQuestions))
     }
 
-    /** 첫 비어 있지 않은 줄 = `# <폴더 경로> — 학습…`(마지막 ` — ` 조각이 `학습` 으로 시작 — 검사기와 같다. 경로가 그 주제인지는 부르는 쪽이 안다) */
+    /** 첫 비어 있지 않은 줄 = `# <무엇> — 학습`(그 줄이 ` — 학습` 으로 끝나고 앞의 무엇이 비어 있지 않다 — 고침 2 의 1. 경로가 그 주제인지는 검사기만 본다) */
     private fun checkTitle(study: String) {
         val title = study.lineSequence().first { line -> line.isNotBlank() }.trimEnd()
-        val pieces = title.removePrefix("# ").split(" — ")
-        if (!title.startsWith("# ") || pieces.size < 2 || pieces.first().isBlank() || !pieces.last().startsWith("학습")) {
+        if (!title.startsWith("# ") || !title.endsWith(TITLE_END) || title.removePrefix("# ").removeSuffix(TITLE_END).isBlank()) {
             reject(StudyContentProblem.TITLE_FORM, "첫 줄이 `# <폴더 경로> — 학습` 꼴이 아님 (${title.take(60)})")
         }
     }
 
+    private const val TITLE_END = " — 학습"
+
     /**
-     * 글 → `##` 마다의 [Part](아는 이름만 — 모르는 이름의 몸은 버린다) + 나온 `##` 이름의 차례. 울타리 줄과 그 안의 줄은 버린다 ·
-     * 첫 `##` 앞은 버린다(H1 은 [checkTitle] 이 봤다). 머리의 판정은 [DocumentSections] 와 같다(`## ` · `### ` 로 시작하는 줄 · 제목은 앞뒤 공백을 뺀다)
+     * 글 → H1 과 첫 `##` 사이의 줄 + `##` 마다의 [Part](아는 이름만 — 모르는 이름의 몸은 버린다) + 나온 `##` 이름의 차례.
+     * 머리의 판정은 [DocumentSections] 와 같다(울타리 밖의 `## ` · `### ` 로 시작하는 줄 · 제목은 앞뒤 공백을 뺀다). 울타리 줄과 그 안의 줄은 머리가 아닐 뿐
+     * 버리지 않고 그 자리의 줄로 둔다 — 꼴을 본다(고침 2 의 9 · 예전에는 건너뛰어 울타리 안의 `## 가짜` 같은 글을 받았다)
      */
-    private fun partsOf(study: String): Pair<Map<String, Part>, List<String>> {
+    private fun layoutOf(study: String): Layout {
+        val introLines = mutableListOf<String>()
         val parts = linkedMapOf<String, Part>()
         val names = mutableListOf<String>()
+        var titleSeen = false
         var current: Part? = null
         var fence: String? = null
         for (rawLine in study.split('\n')) {
             val line = rawLine.trimEnd()
             val openFence = fence
-            if (openFence != null) {
-                if (DocumentSections.closesFence(line, openFence)) fence = null
-                continue
-            }
-            val opening = DocumentSections.openingFenceOf(line)
-            if (opening != null) {
-                fence = opening
-                continue
+            val insideFence = when {
+                openFence != null -> {
+                    if (DocumentSections.closesFence(line, openFence)) fence = null
+                    true
+                }
+                else -> {
+                    fence = DocumentSections.openingFenceOf(line)
+                    fence != null
+                }
             }
             when {
-                line.startsWith("## ") -> {
+                !insideFence && line.startsWith("## ") -> {
                     val name = line.removePrefix("## ").trim()
                     names += name
                     current = if (name in PART_NAMES && name !in parts) Part(name).also { parts[name] = it } else null
                 }
+                names.isEmpty() -> {   // 첫 비어 있지 않은 줄은 H1([checkTitle] 이 봤다) · 그 뒤는 H1 과 첫 `##` 사이
+                    if (titleSeen || line.isBlank()) introLines += line else titleSeen = true
+                }
                 current == null -> Unit
-                line.startsWith("### ") && current.name !in PARTS_WITHOUT_ITEMS -> current.items += Item(line.removePrefix("### ").trim())
+                !insideFence && line.startsWith("### ") && current.name !in PARTS_WITHOUT_ITEMS -> current.items += Item(line.removePrefix("### ").trim())
                 current.items.isNotEmpty() -> current.items.last().lines += line
                 else -> current.lines += line
             }
         }
-        return parts to names
+        return Layout(introLines, parts, names)
     }
+
+    /** 앞뒤 공백(유니코드 공백 포함)을 뗀 글 — 공백뿐이면 null */
+    private fun nonBlank(text: String): String? = text.trim().ifEmpty { null }
 
     /** 내용이 없는 줄 — 빈 줄과 빈 불릿(빈 불릿은 검사기만 본다) */
     private fun isEmptyLine(line: String) = line.isBlank() || EMPTY_BULLET.matches(line)
@@ -209,7 +250,8 @@ object StudyContentReader {
                 val preReadingMatch = PRE_READING_LINE.matchEntire(line)
                 val quizMatch = QUIZ_LINE.matchEntire(line)
                 when {
-                    preReadingMatch != null && preReading == null -> preReading = preReadingMatch.groupValues[1]
+                    preReadingMatch != null && preReading == null ->
+                        preReading = nonBlank(preReadingMatch.groupValues[1]) ?: unexpectedLine(where, line)   // 유니코드 공백뿐인 칸
                     quizMatch != null && quiz == null -> quiz = quizNamesOf(where, quizMatch.groupValues[1])
                     else -> unexpectedLine(where, line)   // 둘째 읽기 전 질문 · 둘째 퀴즈 줄 포함
                 }
@@ -218,23 +260,29 @@ object StudyContentReader {
         }
     }
 
-    /** `## 새 질문` — 이름 → 질문의 글(불릿 `- ` 를 뺀 줄) */
+    /** `## 새 질문` — 이름 → 질문의 글(불릿 `- ` 를 뺀 줄). 줄은 `- N<수>. (<유형>) <질문>` — 유형 · 질문이 비어 있으면 꼴이 아닌 줄 */
     private fun readNewQuestionLines(part: Part): Map<String, String> {
+        val where = "`## $NEW_QUESTIONS`"
         val definitions = linkedMapOf<String, String>()
         for (line in part.lines) {
             if (isEmptyLine(line)) continue
-            val match = NEW_QUESTION_LINE.matchEntire(line) ?: unexpectedLine("`## $NEW_QUESTIONS`", line)
+            val match = NEW_QUESTION_LINE.matchEntire(line) ?: unexpectedLine(where, line)
             val name = match.groupValues[1]
-            if (name in definitions) unexpectedLine("`## $NEW_QUESTIONS` 에 `$name` 을 두 번 적음", line)
+            if (!NEW_QUESTION_NAME.matches(name)) {
+                reject(StudyContentProblem.QUESTION_NAME_FORM, "$where: `$name` 의 이름이 `N<수>` 꼴이 아님")
+            }
+            val body = NEW_QUESTION_BODY.matchEntire(match.groupValues[2]) ?: unexpectedLine(where, line)
+            if (body.groupValues[1].isBlank() || body.groupValues[2].isBlank()) unexpectedLine(where, line)
+            if (name in definitions) unexpectedLine("$where 에 `$name` 을 두 번 적음", line)
             definitions[name] = line.removePrefix("- ")
         }
         return definitions
     }
 
-    /** 힌트 · 정답의 요소 · 바꾼 질문 — 블록의 이름 → 그 블록의 [pattern] 에 맞는 줄들(파일의 차례) */
-    private fun readMaterialLines(part: Part, pattern: Regex): Map<String, List<MatchResult>> {
+    /** 힌트 · 정답의 요소 · 바꾼 질문 — 블록의 이름 → 그 블록의 줄을 [parse] 로 읽은 것(파일의 차례 · null 이면 꼴이 아닌 줄) */
+    private fun <T> readMaterialLines(part: Part, parse: (where: String, line: String) -> T?): Map<String, List<T>> {
         checkNoLinesBeforeItems(part)
-        val blocks = linkedMapOf<String, List<MatchResult>>()
+        val blocks = linkedMapOf<String, List<T>>()
         for (item in part.items) {
             if (!QUESTION_NAME.matches(item.title)) {
                 reject(StudyContentProblem.QUESTION_NAME_FORM,
@@ -242,7 +290,7 @@ object StudyContentReader {
             }
             val where = "`## ${part.name}` 의 `### ${item.title}`"
             if (item.title in blocks) unexpectedLine("$where 을 두 번 적음", "### ${item.title}")
-            blocks[item.title] = item.lines.filterNot(::isEmptyLine).map { line -> pattern.matchEntire(line) ?: unexpectedLine(where, line) }
+            blocks[item.title] = item.lines.filterNot(::isEmptyLine).map { line -> parse(where, line) ?: unexpectedLine(where, line) }
         }
         return blocks
     }
@@ -257,7 +305,7 @@ object StudyContentReader {
             val connectingMatch = CONNECTING_LINE.matchEntire(line)
             val quizMatch = QUIZ_LINE.matchEntire(line)
             when {
-                connectingMatch != null -> connecting += connectingMatch.groupValues[1]
+                connectingMatch != null -> connecting += nonBlank(connectingMatch.groupValues[1]) ?: unexpectedLine(where, line)   // 유니코드 공백뿐인 칸
                 quizMatch != null && quiz == null -> quiz = quizNamesOf(where, quizMatch.groupValues[1])
                 else -> unexpectedLine(where, line)   // 둘째 퀴즈 줄 포함
             }
@@ -266,7 +314,8 @@ object StudyContentReader {
     }
 
     /**
-     * 적은 절마다 정리 글의 절 — 제목이 꼭 하나와 같으면 그 절 · 둘 이상이면 부모를 적어야 한다 · 없으면 `<부모 ## 제목> > <제목>` 으로 그 부모 아래에서 찾는다(검사기와 같다).
+     * 적은 절마다 정리 글의 절(고침 2 의 8) — 제목만 적으면: 그 제목의 `##` 가 있으면 그 `##`(하나여야 한다) · 없으면 그 제목의 `###`(하나여야 한다).
+     * 그 제목이 없으면 `<부모 ## 제목> > <제목>` 으로 그 부모 아래의 `###` 를 찾는다(하나여야 한다 — 같은 부모 아래 같은 제목 둘은 적을 수 없다).
      * 본문이 빈 절 · 같은 절 두 번 · 읽기 전 질문 없음도 여기서 본다(절마다 이 차례로)
      */
     private fun resolveSections(written: List<WrittenSection>, summarySections: List<DocumentSection>): List<DocumentSection> {
@@ -275,6 +324,7 @@ object StudyContentReader {
         for (section in written) {
             val where = "절 `${section.title}`"
             val sameTitle = headed.filter { candidate -> candidate.title == section.title }
+                .let { matches -> matches.filter { candidate -> candidate.level == 2 }.ifEmpty { matches } }
             val summarySection = when {
                 sameTitle.size == 1 -> sameTitle.single()
                 sameTitle.size > 1 -> reject(StudyContentProblem.AMBIGUOUS_SECTION_TITLE,
@@ -328,7 +378,7 @@ object StudyContentReader {
                                 materials: Materials): StudyQuestion {
         val hints = materials.hints[name].orEmpty()
         if (hints.size != HINT_COUNT) reject(StudyContentProblem.HINT_COUNT, "`$name` 의 힌트 ${hints.size}칸 (${HINT_COUNT}칸)")
-        val hintNumbers = hints.map { hint -> hint.groupValues[1] }
+        val hintNumbers = hints.map { hint -> hint.number }
         if (hintNumbers != (1..HINT_COUNT).map(Int::toString)) {
             reject(StudyContentProblem.HINT_NUMBERING, "`$name` 의 힌트 번호가 $hintNumbers (`1.` ~ `3.` 차례로)")
         }
@@ -340,8 +390,8 @@ object StudyContentReader {
         if (rephrased.size !in REPHRASED_QUESTION_RANGE) {
             reject(StudyContentProblem.REPHRASED_QUESTION_COUNT, "`$name` 의 바꾼 질문 ${rephrased.size}줄 (1줄 ~ 3줄)")
         }
-        val hintTexts = hints.map { hint -> hint.groupValues[2] }
-        val rephrasedQuestions = rephrased.map(::rephrasedQuestionOf)
+        val hintTexts = hints.map { hint -> hint.text }
+        val rephrasedQuestions = rephrased
         val question = existing[name]
             ?: return newQuestions.getValue(name).let { text ->
                 StudyQuestion(StudyQuestionReference.New(name), text, QuizSplitter.questionHash(text), hintTexts, elements, rephrasedQuestions)
@@ -349,11 +399,20 @@ object StudyContentReader {
         return StudyQuestion(StudyQuestionReference.Existing(question.number), question.text, question.hash, hintTexts, elements, rephrasedQuestions)
     }
 
-    /** 바꾼 질문 한 줄 — 첫 ` — 답: ` 뒤가 답(없으면 null) */
-    private fun rephrasedQuestionOf(line: String): StudyRephrasedQuestion {
-        val separator = line.indexOf(ANSWER_SEPARATOR)
-        if (separator < 0) return StudyRephrasedQuestion(line, null)
-        return StudyRephrasedQuestion(line.substring(0, separator).trimEnd(), line.substring(separator + ANSWER_SEPARATOR.length).trim())
+    /**
+     * 바꾼 질문 한 줄(불릿 뒤의 글) — 첫 [ANSWER_SEPARATOR] 뒤가 답(없으면 null). 답이 비었거나, 구분자를 뗀 나머지에 [ANSWER_SEPARATOR_VARIANT] 가 있으면
+     * [StudyContentProblem.ANSWER_SEPARATOR_FORM] · 질문의 글이 비면 null(꼴이 아닌 줄)
+     */
+    private fun rephrasedQuestionOf(where: String, text: String): StudyRephrasedQuestion? {
+        val separator = text.indexOf(ANSWER_SEPARATOR)
+        val question = if (separator < 0) text else text.substring(0, separator).trim()
+        val answer = if (separator < 0) null else text.substring(separator + ANSWER_SEPARATOR.length).trim()
+        if (answer != null && answer.isEmpty()) reject(StudyContentProblem.ANSWER_SEPARATOR_FORM, "$where: 답의 구분자 ` — 답: ` 뒤가 비어 있음")
+        if (ANSWER_SEPARATOR_VARIANT.containsMatchIn(question) || (answer != null && ANSWER_SEPARATOR_VARIANT.containsMatchIn(answer))) {
+            reject(StudyContentProblem.ANSWER_SEPARATOR_FORM, "$where: 답의 구분자는 정확히 ` — 답: <글>` — 꼴이 다른 구분자 `${text.take(60)}`")
+        }
+        if (question.isEmpty()) return null
+        return StudyRephrasedQuestion(question, answer)
     }
 
     private fun normalizeLineEnds(markdown: String): String = markdown.replace("\r\n", "\n").replace('\r', '\n')
