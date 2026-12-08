@@ -75,6 +75,9 @@ sealed interface StudyWriteOutcome {
     data object StorageUnavailable : StudyWriteOutcome
 }
 
+/** 한 방문자(번호)의 그 주제 예측 · 대조 */
+data class VisitorStudyRecords(val visitorId: Long, val records: StudyTopicRecords)
+
 /** 방문자의 시도 목록 — 모르는 방문자는 빈 목록 */
 sealed interface AttemptsOutcome {
     data class Listed(val attempts: List<AttemptSummary>) : AttemptsOutcome
@@ -318,6 +321,10 @@ class StudyProgressService(
     /** 이 방문자의 그 주제 예측 · 대조 — 방문자를 만들지 않는다. DB 오류는 결과로 */
     fun studyRecords(requestId: String, presentedToken: String?, topicPath: String): VisitorRead<StudyTopicRecords> =
         readFor(requestId, presentedToken, "list study records") { visitor -> records.studyRecordsOf(visitor.id, topicPath) }
+
+    /** 학습 채팅의 재료 — 그 방문자의 번호와 그 주제의 예측 · 대조(기록 키가 방문자에 묶인다 — 고침 3 의 1). 방문자를 만들지 않는다 */
+    fun visitorStudyRecords(requestId: String, presentedToken: String?, topicPath: String): VisitorRead<VisitorStudyRecords> =
+        readFor(requestId, presentedToken, "list study records") { visitor -> VisitorStudyRecords(visitor.id, records.studyRecordsOf(visitor.id, topicPath)) }
 
     /** 그날(한국 날짜)의 시작과 끝 */
     private fun dayOf(now: Instant): Pair<Instant, Instant> {

@@ -120,10 +120,11 @@ class ChatService(
         fun historyKey(sessionId: String, docPath: String) = "$HISTORY_KEY_PREFIX$sessionId:$docPath"
 
         /**
-         * 학습 채팅의 기록 자리 — 키는 `chat:{session}:study:{topic}/{판}`(고침 2 의 1 — 판 = 정리 글 + 학습 콘텐츠의 sha256 앞 8자 · 판이 바뀌면 새 기록).
+         * 학습 채팅의 기록 자리 — 키는 `chat:{session}:study:{topic}/{판}/{방문자}`(고침 2 의 1 · 고침 3 의 1 — 판 = 정리 글 + 학습 콘텐츠의 sha256 앞 8자 ·
+         * 판이 바뀌면 새 기록 · 방문자 = 상태를 계산한 방문자의 번호 또는 `anon`). [historyKey] 는 [StudyChatView.historyKey]
          * 끝이 `.md` 가 아니라 어떤 글 경로의 키와도 같지 않고 [historyKeyPattern] 안이다(내 기록 지우기가 함께 지운다). [topic] 은 꼴을 본 주제 경로
          */
-        fun studyHistoryPath(topic: String, version: String) = "study:$topic/$version"
+        fun studyHistoryPath(topic: String, historyKey: String) = "study:$topic/$historyKey"
 
         /** 학습 채팅의 표지 — 지금 예측할 절의 읽기 전 질문 · 고른 열린 절의 학습자의 예측(글의 몫 안) */
         const val PRE_READING_MARK = "[지금 절의 읽기 전 질문]"
@@ -152,22 +153,15 @@ class ChatService(
     data class ChatMessage(val role: String, val content: String, val source: String? = null)
 
     /**
-     * 학습 채팅의 기록(`GET /api/chat/history?study_topic=`) — 지금 판의 키만 읽는다(위키의 기록 · 앞선 판의 기록은 보이지 않는다).
-     * 판을 모르면(콘텐츠를 읽지 못함) 빈 목록
+     * 학습 채팅의 기록(`GET /api/chat/history?study_topic=`) — 채팅과 같은 계산([StudyChatPort.viewFor])으로 구한 키만 읽는다
+     * (지금 판 · 그 쿠키의 방문자 — 위키의 기록 · 앞선 판 · 다른 방문자의 기록은 보이지 않는다). 판이 없거나 물러선 상태면 빈 목록
      */
-    fun studyHistory(requestId: String, sessionId: String, topic: String): List<ChatMessage> {
-        val version = try {
-            studyChat.historyVersionOf(requestId, topic)
-        } catch (error: Exception) {
-            requestLog.log(requestId, "chat study history version failed: ${error.javaClass.simpleName}", "warning")
-            null
-        }
-        return version?.let { history(sessionId, studyHistoryPath(topic, it)) }.orEmpty()
-    }
+    fun studyHistory(requestId: String, sessionId: String, topic: String, visitorToken: String?): List<ChatMessage> =
+        historyAt(sessionId, historyPathOf("", topic, studyViewOf(requestId, visitorToken, topic)))
 
-    /** 기록 자리 — 위키는 글 경로 · 학습은 지금 판의 키 · 학습인데 판을 모르면 null(기록을 싣지도 쓰지도 않는다 — 닫는 쪽) */
+    /** 기록 자리 — 위키는 글 경로 · 학습은 지금 판 · 방문자의 키 · 학습인데 판이 없거나 물러선 상태면 null(기록을 싣지도 쓰지도 않는다 — 닫는 쪽) */
     private fun historyPathOf(docPath: String, studyTopic: String?, study: StudyChatView?): String? =
-        if (studyTopic == null) docPath else study?.historyVersion?.let { studyHistoryPath(studyTopic, it) }
+        if (studyTopic == null) docPath else study?.historyKey?.let { studyHistoryPath(studyTopic, it) }
 
     private fun historyAt(sessionId: String, historyPath: String?): List<ChatMessage> = historyPath?.let { history(sessionId, it) }.orEmpty()
 

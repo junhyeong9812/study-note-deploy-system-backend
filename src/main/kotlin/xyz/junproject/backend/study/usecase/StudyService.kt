@@ -133,6 +133,9 @@ class StudyService(
          * `<주제>/2-summary.md` 를 주제로 받지 않는다). 학습 API 와 학습 채팅(`study_topic`)이 이 한 판정을 쓴다
          */
         fun isTopicPath(value: String): Boolean = QuizService.isTopicPath(value) && !value.endsWith(".md", ignoreCase = true)
+
+        /** 학습 채팅 기록의 방문자 자리 — 쿠키 없음 · 모르는 토큰 · 지운 방문자(고침 3 의 1) */
+        const val ANONYMOUS = "anon"
     }
 
     // ── 내용 읽기 ──────────────────────────────────────────
@@ -324,16 +327,13 @@ class StudyService(
 
     // ── 학습 채팅의 재료 ────────────────────────────────────
 
-    /** 지금 판의 정리 글과 학습 콘텐츠 — 둘 중 하나라도 없으면 그 칸이 null. 장애는 [ContentUnavailable] */
-    private class ReadTexts(val head: String, val summary: String?, val study: String?)
-
-    private fun readTexts(topic: String): ReadTexts = currentHead().let { head -> ReadTexts(head, readAt(head, summaryPath(topic)), readAt(head, studyPath(topic))) }
-
     /**
-     * 그 방문자에게 열린 절 — 주제 상태와 같은 읽기 · 같은 계산. 닫는 쪽으로 실패한다:
+     * 그 방문자에게 열린 절 — 주제 상태와 같은 읽기 · 같은 계산(이 한 번의 결과를 로컬 · 단추 · 자동 넘김 · 기록 읽기가 함께 쓴다). 닫는 쪽으로 실패한다:
      * 지금 판 · 정리 글을 읽지 못함 → 문서 없이 / 없는 주제 · 학습 콘텐츠 없음 · 읽지 못함 · 꼴 어긋남 → 처음부터 열린 절만(어느 절이 네 단계 절인지 모르니 `intro` 만) /
-     * DB 를 쓸 수 없음 · 모르는 방문자 → 빈 기록의 열린 절(첫 네 단계 절 앞의 읽기만 절). 방문자를 만들지 않는다.
-     * 기록의 판([StudyChatView.historyVersion])은 정리 글과 학습 콘텐츠를 모두 읽었을 때만 — 아니면 null(기록 없이 · 쓰지 않는다)
+     * DB 를 쓸 수 없음 → 빈 기록의 열린 절(첫 네 단계 절 앞의 읽기만 절) / 모르는 방문자 → 빈 기록(그 방문자의 상태 그대로). 방문자를 만들지 않는다.
+     * 기록 자리([StudyChatView.historyKey] = `{판}/{방문자}` — 고침 3 의 1)는 상태를 정상으로 계산했을 때만: 판은 그 계산에 쓴 정리 글 + 학습 콘텐츠 ·
+     * 방문자는 그 기록의 방문자 번호(쿠키 없음 · 모르는 토큰 · 지운 방문자는 [ANONYMOUS]). 물러선 상태(꼴 어긋남 · 질문 파일 없음 · 콘텐츠 읽기 장애 ·
+     * DB 실패)와 판이 없을 때(정리 글 · 학습 콘텐츠가 없거나 읽지 못함)는 null — 기록을 싣지도 쓰지도 않는다
      */
     override fun viewFor(requestId: String, visitorToken: String?, topic: String): StudyChatView {
         val head = try {
@@ -352,53 +352,44 @@ class StudyService(
             requestLog.log(requestId, "study chat without document: no summary topic=$topic", "warning")
             return StudyChatView.NO_DOCUMENT
         }
-        val introOnly = { version: String? -> StudyChatView(DocumentSections.of(summary).filter { it.id == DocumentSections.INTRO_ID }, null, emptyMap(), version) }
+        // 물러섬 — 어느 절이 네 단계 절인지 모르면 intro(제목이 없어 네 단계 절일 수 없다)만 · 기록 없이
+        val introOnly = StudyChatView(DocumentSections.of(summary).filter { it.id == DocumentSections.INTRO_ID }, null, emptyMap())
         val study = try {
             readAt(head, studyPath(topic))
         } catch (failure: ContentUnavailable) {
             requestLog.log(requestId, "study chat intro only: study content unreadable topic=$topic (${failure.cause?.javaClass?.simpleName})", "warning")
-            return introOnly(null)
+            return introOnly
         }
         if (study == null) {
             requestLog.log(requestId, "study chat intro only: no study content topic=$topic", "warning")
-            return introOnly(null)
+            return introOnly
         }
-        val version = studyVersionOf(summary, study)
-        // 어느 절이 네 단계 절인지 모르면 intro(제목이 없어 네 단계 절일 수 없다)만
         val content = try {
             contentOf(topic, head, StudyTexts(summary, study))
         } catch (failure: ContentUnavailable) {
             requestLog.log(requestId, "study chat intro only: content unreadable topic=$topic (${failure.cause?.javaClass?.simpleName})", "warning")
-            return introOnly(version)
+            return introOnly
         }
         val available = when (content) {
             is TopicContent.Available -> content
-            TopicContent.NotFound -> return introOnly(version).also { requestLog.log(requestId, "study chat intro only: no question file topic=$topic", "warning") }
-            is TopicContent.Unavailable -> return introOnly(version).also { logUnavailable(requestId, "chat", topic, content) }
+            TopicContent.NotFound -> return introOnly.also { requestLog.log(requestId, "study chat intro only: no question file topic=$topic", "warning") }
+            is TopicContent.Unavailable -> return introOnly.also { logUnavailable(requestId, "chat", topic, content) }
         }
-        val records = when (val read = progress.studyRecords(requestId, visitorToken, topic)) {
-            is VisitorRead.Read -> read.value
-            VisitorRead.NoVisitor, VisitorRead.StorageUnavailable -> StudyTopicRecords.EMPTY
+        val version = studyVersionOf(summary, study)
+        val (records, historyKey) = when (val read = progress.visitorStudyRecords(requestId, visitorToken, topic)) {
+            is VisitorRead.Read -> read.value.records to "$version/${read.value.visitorId}"
+            VisitorRead.NoVisitor -> StudyTopicRecords.EMPTY to "$version/$ANONYMOUS"
+            VisitorRead.StorageUnavailable -> StudyTopicRecords.EMPTY to null       // 물러섬 — 처음부터 열린 절만 · 기록 없이
         }
         val statuses = statusesOf(available, records)
         val open = statuses.filter { it.state.open }
         val openIds = open.map { it.section.id }.toSet()
-        requestLog.log(requestId, "study chat topic=$topic sections=${statuses.size} open=${open.size}")
+        requestLog.log(requestId, "study chat topic=$topic sections=${statuses.size} open=${open.size} history=${historyKey != null}")
         return StudyChatView(
             openSections = open.map { it.section },
             preReadingQuestion = statuses.firstOrNull { it.state == SectionState.PREDICT }?.staged?.preReadingQuestion,
             predictions = records.predictions.filter { it.sectionId in openIds }.associate { it.sectionId to it.text },
-            historyVersion = version,
+            historyKey = historyKey,
         )
     }
-
-    /** 학습 채팅 기록의 지금 판 — 정리 글과 학습 콘텐츠를 모두 읽었을 때만(아니면 null — 기록을 보이지 않는다) */
-    override fun historyVersionOf(requestId: String, topic: String): String? =
-        try {
-            val texts = readTexts(topic)
-            if (texts.summary == null || texts.study == null) null else studyVersionOf(texts.summary, texts.study)
-        } catch (failure: ContentUnavailable) {
-            requestLog.log(requestId, "study chat history without version topic=$topic (${failure.cause?.javaClass?.simpleName})", "warning")
-            null
-        }
 }

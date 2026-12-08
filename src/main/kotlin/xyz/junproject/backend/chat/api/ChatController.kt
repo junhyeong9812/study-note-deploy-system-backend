@@ -219,7 +219,7 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
         val messages = when {
             study_topic != null -> {
                 if (!StudyService.isTopicPath(study_topic)) return invalid
-                chatService.studyHistory(requestLog.acceptOrIssue(incomingId), sessionOf(request, response), study_topic)
+                chatService.studyHistory(requestLog.acceptOrIssue(incomingId), sessionOf(request, response), study_topic, visitorTokenOf(request))
             }
             doc_path != null && PathGuard.isSafeMarkdownPath(doc_path) && !PathGuard.isHidden(doc_path) ->
                 chatService.history(sessionOf(request, response), doc_path)
