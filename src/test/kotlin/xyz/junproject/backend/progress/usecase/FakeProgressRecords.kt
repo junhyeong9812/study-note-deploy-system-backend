@@ -12,7 +12,7 @@ data class StoredReadingMark(val markId: Long, val visitorId: Long, val topicPat
 
 /**
  * 메모리 저장소 — [ProgressRecords] 의 계약(같은 번호는 한 줄 · 첫 채점이 남음 · 남의 것은 null · 읽음 표시는 덧붙이기만 · 방문자를 지우면 그 표시도 ·
- * 의견은 시도마다 처음 것이 남고 방문자를 지우면 함께 사라짐)을 그대로 흉내 낸다.
+ * 의견은 시도마다 처음 것이 남고 방문자를 지우면 함께 사라짐 · 예측 · 대조는 방문자 · 주제 · 절마다 하나이고 방문자를 지우면 함께 사라짐)을 그대로 흉내 낸다.
  * [failing] 에 든 함수 이름은 DB 오류(DataAccessException)로 실패한다. 부른 것은 [calls] 에 남는다.
  */
 class FakeProgressRecords : ProgressRecords {
@@ -167,6 +167,7 @@ class FakeProgressRecords : ProgressRecords {
         val owned = ownedBy(visitorId)
         owned.forEach { attempts.remove(it.attemptId); attemptOwners.remove(it.attemptId); opinions.remove(it.attemptId) }
         synchronized(readingMarks) { readingMarks.removeIf { it.visitorId == visitorId } }
+        removeStudyRecordsOf(visitorId)
         visitorsByHash.entries.removeIf { it.value.id == visitorId }
         return owned.size
     }
@@ -193,6 +194,7 @@ class FakeProgressRecords : ProgressRecords {
         expired.forEach { visitor ->
             ownedBy(visitor.id).forEach { attempts.remove(it.attemptId); attemptOwners.remove(it.attemptId); opinions.remove(it.attemptId) }
             synchronized(readingMarks) { readingMarks.removeIf { it.visitorId == visitor.id } }
+            removeStudyRecordsOf(visitor.id)
             visitorsByHash.entries.removeIf { it.value.id == visitor.id }
         }
         return expired.size
@@ -249,6 +251,72 @@ class FakeProgressRecords : ProgressRecords {
     override fun opinionsOf(attemptIds: Collection<UUID>): List<QuizOpinion> {
         call("opinionsOf")
         return attemptIds.mapNotNull { opinions[it] }
+    }
+
+    // ── 단계 학습(S3a)의 예측 · 대조 — 넣은 차례 · (방문자 번호, 줄) ─────────────────
+
+    /** 예측 · 대조 — 이 목록 하나의 잠금이 DB 의 방문자 줄 잠금을 대신한다(같은 차례로 판정한다) */
+    val studyPredictions = mutableListOf<Pair<Long, StudyPrediction>>()
+    val studyContrasts = mutableListOf<Pair<Long, StudyContrast>>()
+
+    private fun studyRecordsLocked(visitorId: Long, topicPath: String) = StudyTopicRecords(
+        studyPredictions.filter { it.first == visitorId && it.second.topicPath == topicPath }.map { it.second },
+        studyContrasts.filter { it.first == visitorId && it.second.topicPath == topicPath }.map { it.second },
+    )
+
+    private fun removeStudyRecordsOf(visitorId: Long) = synchronized(studyPredictions) {
+        studyPredictions.removeIf { it.first == visitorId }
+        studyContrasts.removeIf { it.first == visitorId }
+    }
+
+    override fun studyRecordsOf(visitorId: Long, topicPath: String): StudyTopicRecords {
+        call("studyRecordsOf")
+        return synchronized(studyPredictions) { studyRecordsLocked(visitorId, topicPath) }
+    }
+
+    /** 줄의 (번호, 주제, 절, 낸 시각) — 예측 · 대조가 같은 차례의 판정을 함께 쓴다 */
+    private class StudyRowKey(val id: UUID, val topicPath: String, val sectionId: String, val submittedAt: Instant)
+
+    /** 저장소의 묶음과 같은 차례 — 같은 번호 → 남의 번호 → 이미 낸 절 → 지금 상태 → 그날의 수 → 넣기 */
+    private fun <T> recordStudy(visitorId: Long, rows: MutableList<Pair<Long, T>>, row: T, keyOf: (T) -> StudyRowKey,
+                                isCurrent: (StudyTopicRecords) -> Boolean, dayStart: Instant, dayEnd: Instant, dailyLimit: Int): StudyWrite =
+        synchronized(studyPredictions) {
+            if (visitorsByHash.values.none { it.id == visitorId }) throw DataAccessResourceFailureException("visitor gone (fake)")
+            val key = keyOf(row)
+            rows.firstOrNull { keyOf(it.second).id == key.id }?.let { (owner, _) ->
+                return if (owner == visitorId) StudyWrite.Stored(studyRecordsLocked(visitorId, key.topicPath), StudyWriteResult.REPLAYED) else StudyWrite.IdTaken
+            }
+            val records = studyRecordsLocked(visitorId, key.topicPath)
+            val mine = rows.filter { it.first == visitorId }.map { keyOf(it.second) }
+            if (mine.any { it.topicPath == key.topicPath && it.sectionId == key.sectionId }) return StudyWrite.Stored(records, StudyWriteResult.ALREADY)
+            if (!isCurrent(records)) return StudyWrite.NotCurrent
+            if (mine.count { !it.submittedAt.isBefore(dayStart) && it.submittedAt.isBefore(dayEnd) } >= dailyLimit) return StudyWrite.DailyLimitReached
+            rows += visitorId to row
+            StudyWrite.Stored(studyRecordsLocked(visitorId, key.topicPath), StudyWriteResult.SAVED)
+        }
+
+    override fun recordPrediction(visitorId: Long, prediction: StudyPrediction, isCurrent: (StudyTopicRecords) -> Boolean,
+                                  dayStart: Instant, dayEnd: Instant, dailyLimit: Int): StudyWrite {
+        call("recordPrediction")
+        return recordStudy(visitorId, studyPredictions, prediction, { StudyRowKey(it.predictionId, it.topicPath, it.sectionId, it.submittedAt) },
+            isCurrent, dayStart, dayEnd, dailyLimit)
+    }
+
+    override fun recordContrast(visitorId: Long, contrast: StudyContrast, isCurrent: (StudyTopicRecords) -> Boolean,
+                                dayStart: Instant, dayEnd: Instant, dailyLimit: Int): StudyWrite {
+        call("recordContrast")
+        return recordStudy(visitorId, studyContrasts, contrast, { StudyRowKey(it.contrastId, it.topicPath, it.sectionId, it.submittedAt) },
+            isCurrent, dayStart, dayEnd, dailyLimit)
+    }
+
+    override fun recordFirstPrediction(tokenHash: String, today: LocalDate, prediction: StudyPrediction): StudyTopicRecords? {
+        call("recordFirstPrediction")
+        return synchronized(studyPredictions) {
+            if (studyPredictions.any { it.second.predictionId == prediction.predictionId }) return null     // 한 묶음 — 방문자도 남기지 않는다
+            val visitor = Visitor(nextVisitorId++, today).also { visitorsByHash[tokenHash] = it }
+            studyPredictions += visitor.id to prediction
+            studyRecordsLocked(visitor.id, prediction.topicPath)
+        }
     }
 }
 

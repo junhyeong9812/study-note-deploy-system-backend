@@ -13,6 +13,7 @@ import java.time.Clock
 /**
  * 단계 학습(S3a)의 조립 — 기록은 [StudyProgressService] 로만 · 새 방문자의 분당 상한은 퀴즈와 같은 [NewVisitorLimit] 빈.
  * 시계는 [Clock] 빈이 있으면 그것(테스트가 넣는다), 없으면 UTC 의 시스템 시계 — 학습 경로와 같은 꼴
+ * [StudyService] 는 학습 채팅의 재료([xyz.junproject.backend.chat.usecase.StudyChatPort])로도 쓰인다
  */
 @Configuration
 class StudyConfiguration {

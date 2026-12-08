@@ -102,6 +102,41 @@ interface LearnerProgressPort {
     }
 }
 
+/**
+ * 학습 채팅(단계 학습 S3a)이 싣는 것 — 그 방문자에게 열린 절만.
+ * [openSections]: 정리 글을 한 번 나눈 절의 목록을 열린 범위로 거른 것(정리 글의 차례 그대로 · 이은 글을 다시 나누지 않는다) — null 이면 정리 글을 읽지 못함(문서 없이).
+ * [preReadingQuestion]: 지금 예측할 절(PREDICT)의 읽기 전 질문(없으면 null) · [predictions]: 열린 절 id → 그 방문자의 예측(학습자의 글)
+ */
+data class StudyChatView(
+    val openSections: List<xyz.junproject.backend.content.domain.DocumentSection>?,
+    val preReadingQuestion: String?,
+    val predictions: Map<String, String>,
+) {
+    /** 열린 절만 이은 글 — 정리 글을 읽지 못했으면 null */
+    val document: String? get() = openSections?.joinToString("") { it.markdown }
+
+    companion object {
+        /** 문서 없이 — 정리 글을 읽지 못함 · 학습 채팅의 재료를 만들다 실패함(닫는 쪽) */
+        val NO_DOCUMENT = StudyChatView(null, null, emptyMap())
+    }
+}
+
+/**
+ * 학습 채팅의 재료 — 주제 [topic](꼴은 부르는 쪽이 본 값)과 `study_visitor` 쿠키의 값([visitorToken] — 없으면 null)으로 그 방문자에게 열린 절을 구한다.
+ * 닫는 쪽으로 실패한다: 학습 콘텐츠를 읽지 못함 · 꼴 어긋남 · DB 를 쓸 수 없음 · 방문자를 모름이면 처음부터 열린 절만 · 정리 글을 읽지 못하면 [StudyChatView.NO_DOCUMENT].
+ * 방문자를 만들지 않는다
+ */
+interface StudyChatPort {
+    fun viewFor(requestId: String, visitorToken: String?, topic: String): StudyChatView
+
+    companion object {
+        /** 학습 콘텐츠를 모르는 곳 — 늘 문서 없이. 받지 않고 만든 [ChatService] 의 기본 */
+        val NONE: StudyChatPort = object : StudyChatPort {
+            override fun viewFor(requestId: String, visitorToken: String?, topic: String): StudyChatView = StudyChatView.NO_DOCUMENT
+        }
+    }
+}
+
 /** 방문자 한도의 계수가 답한 것 — 로그에는 [word](`visitor escalation: <word>` — 명세 불변식 7) */
 enum class VisitorQuotaResult(val word: String) {
     ALLOWED("allowed"), PER_ADDRESS_LIMIT("per_address_limit"), TOTAL_LIMIT("total_limit"), COUNTER_UNAVAILABLE("counter_unavailable"),

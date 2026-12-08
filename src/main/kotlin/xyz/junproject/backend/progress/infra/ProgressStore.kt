@@ -9,6 +9,7 @@ import org.springframework.jdbc.core.RowMapper
 import xyz.junproject.backend.progress.domain.Grade
 import xyz.junproject.backend.progress.usecase.AnswerSubmission
 import xyz.junproject.backend.progress.usecase.AttemptSummary
+import xyz.junproject.backend.progress.usecase.ContrastVerdict
 import xyz.junproject.backend.progress.usecase.GradedQuestionAttempts
 import xyz.junproject.backend.progress.usecase.OpinionSource
 import xyz.junproject.backend.progress.usecase.ProgressRecords
@@ -17,6 +18,11 @@ import xyz.junproject.backend.progress.usecase.QuizOpinion
 import xyz.junproject.backend.progress.usecase.ReadingMark
 import xyz.junproject.backend.progress.usecase.ReadingMarkWrite
 import xyz.junproject.backend.progress.usecase.StoredAttempt
+import xyz.junproject.backend.progress.usecase.StudyContrast
+import xyz.junproject.backend.progress.usecase.StudyPrediction
+import xyz.junproject.backend.progress.usecase.StudyTopicRecords
+import xyz.junproject.backend.progress.usecase.StudyWrite
+import xyz.junproject.backend.progress.usecase.StudyWriteResult
 import xyz.junproject.backend.progress.usecase.TopicDayAttempts
 import xyz.junproject.backend.progress.usecase.Visitor
 import java.sql.Connection
@@ -29,7 +35,7 @@ import java.time.ZoneOffset
 import java.util.UUID
 
 /**
- * PostgreSQL 저장소 — 표 study_visitor · quiz_attempt · quiz_grade · reading_mark · quiz_opinion(실습의 표 practice_submission · practice_baseline 도 여기서 만든다 — 쓰는 쪽은 PracticeStore).
+ * PostgreSQL 저장소 — 표 study_visitor · quiz_attempt · quiz_grade · reading_mark · quiz_opinion · study_prediction · study_contrast(실습의 표 practice_submission · practice_baseline 도 여기서 만든다 — 쓰는 쪽은 PracticeStore).
  * 표는 처음 닿을 때 만든다(만들기에 성공하기 전까지는 호출마다 다시 시도한다) — 뜬 직후의 미리 만들기는 설정이 부른다.
  * DB 에 닿지 못하면([couldNotConnect]) [unavailablePause] 동안은 DB 에 닿아 보지 않고 곧바로 실패한다(명세 15 · 16) — 요청마다 풀 대기(2초)를 치르지 않게.
  * 풀이 바닥나 기다리다 넘은 것 · SQL 오류는 그 요청만 실패한다(쉼을 걸지 않는다). 쉼은 흐른 시간([nanoTime])으로 잰다.
@@ -135,7 +141,123 @@ class ProgressStore(
                 created_at      TIMESTAMPTZ NOT NULL
             )
             """,
+            // 단계 학습의 예측 · 대조(절 단위 학습 프로세스 S3a) — 방문자 · 주제 · 절마다 하나 · 넣기만 한다(처음 것이 남는다).
+            // 방문자가 지워지면(내 기록 지우기 · 1년 삭제) 함께 지워진다. IF NOT EXISTS 라 이미 있는 DB 에도 붙는다 — 다른 표는 건드리지 않는다
+            """
+            CREATE TABLE IF NOT EXISTS study_prediction (
+                prediction_id UUID PRIMARY KEY,
+                visitor_id    BIGINT NOT NULL REFERENCES study_visitor (id) ON DELETE CASCADE,
+                topic_path    TEXT NOT NULL,
+                section_id    TEXT NOT NULL,
+                study_sha     TEXT NOT NULL,
+                prediction    TEXT NOT NULL,
+                submitted_at  TIMESTAMPTZ NOT NULL,
+                UNIQUE (visitor_id, topic_path, section_id)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS study_contrast (
+                contrast_id  UUID PRIMARY KEY,
+                visitor_id   BIGINT NOT NULL REFERENCES study_visitor (id) ON DELETE CASCADE,
+                topic_path   TEXT NOT NULL,
+                section_id   TEXT NOT NULL,
+                verdict      TEXT NOT NULL CHECK (verdict IN ('SAME', 'SAME_DIRECTION', 'DIFFERENT')),
+                explanation  TEXT,
+                submitted_at TIMESTAMPTZ NOT NULL,
+                UNIQUE (visitor_id, topic_path, section_id)
+            )
+            """,
         )
+
+        /** 예측 · 대조의 표 — 같은 꼴의 묶음([recordStudy])이 둘을 함께 쓴다(이름은 이 코드의 상수만 — 입력이 들지 않는다) */
+        enum class StudyTable(val table: String, val idColumn: String) {
+            PREDICTION("study_prediction", "prediction_id"), CONTRAST("study_contrast", "contrast_id"),
+        }
+
+        /** 그 번호의 주인(방문자 번호) — 없으면 null */
+        fun studyOwnerOf(connection: Connection, table: StudyTable, id: UUID): Long? =
+            connection.prepareStatement("SELECT visitor_id FROM ${table.table} WHERE ${table.idColumn} = ?").use { statement ->
+                statement.setObject(1, id)
+                statement.executeQuery().use { result -> if (result.next()) result.getLong(1) else null }
+            }
+
+        /** 이 방문자의 그 주제 예측 · 대조 — 낸 시각의 차례 */
+        fun readStudyRecords(connection: Connection, visitorId: Long, topicPath: String): StudyTopicRecords {
+            val predictions = connection.prepareStatement(
+                "SELECT prediction_id, topic_path, section_id, study_sha, prediction, submitted_at FROM study_prediction " +
+                    "WHERE visitor_id = ? AND topic_path = ? ORDER BY submitted_at, prediction_id",
+            ).use { statement ->
+                statement.setLong(1, visitorId)
+                statement.setString(2, topicPath)
+                statement.executeQuery().use { result ->
+                    buildList {
+                        while (result.next()) add(StudyPrediction(
+                            result.getObject("prediction_id", UUID::class.java), result.getString("topic_path"), result.getString("section_id"),
+                            result.getString("study_sha"), result.getString("prediction"),
+                            result.getObject("submitted_at", OffsetDateTime::class.java).toInstant(),
+                        ))
+                    }
+                }
+            }
+            val contrasts = connection.prepareStatement(
+                "SELECT contrast_id, topic_path, section_id, verdict, explanation, submitted_at FROM study_contrast " +
+                    "WHERE visitor_id = ? AND topic_path = ? ORDER BY submitted_at, contrast_id",
+            ).use { statement ->
+                statement.setLong(1, visitorId)
+                statement.setString(2, topicPath)
+                statement.executeQuery().use { result ->
+                    buildList {
+                        while (result.next()) add(StudyContrast(
+                            result.getObject("contrast_id", UUID::class.java), result.getString("topic_path"), result.getString("section_id"),
+                            ContrastVerdict.valueOf(result.getString("verdict")), result.getString("explanation"),
+                            result.getObject("submitted_at", OffsetDateTime::class.java).toInstant(),
+                        ))
+                    }
+                }
+            }
+            return StudyTopicRecords(predictions, contrasts)
+        }
+
+        /** 예측 한 줄을 넣는다 — 같은 번호 · 같은 (방문자, 주제, 절)이 있으면 아무것도 하지 않는다. 넣은 줄의 수 */
+        fun insertPrediction(connection: Connection, visitorId: Long, prediction: StudyPrediction): Int =
+            connection.prepareStatement(
+                "INSERT INTO study_prediction (prediction_id, visitor_id, topic_path, section_id, study_sha, prediction, submitted_at) " +
+                    "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+            ).use { statement ->
+                statement.setObject(1, prediction.predictionId)
+                statement.setLong(2, visitorId)
+                statement.setString(3, prediction.topicPath)
+                statement.setString(4, prediction.sectionId)
+                statement.setString(5, prediction.studySha)
+                statement.setString(6, prediction.text)
+                statement.setObject(7, timestamp(prediction.submittedAt))
+                statement.executeUpdate()
+            }
+
+        /** 대조 한 줄을 넣는다 — [insertPrediction] 과 같은 규칙 */
+        fun insertContrast(connection: Connection, visitorId: Long, contrast: StudyContrast): Int =
+            connection.prepareStatement(
+                "INSERT INTO study_contrast (contrast_id, visitor_id, topic_path, section_id, verdict, explanation, submitted_at) " +
+                    "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+            ).use { statement ->
+                statement.setObject(1, contrast.contrastId)
+                statement.setLong(2, visitorId)
+                statement.setString(3, contrast.topicPath)
+                statement.setString(4, contrast.sectionId)
+                statement.setString(5, contrast.verdict.name)
+                statement.setString(6, contrast.explanation)
+                statement.setObject(7, timestamp(contrast.submittedAt))
+                statement.executeUpdate()
+            }
+
+        /** 방문자 줄을 잠근다(FOR UPDATE — 같은 방문자의 쓰기가 여기서 한 줄로 선다). 줄이 없으면(그 사이 지워짐) DataAccessException */
+        fun lockVisitor(connection: Connection, visitorId: Long, what: String) {
+            val locked = connection.prepareStatement("SELECT id FROM study_visitor WHERE id = ? FOR UPDATE").use { statement ->
+                statement.setLong(1, visitorId)
+                statement.executeQuery().use { result -> result.next() }
+            }
+            if (!locked) throw EmptyResultDataAccessException("study visitor gone before the $what", 1)
+        }
 
         const val INSERT_OPINION = """
             INSERT INTO quiz_opinion (attempt_id, opinion, suggested_grade, source, created_at)
@@ -497,7 +619,7 @@ class ProgressStore(
     override fun countAttempts(visitorId: Long): Int =
         reach { database -> database.queryForObject("SELECT count(*) FROM quiz_attempt WHERE visitor_id = ?", Int::class.java, visitorId)!! }
 
-    /** 한 문장 — 바깥 SELECT 는 지우기 전의 스냅숏을 보므로 지운 방문자의 시도 수가 나온다(시도 · 채점 · 읽음 표시는 ON DELETE CASCADE) */
+    /** 한 문장 — 바깥 SELECT 는 지우기 전의 스냅숏을 보므로 지운 방문자의 시도 수가 나온다(시도 · 채점 · 읽음 표시 · 예측 · 대조는 ON DELETE CASCADE) */
     override fun deleteVisitor(visitorId: Long): Int =
         reach { database -> database.queryForObject(
             """
@@ -547,11 +669,7 @@ class ProgressStore(
     ): ReadingMarkWrite =
         reach { database ->
             inTransaction(database) { connection ->
-                val locked = connection.prepareStatement("SELECT id FROM study_visitor WHERE id = ? FOR UPDATE").use { statement ->
-                    statement.setLong(1, visitorId)
-                    statement.executeQuery().use { result -> result.next() }
-                }
-                if (!locked) throw EmptyResultDataAccessException("study visitor gone before the reading mark", 1)
+                lockVisitor(connection, visitorId, "reading mark")
                 val latest = connection.prepareStatement(
                     "SELECT is_read, marked_at FROM reading_mark WHERE visitor_id = ? AND topic_path = ? ORDER BY mark_id DESC LIMIT 1",
                 ).use { statement ->
@@ -590,6 +708,76 @@ class ProgressStore(
     override fun recordOpinion(opinion: QuizOpinion): Boolean =
         reach { database -> database.update(INSERT_OPINION.trimIndent(), opinion.attemptId, opinion.text, opinion.suggestedGrade?.name,
             opinion.source.word, timestamp(opinion.createdAt)) == 1 }
+
+    override fun studyRecordsOf(visitorId: Long, topicPath: String): StudyTopicRecords =
+        reach { database -> database.execute(ConnectionCallback { connection -> readStudyRecords(connection, visitorId, topicPath) })!! }
+
+    override fun recordPrediction(visitorId: Long, prediction: StudyPrediction, isCurrent: (StudyTopicRecords) -> Boolean,
+                                  dayStart: Instant, dayEnd: Instant, dailyLimit: Int): StudyWrite =
+        recordStudy(visitorId, StudyTable.PREDICTION, prediction.predictionId, prediction.topicPath, isCurrent, dayStart, dayEnd, dailyLimit,
+            alreadyIn = { records -> records.predictions.any { it.sectionId == prediction.sectionId } },
+            insert = { connection -> insertPrediction(connection, visitorId, prediction) })
+
+    override fun recordContrast(visitorId: Long, contrast: StudyContrast, isCurrent: (StudyTopicRecords) -> Boolean,
+                                dayStart: Instant, dayEnd: Instant, dailyLimit: Int): StudyWrite =
+        recordStudy(visitorId, StudyTable.CONTRAST, contrast.contrastId, contrast.topicPath, isCurrent, dayStart, dayEnd, dailyLimit,
+            alreadyIn = { records -> records.contrasts.any { it.sectionId == contrast.sectionId } },
+            insert = { connection -> insertContrast(connection, visitorId, contrast) })
+
+    /**
+     * 예측 · 대조의 묶음 — 방문자 줄의 잠금(FOR UPDATE) → 같은 번호(내 것이면 처음 결과 · 남의 것이면 거절) → 이미 낸 절 → 지금 상태의 판정 →
+     * 그날(한국 날짜 — 부르는 쪽이 [dayStart, dayEnd) 로 준다)의 수 → 넣기. 고치거나 지우는 SQL 이 없다.
+     * 넣기가 아무것도 넣지 못하면(다른 방문자가 같은 번호를 동시에 넣어 그 끝을 기다린 뒤) 번호의 주인으로 다시 가른다 — UNIQUE 위반이 500 이 되지 않는다
+     */
+    private fun recordStudy(
+        visitorId: Long, table: StudyTable, id: UUID, topicPath: String, isCurrent: (StudyTopicRecords) -> Boolean,
+        dayStart: Instant, dayEnd: Instant, dailyLimit: Int, alreadyIn: (StudyTopicRecords) -> Boolean, insert: (Connection) -> Int,
+    ): StudyWrite =
+        reach { database ->
+            inTransaction(database) { connection ->
+                lockVisitor(connection, visitorId, table.table)
+                when (studyOwnerOf(connection, table, id)) {
+                    null -> Unit
+                    visitorId -> return@inTransaction StudyWrite.Stored(readStudyRecords(connection, visitorId, topicPath), StudyWriteResult.REPLAYED)
+                    else -> return@inTransaction StudyWrite.IdTaken
+                }
+                val records = readStudyRecords(connection, visitorId, topicPath)
+                if (alreadyIn(records)) return@inTransaction StudyWrite.Stored(records, StudyWriteResult.ALREADY)
+                if (!isCurrent(records)) return@inTransaction StudyWrite.NotCurrent
+                val today = connection.prepareStatement(
+                    "SELECT count(*) FROM ${table.table} WHERE visitor_id = ? AND submitted_at >= ? AND submitted_at < ?",
+                ).use { statement ->
+                    statement.setLong(1, visitorId)
+                    statement.setObject(2, timestamp(dayStart))
+                    statement.setObject(3, timestamp(dayEnd))
+                    statement.executeQuery().use { result -> result.next(); result.getInt(1) }
+                }
+                if (today >= dailyLimit) return@inTransaction StudyWrite.DailyLimitReached
+                if (insert(connection) == 1) {
+                    return@inTransaction StudyWrite.Stored(readStudyRecords(connection, visitorId, topicPath), StudyWriteResult.SAVED)
+                }
+                // 넣지 못함 — 같은 번호를 다른 방문자가 막 넣었다(이 방문자의 절은 잠금 아래에서 비어 있음을 보았다)
+                when (studyOwnerOf(connection, table, id)) {
+                    visitorId -> StudyWrite.Stored(readStudyRecords(connection, visitorId, topicPath), StudyWriteResult.REPLAYED)
+                    null -> throw org.springframework.dao.IncorrectResultSizeDataAccessException("study ${table.table} not inserted", 1)
+                    else -> StudyWrite.IdTaken
+                }
+            }
+        }
+
+    /** 첫 예측 — 방문자 줄과 예측을 한 트랜잭션으로. 예측 번호가 남의 것이면(동시에 넣는 중인 남의 줄은 그 끝을 기다린다) 되돌려 방문자 줄도 남기지 않고 null */
+    override fun recordFirstPrediction(tokenHash: String, today: LocalDate, prediction: StudyPrediction): StudyTopicRecords? =
+        reach { database ->
+            inTransaction(database) { connection ->
+                val visitorId = insertVisitor(connection, tokenHash, today, prediction.submittedAt)
+                if (insertPrediction(connection, visitorId, prediction) == 1) {
+                    readStudyRecords(connection, visitorId, prediction.topicPath)
+                } else {
+                    connection.rollback()        // 남의 번호 — 방금 만든 방문자 줄까지 되돌린다
+                    null
+                }
+            }
+        }
 
     /** 시도 번호의 배열 하나로 한 번에 읽는다 — 빈 목록이면 DB 에 닿지 않는다 */
     override fun opinionsOf(attemptIds: Collection<UUID>): List<QuizOpinion> {

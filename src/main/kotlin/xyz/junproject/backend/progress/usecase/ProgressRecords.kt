@@ -93,6 +93,50 @@ enum class OpinionSource(val word: String) { LOCAL("local"), CLAUDE("claude") }
  */
 data class QuizOpinion(val attemptId: UUID, val text: String, val suggestedGrade: Grade?, val source: OpinionSource, val createdAt: Instant)
 
+/** 대조의 갈래(단계 학습 S3a) — 표 · 응답에는 이름 그대로 */
+enum class ContrastVerdict { SAME, SAME_DIRECTION, DIFFERENT }
+
+/** 예측 한 줄(단계 학습 S3a) — [studySha] 는 그 요청이 읽은 글 저장소의 판(기록용) · [text] 는 학습자의 글(로그에 남기지 않는다) */
+data class StudyPrediction(
+    val predictionId: UUID,
+    val topicPath: String,
+    val sectionId: String,
+    val studySha: String,
+    val text: String,
+    val submittedAt: Instant,
+)
+
+/** 대조 한 줄(단계 학습 S3a) — [explanation] 은 갈래가 [ContrastVerdict.DIFFERENT] 일 때만 있다 */
+data class StudyContrast(
+    val contrastId: UUID,
+    val topicPath: String,
+    val sectionId: String,
+    val verdict: ContrastVerdict,
+    val explanation: String?,
+    val submittedAt: Instant,
+)
+
+/** 한 방문자 · 한 주제의 예측과 대조 — 절의 상태는 이것과 지금 판의 글로 계산한다 */
+data class StudyTopicRecords(val predictions: List<StudyPrediction>, val contrasts: List<StudyContrast>) {
+    companion object {
+        val EMPTY = StudyTopicRecords(emptyList(), emptyList())
+    }
+}
+
+/** 저장된 예측 · 대조의 갈래 — 새로 넣음 · 같은 번호의 재전송(처음 결과) · 이미 낸 절(다른 번호 — 처음 것이 그대로) */
+enum class StudyWriteResult { SAVED, REPLAYED, ALREADY }
+
+/** 예측 · 대조를 넣은 결과 — 판정의 차례: 같은 번호 → 남의 번호 → 이미 낸 절 → 지금 상태가 아님 → 그날의 상한 → 넣기 */
+sealed interface StudyWrite {
+    /** [records] = 그 뒤의 그 주제 기록(같은 트랜잭션에서 읽은 것) */
+    data class Stored(val records: StudyTopicRecords, val result: StudyWriteResult) : StudyWrite
+    /** 그 번호를 다른 방문자가 이미 씀 — 아무것도 넣지 않는다 */
+    data object IdTaken : StudyWrite
+    /** 그 절이 지금 그 단계가 아님(예측은 PREDICT · 대조는 CONTRAST) — 넣지 않는다 */
+    data object NotCurrent : StudyWrite
+    data object DailyLimitReached : StudyWrite
+}
+
 /**
  * 방문자 · 시도 · 채점 · 읽음 표시의 저장소. DB 오류는 예외(스프링의 DataAccessException)로 던진다 — "없음"과 "확인 불가"를 가른다.
  * 시도와 채점 · 읽음 표시는 덧붙이기만 한다(어느 줄도 고치지 않는다 — 지워지는 것은 방문자의 삭제에 딸려서뿐).
@@ -175,4 +219,21 @@ interface ProgressRecords {
     fun recordOpinion(opinion: QuizOpinion): Boolean
     /** 시도 번호들의 의견 — 한 번의 조회. 의견이 없는 시도는 빠진다. 시도의 소유는 부르는 쪽이 이미 본 번호만 넘긴다 */
     fun opinionsOf(attemptIds: Collection<UUID>): List<QuizOpinion>
+    /** 이 방문자의 그 주제 예측 · 대조(단계 학습 S3a) — 낸 시각의 차례 */
+    fun studyRecordsOf(visitorId: Long, topicPath: String): StudyTopicRecords
+    /**
+     * 예측을 덧붙인다(단계 학습 S3a) — 한 트랜잭션 안에서 방문자 줄을 잠그고(같은 방문자의 예측 · 대조가 한 줄로 선다) [StudyWrite] 의 차례로 판정한다.
+     * [isCurrent] 는 잠금 아래에서 읽은 그 주제의 기록으로 "그 절이 지금 PREDICT 인가"를 답한다. 그날 = [dayStart, dayEnd) 의 예측 수가 [dailyLimit] 에 닿으면 넣지 않는다.
+     * 방문자 줄이 없으면(그 사이 지워짐) DataAccessException
+     */
+    fun recordPrediction(visitorId: Long, prediction: StudyPrediction, isCurrent: (StudyTopicRecords) -> Boolean,
+                         dayStart: Instant, dayEnd: Instant, dailyLimit: Int): StudyWrite
+    /**
+     * 첫 예측(쿠키 없음 · 모르는 토큰) — 방문자 줄과 예측을 한 트랜잭션으로 넣고 그 주제의 기록을 돌려준다.
+     * 예측 번호가 이미 다른 방문자의 것이면 아무것도 남기지 않고 null. DB 오류면 아무것도 남기지 않고 DataAccessException
+     */
+    fun recordFirstPrediction(tokenHash: String, today: LocalDate, prediction: StudyPrediction): StudyTopicRecords?
+    /** 대조를 덧붙인다 — [recordPrediction] 과 같은 묶음 · 같은 차례([isCurrent] 는 "그 절이 지금 CONTRAST 인가" · 상한은 그날의 대조 수) */
+    fun recordContrast(visitorId: Long, contrast: StudyContrast, isCurrent: (StudyTopicRecords) -> Boolean,
+                       dayStart: Instant, dayEnd: Instant, dailyLimit: Int): StudyWrite
 }
