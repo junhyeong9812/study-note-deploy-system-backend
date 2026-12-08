@@ -71,15 +71,18 @@ object DocumentSections {
         else -> null
     }
 
-    /** 울타리를 여는 줄의 표지 — 백틱 울타리는 info 에 백틱이 없을 때만(CommonMark — "```code``` 은 인라인" 같은 줄은 울타리가 아니다) */
-    private fun openingFenceOf(line: String): String? {
+    /**
+     * 울타리를 여는 줄의 표지 — 백틱 울타리는 info 에 백틱이 없을 때만(CommonMark — "```code``` 은 인라인" 같은 줄은 울타리가 아니다).
+     * 학습 콘텐츠의 읽기([xyz.junproject.backend.study.domain.StudyContentReader])도 이 판정을 쓴다
+     */
+    internal fun openingFenceOf(line: String): String? {
         val match = FENCE_OPENING.find(line) ?: return null
         val (marker, info) = match.destructured
         return if (marker[0] == '`' && info.contains('`')) null else marker
     }
 
     /** 여는 줄과 같은 글자로 같거나 더 긴 줄(들여쓰기 0 ~ 3칸 · 뒤의 빈칸만 허용)이 울타리를 닫는다 */
-    private fun closesFence(line: String, opening: String): Boolean {
+    internal fun closesFence(line: String, opening: String): Boolean {
         val content = line.trimStart(' ')
         if (line.length - content.length > 3) return false
         val marker = content.trimEnd()

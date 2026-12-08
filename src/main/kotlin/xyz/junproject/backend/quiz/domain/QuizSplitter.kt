@@ -8,20 +8,14 @@ import java.security.MessageDigest
 object QuizSplitter {
     /** 두 파일의 글을 받아 질문 단위로 쪼갠다. 쪼갤 수 없으면 [QuizSplitResult.Unsplittable] — 예외를 던지지 않는다. */
     fun split(questionMarkdown: String, answerMarkdown: String): QuizSplitResult {
-        val questionLines = linesOutsideFence(questionMarkdown)
-        if (questionLines.none { line -> line.isQuestionSectionHeading() }) {
-            return QuizSplitResult.Unsplittable(UnsplittableReason.NO_QUESTION_SECTION)
+        val questions = when (val questionsOnly = questionsOf(questionMarkdown)) {
+            is QuizSplitResult.Unsplittable -> return questionsOnly
+            is QuizSplitResult.Split -> questionsOnly.questions
         }
-        val questions = splitQuestions(questionLines)
-        if (questions.isEmpty()) return QuizSplitResult.Unsplittable(UnsplittableReason.NO_NUMBERED_QUESTION)
         val answers = splitAnswers(linesOutsideFence(answerMarkdown))
 
         val questionNumbers = questions.map { question -> question.number }
         val answerNumbers = answers.map { answer -> answer.number }
-        val duplicateQuestionNumbers = duplicatesOf(questionNumbers)
-        if (duplicateQuestionNumbers.isNotEmpty()) {
-            return QuizSplitResult.Unsplittable(UnsplittableReason.DUPLICATE_QUESTION_NUMBER, duplicateQuestionNumbers)
-        }
         val duplicateAnswerNumbers = duplicatesOf(answerNumbers)
         if (duplicateAnswerNumbers.isNotEmpty()) {
             return QuizSplitResult.Unsplittable(UnsplittableReason.DUPLICATE_ANSWER_NUMBER, duplicateAnswerNumbers)
@@ -32,6 +26,24 @@ object QuizSplitter {
         if (extraNumbers.isNotEmpty()) return QuizSplitResult.Unsplittable(UnsplittableReason.EXTRA_ANSWER, extraNumbers)
 
         return QuizSplitResult.Split(questions, answers)
+    }
+
+    /**
+     * 질문 파일만 질문 단위로 쪼갠다 — [split] 이 질문 쪽에서 보는 것(질문 절 · 번호 질문 · 겹친 번호)을 같은 차례로 보고, 질문의 글 · 해시도 [split] 과 같다.
+     * 정답 파일은 보지 않는다 — 쪼개면 [QuizSplitResult.Split] 의 `answers` 는 빈 목록. 쪼갤 수 없으면 [QuizSplitResult.Unsplittable] — 예외를 던지지 않는다.
+     */
+    fun questionsOf(questionMarkdown: String): QuizSplitResult {
+        val questionLines = linesOutsideFence(questionMarkdown)
+        if (questionLines.none { line -> line.isQuestionSectionHeading() }) {
+            return QuizSplitResult.Unsplittable(UnsplittableReason.NO_QUESTION_SECTION)
+        }
+        val questions = splitQuestions(questionLines)
+        if (questions.isEmpty()) return QuizSplitResult.Unsplittable(UnsplittableReason.NO_NUMBERED_QUESTION)
+        val duplicateQuestionNumbers = duplicatesOf(questions.map { question -> question.number })
+        if (duplicateQuestionNumbers.isNotEmpty()) {
+            return QuizSplitResult.Unsplittable(UnsplittableReason.DUPLICATE_QUESTION_NUMBER, duplicateQuestionNumbers)
+        }
+        return QuizSplitResult.Split(questions, emptyList())
     }
 
     /** 질문의 글에서 끝의 공백 · 빈 줄을 뺀 것으로 낸 해시. 같은 글이면 언제나 같은 값. */
