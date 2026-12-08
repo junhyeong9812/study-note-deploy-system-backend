@@ -34,4 +34,40 @@ class RedisGradingQuotaTest {
         io.mockk.every { failing.opsForValue() } throws org.springframework.data.redis.RedisConnectionFailureException("down")
         assertFalse(RedisGradingQuota(failing, clock).tryUse(7L))
     }
+
+    // ── 고침 4 의 4: 만료 설정의 실패는 장애가 아니다 ──────
+
+    /** INCR 은 [count] 를 돌려주고 EXPIRE 는 어느 꼴로 불러도 예외인 Redis — 부른 EXPIRE 의 수를 센다 */
+    private fun expireFailing(count: Long): Pair<org.springframework.data.redis.core.StringRedisTemplate, java.util.concurrent.atomic.AtomicInteger> {
+        val template = io.mockk.mockk<org.springframework.data.redis.core.StringRedisTemplate>(relaxed = true)
+        val values = io.mockk.mockk<org.springframework.data.redis.core.ValueOperations<String, String>>(relaxed = true)
+        val expires = java.util.concurrent.atomic.AtomicInteger()
+        io.mockk.every { template.opsForValue() } returns values
+        io.mockk.every { values.increment(any<String>()) } returns count
+        io.mockk.every { values.increment(any<String>(), any<Long>()) } returns count
+        io.mockk.every { template.expire(any<String>(), any<Duration>()) } answers { expires.incrementAndGet(); throw org.springframework.data.redis.RedisConnectionFailureException("expire down") }
+        io.mockk.every { template.expire(any<String>(), any<Long>(), any<java.util.concurrent.TimeUnit>()) } answers {
+            expires.incrementAndGet(); throw org.springframework.data.redis.RedisConnectionFailureException("expire down")
+        }
+        return template to expires
+    }
+
+    @Test
+    fun `INCR 이 성공하고 EXPIRE 가 실패하면 센 값으로 받거나 닫고 장애가 아니다`() {
+        val (under, underExpires) = expireFailing(5L)
+        assertEquals(GradingAccess.GRANTED, RedisGradingQuota(under, clock).use(7L), "EXPIRE 실패를 장애로 보았다")
+        assertTrue(underExpires.get() >= 1, "준비: EXPIRE 를 부르지 않았다(실패를 만들지 못했다)")
+        val (over, _) = expireFailing(61L)
+        assertEquals(GradingAccess.REFUSED, RedisGradingQuota(over, clock).use(7L), "센 값이 한도를 넘었는데 거절이 아니다")
+    }
+
+    @Test
+    fun `INCR 이 실패하면 장애다`() {
+        val template = io.mockk.mockk<org.springframework.data.redis.core.StringRedisTemplate>(relaxed = true)
+        val values = io.mockk.mockk<org.springframework.data.redis.core.ValueOperations<String, String>>(relaxed = true)
+        io.mockk.every { template.opsForValue() } returns values
+        io.mockk.every { values.increment(any<String>()) } throws org.springframework.data.redis.RedisConnectionFailureException("incr down")
+        io.mockk.every { values.increment(any<String>(), any<Long>()) } throws org.springframework.data.redis.RedisConnectionFailureException("incr down")
+        assertEquals(GradingAccess.UNAVAILABLE, RedisGradingQuota(template, clock).use(7L))
+    }
 }

@@ -8,6 +8,7 @@ import org.springframework.mock.web.MockHttpServletResponse
 import xyz.junproject.backend.chat.usecase.EscalatePort
 import xyz.junproject.backend.chat.usecase.EscalateResult
 import xyz.junproject.backend.study.usecase.GradingAccess
+import xyz.junproject.backend.study.usecase.GradingClaim
 import xyz.junproject.backend.study.usecase.GradingClaimPort
 import xyz.junproject.backend.study.usecase.GradingQuotaPort
 import java.time.Instant
@@ -122,34 +123,48 @@ class FakeGrader : EscalatePort {
 class FakeGradingQuota : GradingQuotaPort {
     @Volatile var allow = true
     @Volatile var outage = false
+    /** 물을 때 먼저 돈다(한도 뒤의 일을 만든다 — 고침 4 의 3) */
+    @Volatile var onUse: () -> Unit = {}
     val asked: MutableList<Long> = Collections.synchronizedList(mutableListOf())
     override fun use(visitorId: Long): GradingAccess {
         asked += visitorId
+        onUse()
         return when { outage -> GradingAccess.UNAVAILABLE; allow -> GradingAccess.GRANTED; else -> GradingAccess.REFUSED }
     }
     override fun tryUse(visitorId: Long): Boolean = use(visitorId) == GradingAccess.GRANTED
 }
 
-/** 채점 제안의 점유 가짜(고침 2 의 10) — [heldElsewhere] 의 시도는 다른 인스턴스가 쥐고 있다 · 한 번 쥔 시도는 다시 쥐지 못한다 · 물은 시도를 남긴다 */
+/**
+ * 채점 제안의 점유 가짜(고침 2 의 10 · 고침 4 의 2) — 점유 값 = 요청마다의 토큰([holders]). [heldElsewhere] 의 시도는 다른 인스턴스가 쥐고 있다 ·
+ * 쥔 시도는 다시 쥐지 못한다 · 토큰 판의 풀기는 값이 같을 때만 지운다 · 옛 판의 풀기(토큰 없음)는 값을 보지 않고 지운다(그래서 남의 점유를 지운다).
+ */
 class FakeGradingClaim : GradingClaimPort {
     val heldElsewhere: MutableSet<UUID> = Collections.synchronizedSet(mutableSetOf())
-    private val claimed: MutableSet<UUID> = Collections.synchronizedSet(mutableSetOf())
+    /** 시도 → 지금의 점유 값 */
+    val holders = java.util.concurrent.ConcurrentHashMap<UUID, String>()
     val asked: MutableList<UUID> = Collections.synchronizedList(mutableListOf())
     /** 참이면 장애(고침 3 의 4) — 쥐지 않는다 */
     @Volatile var outage = false
     /** 쥔 직후에 돈다(점유와 Claude 사이에 일어나는 일을 만든다) */
     @Volatile var afterClaim: (UUID) -> Unit = {}
-    override fun claim(attemptId: UUID): GradingAccess {
-        asked += attemptId
-        if (outage) return GradingAccess.UNAVAILABLE
-        if (attemptId in heldElsewhere || !claimed.add(attemptId)) return GradingAccess.REFUSED
-        afterClaim(attemptId)
-        return GradingAccess.GRANTED
-    }
-    override fun tryClaim(attemptId: UUID): Boolean = claim(attemptId) == GradingAccess.GRANTED
-    /** 푼 시도(고침 3 의 4 — 한도 장애 뒤 다시 부를 수 있게) */
+    /** 푼 시도(옛 판 · 토큰 판 모두 — 값이 맞지 않아 지우지 못한 것도) */
     val released: MutableList<UUID> = Collections.synchronizedList(mutableListOf())
-    override fun release(attemptId: UUID) { released += attemptId; claimed.remove(attemptId) }
+
+    override fun acquire(attemptId: UUID): GradingClaim {
+        asked += attemptId
+        if (outage) return GradingClaim(GradingAccess.UNAVAILABLE)
+        val token = UUID.randomUUID().toString()
+        if (attemptId in heldElsewhere || holders.putIfAbsent(attemptId, token) != null) return GradingClaim(GradingAccess.REFUSED)
+        afterClaim(attemptId)
+        return GradingClaim(GradingAccess.GRANTED, token)
+    }
+    override fun claim(attemptId: UUID): GradingAccess = acquire(attemptId).access
+    override fun tryClaim(attemptId: UUID): Boolean = claim(attemptId) == GradingAccess.GRANTED
+    override fun release(attemptId: UUID, token: String) { released += attemptId; holders.remove(attemptId, token) }
+    override fun release(attemptId: UUID) { released += attemptId; holders.remove(attemptId) }
+
+    /** 이 요청의 점유가 기한으로 사라지고 다른 인스턴스가 그 시도를 쥔다 */
+    fun takenOverElsewhere(attemptId: UUID) { holders[attemptId] = "OTHER-INSTANCE-TOKEN" }
 }
 
 // ── 시험대의 부르기(S3b) ─────────────────────────────────

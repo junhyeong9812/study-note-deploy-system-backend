@@ -413,6 +413,59 @@ class StudySuggestionTest {
         assertEquals(listOf(true, true, false), suggested(bed.suggest(attemptId, cookie)).map { it.first }, "원문의 전각 괄호 구절을 받지 않았다")
     }
 
+    // ── 고침 4 의 2 · 3 ───────────────────────────────────
+
+    @Test
+    fun `점유는 주인만 푼다 - 기한이 지나 다른 요청이 쥔 점유는 일찍 끝난 요청의 풀기로 지워지지 않는다`() {
+        val (cookie, attemptId) = answered()
+        claudeSays("1. 없음 | -", "2. 없음 | -", "3. 없음 | -")
+        bed.gradingQuota.outage = true                               // 점유 뒤 일찍 끝나는 길(한도 장애 — 점유를 푼다)
+        bed.gradingClaim.afterClaim = { claimed -> bed.gradingClaim.afterClaim = {}; bed.gradingClaim.takenOverElsewhere(claimed) }
+        assertEquals(503, bed.suggest(attemptId, cookie).status, "준비: 한도 장애")
+        assertEquals(listOf(attemptId), bed.gradingClaim.released, "준비: 일찍 끝난 요청이 풀기를 부르지 않았다")
+        assertEquals("OTHER-INSTANCE-TOKEN", bed.gradingClaim.holders[attemptId], "다른 요청의 점유를 풀기로 지웠다(값이 같을 때만 지워야 한다)")
+
+        bed.gradingQuota.outage = false
+        val again = bed.suggest(attemptId, cookie)
+        assertEquals(409, again.status, "다른 요청이 쥔 시도를 다시 쥐었다: ${bed.text(again)}")
+        assertEquals("in_progress", bed.errorCode(again))
+        assertEquals(0, bed.grader.calls.get())
+    }
+
+    @Test
+    fun `점유 뒤 재확인에서 저장소가 실패하면 점유를 풀어 바로 다시 부를 수 있다`() {
+        val (cookie, attemptId) = answered()
+        claudeSays("1. 있음 | \"둘로 나눠 지키고\"", "2. 없음 | -", "3. 없음 | -")
+        bed.gradingClaim.afterClaim = { bed.gradingClaim.afterClaim = {}; bed.fake.failingAll = true }
+        val failed = try { bed.suggest(attemptId, cookie) } finally { bed.fake.failingAll = false }
+        assertNotEquals(200, failed.status, "준비: 재확인의 저장소 장애가 실패가 아니다: ${bed.text(failed)}")
+        assertEquals(0, bed.grader.calls.get(), "준비")
+        assertEquals(listOf(attemptId), bed.gradingClaim.released, "재확인의 저장소 장애 뒤 점유를 풀지 않았다")
+
+        val again = bed.suggest(attemptId, cookie)
+        assertEquals(200, again.status, "점유가 남아 바로 다시 부르지 못했다: ${bed.text(again)}")
+        assertEquals(listOf(true to "둘로 나눠 지키고", false to null, false to null), suggested(again))
+        assertEquals(1, bed.grader.calls.get())
+    }
+
+    @Test
+    fun `한도 거절 뒤 표지 줄을 남기지 못하면 점유를 풀어 바로 다시 부를 수 있다`() {
+        val (cookie, attemptId) = answered()
+        claudeSays("1. 있음 | \"둘로 나눠 지키고\"", "2. 없음 | -", "3. 없음 | -")
+        bed.gradingQuota.allow = false
+        bed.gradingQuota.onUse = { bed.gradingQuota.onUse = {}; bed.fake.failingAll = true }     // 한도 뒤 표지 줄의 쓰기가 실패한다
+        val failed = try { bed.suggest(attemptId, cookie) } finally { bed.fake.failingAll = false }
+        assertNotEquals(200, failed.status, "준비: 표지 줄의 쓰기 실패가 실패가 아니다: ${bed.text(failed)}")
+        assertEquals(1, bed.gradingQuota.asked.size, "준비: 한도를 묻지 않았다")
+        assertEquals(listOf(attemptId), bed.gradingClaim.released, "표지 줄을 남기지 못했는데 점유를 풀지 않았다")
+
+        bed.gradingQuota.allow = true
+        val again = bed.suggest(attemptId, cookie)
+        assertEquals(200, again.status, "점유가 남아 바로 다시 부르지 못했다: ${bed.text(again)}")
+        assertEquals(listOf(true to "둘로 나눠 지키고", false to null, false to null), suggested(again), "남기지 못한 한도 실패가 저장된 것으로 보인다")
+        assertEquals(1, bed.grader.calls.get())
+    }
+
     @Test
     fun `같은 시도의 제안을 두 탭이 동시에 불러도 Claude 는 한 번이다`() {
         val (cookie, attemptId) = answered()

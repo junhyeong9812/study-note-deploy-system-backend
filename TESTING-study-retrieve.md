@@ -1,6 +1,6 @@
 # 단계 학습의 인출 → 통합(S3b) — 테스트
 
-명세: study-note 저장소 `docs/cross-cutting/plans/2026-12-07/section-study-process/requirement-spec.md` 의 "조각 3b 의 계약 (S3b)" · "고침 1" · "고침 2" · "고침 3"(뒤의 것이 이긴다). S3a(TESTING-study-predict.md) 위에 쌓는다.
+명세: study-note 저장소 `docs/cross-cutting/plans/2026-12-07/section-study-process/requirement-spec.md` 의 "조각 3b 의 계약 (S3b)" · "고침 1" · "고침 2" · "고침 3" · "고침 4"(뒤의 것이 이긴다). S3a(TESTING-study-predict.md) 위에 쌓는다.
 테스트는 구현보다 먼저 썼다(3b 의 구현은 없다 — main 은 컴파일만 되는 껍데기). 아래 "기대하는 꼴"은 계약에 없던 것을 테스트가 정한 것이다. 구현은 이 꼴을 따른다.
 
 ## 테스트
@@ -95,6 +95,11 @@
 - 확정이 409 `content_changed` 인 CONFIRM 은 포기를 받는다(DONE · WRONG · `gave_up`). 그 밖의 CONFIRM 의 포기는 지금처럼 409.
 - 괄호: 근거 구절과 원문 모두 전각 괄호를 반각으로 맞춘 뒤 견준다(원문의 `［메모］` 를 `［메모］` 로도 `[메모]` 로도 인용할 수 있다).
 - 가리는 범위의 DONE 에는 `hint_texts` 도 없다(`elements` · `answer_text` 와 함께). 표본 JSON 도 그렇게 고쳤다.
+
+## 고침 4(구현 리뷰 루프 3 의 판정)
+- 점유는 주인만 푼다: `GradingClaimPort.acquire(attemptId): GradingClaim(access, token)`(GRANTED 면 이 요청의 토큰) · `release(attemptId, token)`(값이 같을 때만 지운다 — Redis 스크립트). 껍데기: 두 함수의 기본은 옛 `claim` · `release(attemptId)` 를 옮길 뿐이다 — 구현이 Redis 판을 쓰고 서비스가 이 판을 부른다. 테스트의 가짜는 옛 `release(attemptId)` 를 값을 보지 않는 지움으로 흉내 내므로, 옛 판으로 풀면 빨강이다.
+- 점유 뒤 일찍 끝나는 길(재확인의 저장소 장애 · 한도 거절 뒤 표지 줄의 쓰기 실패 · 한도 장애)은 점유를 풀어 바로 다시 부를 수 있다.
+- `RedisGradingQuota.use`: INCR 이 성공하면 EXPIRE 가 실패해도 센 값으로 GRANTED · REFUSED(장애가 아니다) · INCR 이 실패하면 UNAVAILABLE.
 
 ## 계약에서 정해지지 않아 테스트가 정한 것
 - 위 JSON 칸의 이름: `quiz` · `text` · `hints_opened` · `hint_texts` · `attempt_ordinal` · `answer_text` · `gave_up` · `suggestion.elements[].present/quote` · `suggestion.manual` · `integration.state` 의 낱말 `CONNECT` 등.

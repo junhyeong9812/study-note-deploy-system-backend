@@ -62,6 +62,9 @@ class RedisGradingQuota(
     }
 }
 
+/** 점유의 답(S3b 고침 4 의 2) — [access] 가 GRANTED 면 [token] 이 이 요청의 점유 값이다(풀 때 같은 값으로 — 주인만 푼다) */
+data class GradingClaim(val access: GradingAccess, val token: String? = null)
+
 /**
  * 채점 제안의 점유(S3b 고침 2 의 10) — 시도마다 한 번(Redis `SET NX` · 기한 120초 — 인스턴스가 둘이어도 Claude 를 한 번).
  * 쥐면 참 · 다른 곳이 쥐고 있으면 거짓(제안은 409 `in_progress` 이고 Claude 를 부르지 않는다).
@@ -75,6 +78,18 @@ interface GradingClaimPort {
 
     /** 쥔 점유를 푼다 — 한도 포트의 장애로 제안을 못 냈을 때(풀리면 다시 부를 수 있게 — 고침 3 의 4). 기본은 아무것도 하지 않는다 */
     fun release(attemptId: java.util.UUID) {}
+
+    /**
+     * 토큰 꼴의 점유(고침 4 의 2) — 점유 값 = 요청마다의 토큰. 껍데기: 기본은 [claim] 을 옮기고 아무 토큰을 붙일 뿐 —
+     * 구현 워커가 Redis 판(`SET NX` 값 = 토큰)을 쓰고 서비스가 이 판을 부른다
+     */
+    fun acquire(attemptId: java.util.UUID): GradingClaim {
+        val access = claim(attemptId)
+        return GradingClaim(access, if (access == GradingAccess.GRANTED) java.util.UUID.randomUUID().toString() else null)
+    }
+
+    /** 값이 [token] 일 때만 지운다(원자적 — Redis 스크립트 · 고침 4 의 2). 껍데기: 기본은 옛 [release] 를 부를 뿐 */
+    fun release(attemptId: java.util.UUID, token: String) = release(attemptId)
 
     companion object {
         /** 점유를 두지 않는 곳 — 늘 쥔다 */
