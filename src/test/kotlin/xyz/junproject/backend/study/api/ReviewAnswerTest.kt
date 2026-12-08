@@ -426,7 +426,11 @@ class ReviewAnswerTest {
         bed.commit("c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4", mapOf("$STAGED_TOPIC/4-study.md" to ReviewFixture.stagedStudy(q1Elements = 4)))
         bed.notes.forget(old)
         assertRejected(bed.reviewConfirm(attemptId, listOf(true, true, true), cookie), 409, "content_changed", "옛 판을 못 읽고 요소 수가 다름")
-        val done = reviewItem(bed.data(bed.reviewGiveUp(itemOf(cookie, STAGED_TOPIC, "Q1"), cookie)), STAGED_TOPIC, "Q1")
+        // 고침 2 의 2: 판을 읽을 수 없는 대기 시도는 give_up_only(요소 · 정답 글 없음)
+        val pending = itemOf(cookie, STAGED_TOPIC, "Q1")
+        assertEquals(true, pending["give_up_only"], "$pending")
+        assertFalse(pending.containsKey("elements") || pending.containsKey("answer_text"), "give_up_only 항목에 요소 · 정답 글: $pending")
+        val done = reviewItem(bed.data(bed.reviewGiveUp(pending, cookie)), STAGED_TOPIC, "Q1")
         assertEquals("DONE", done["state"])
         assertEquals("WRONG", done["grade"])
     }

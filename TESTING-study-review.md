@@ -49,6 +49,12 @@
 ### 표(엔진 테스트가 SQL 로 보는 칸)
 `review_attempt(attempt_id, variant, submitted_at)` · 단계 주제의 복습 시도는 `study_attempt(round='review', ordinal=1, hints_used=0)`.
 
+### 고침 2(테스트 `ReviewPendingTest` · `ReviewModeTest` · 표본)
+- `give_up_only` 항목 = `topic` · `question` · `question_hash`(대기 시도의 해시) · `text`(지금 판의 원래 질문 글) · `variant`(대기 시도의 값) · `mode` · `stage` · `next_review_on` · `state`(CONFIRM | GRADE) · `attempt_id` · `give_up_only: true`. 요소 · 제안 · 정답 글 · 바꾼 질문의 답은 없다.
+- DONE 끼리의 차례 = `next_review_on` 오름차순 · 익힘(날짜 없음)은 맨 끝(표본).
+- 잠금 안 다시 판정은 가짜의 `FakeProgressRecords.beforeStudyLock`(다음 `inStudyLock` 이 잠금을 쥐기 직전에 한 번)으로 위키 채점을 끼워 넣어 본다.
+- "요소가 0개" = 그 질문의 `## 정답의 요소` 가 비어 학습 콘텐츠가 검사를 통과하지 못하는 경우(검사를 통과한 콘텐츠의 요소는 2 ~ 6).
+
 ## 계약에서 정해지지 않아 테스트가 정한 것
 - 항목 · 몸의 칸 이름(위) · `variant` 의 0 부터 · DONE 의 차례와 그 `stage` · 확정 대기 중 포기의 번호 · `done_today` 의 뜻.
 - 같은 번호의 재전송 = 200 · 처음 결과(첫 답의 글이 남는다) — `already` 의 값은 보지 않는다.

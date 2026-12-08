@@ -403,9 +403,16 @@ class FakeProgressRecords : ProgressRecords {
         return synchronized(studyPredictions) { reviewRecordsLocked(visitorId, dayStart, dayEnd) }
     }
 
+    /**
+     * 다음 [inStudyLock] 이 잠금을 쥐기 직전에 한 번 부른다(그 뒤 비운다) — 잠금 밖에서 읽은 것과 잠금 사이에 다른 쓰기(위키 채점 등)를 끼워 넣는다
+     * (S4 고침 2 의 4: 잠금 안에서 다시 판정)
+     */
+    @Volatile var beforeStudyLock: (() -> Unit)? = null
+
     /** 방문자 줄 잠금 대신 [studyPredictions] 의 잠금 하나(S3a 의 쓰기와 같은 줄에 선다). [work] 가 실패하면 그 묶음에서 넣은 것을 모두 되돌린다 */
     override fun <T> inStudyLock(visitorId: Long, topicPath: String, work: (StudyRetrieveSession) -> T): T {
         call("inStudyLock")
+        beforeStudyLock?.also { beforeStudyLock = null }?.invoke()
         return synchronized(studyPredictions) {
             if (visitorsByHash.values.none { it.id == visitorId }) throw DataAccessResourceFailureException("visitor gone (fake)")
             val session = FakeStudySession(visitorId, topicPath)
