@@ -12,9 +12,12 @@ import java.util.UUID
 /** 가짜 저장소의 읽음 표시 한 줄 — [markId] 는 넣은 차례(표의 mark_id) */
 data class StoredReadingMark(val markId: Long, val visitorId: Long, val topicPath: String, val read: Boolean, val markedAt: Instant)
 
-/** 가짜 저장소의 학습 시도 칸(표의 study_attempt) — 답 본문 · 채점은 [FakeProgressRecords.attempts] 의 그 시도 줄에 있다 */
+/** 가짜 저장소의 학습 시도 칸(표의 study_attempt) — 답 본문 · 채점은 [FakeProgressRecords.attempts] 의 그 시도 줄에 있다. [round] = learn · review(S4) */
 data class StoredStudyAttempt(val kind: StudyAttemptKind, val ordinal: Int, val hintsUsed: Int, val studySha: String, val elementCount: Int?,
-                              val submittedAt: Instant)
+                              val submittedAt: Instant, val round: String = "learn")
+
+/** 가짜 저장소의 복습 시도 칸(표의 review_attempt — S4) */
+data class StoredReviewAttempt(val variant: Int?, val submittedAt: Instant)
 
 /**
  * 메모리 저장소 — [ProgressRecords] 의 계약(같은 번호는 한 줄 · 첫 채점이 남음 · 남의 것은 null · 읽음 표시는 덧붙이기만 · 방문자를 지우면 그 표시도 ·
@@ -23,6 +26,11 @@ data class StoredStudyAttempt(val kind: StudyAttemptKind, val ordinal: Int, val 
  * [failing] 에 든 함수 이름은 DB 오류(DataAccessException)로 실패한다. 부른 것은 [calls] 에 남는다.
  */
 class FakeProgressRecords : ProgressRecords {
+    private companion object {
+        const val LEARN = "learn"
+        const val REVIEW = "review"
+    }
+
     val failing = mutableSetOf<String>()
     /**
      * 참이면 모든 함수가 DB 오류로 실패한다 — 함수 이름에 기대지 않고 "DB 를 쓸 수 없음"을 만든다(단계 학습 S3a 의 테스트).
@@ -90,12 +98,14 @@ class FakeProgressRecords : ProgressRecords {
 
     private fun ownedBy(visitorId: Long) = attempts.values.filter { attemptOwners[it.attemptId] == visitorId }
 
-    /** 시도를 읽는 길의 줄 — 학습 흐름의 확정 전 시도(학습 시도이고 채점이 없음)를 뺀다(저장소의 VISIBLE) */
-    private fun visibleOf(visitorId: Long) = ownedBy(visitorId).filter { it.attemptId !in studyAttempts || it.grade != null }
+    /** 시도를 읽는 길의 줄 — 학습 흐름의 확정 전 시도(학습 시도이고 채점이 없음)와 채점 없는 복습 시도를 뺀다(저장소의 VISIBLE) */
+    private fun visibleOf(visitorId: Long) =
+        ownedBy(visitorId).filter { (it.attemptId !in studyAttempts && it.attemptId !in reviewAttempts) || it.grade != null }
 
-    /** 요약에 도움을 받았는가를 싣는다(저장소의 ASSISTED — 힌트를 씀 · 포기 · 둘째 시도) */
+    /** 요약에 도움을 받았는가를 싣는다(저장소의 ASSISTED — 학습 흐름의 시도만: 힌트를 씀 · 포기 · 둘째 시도) */
     private fun visibleSummaryOf(stored: StoredAttempt) = summaryOf(stored).copy(
-        assisted = studyAttempts[stored.attemptId]?.let { it.hintsUsed > 0 || it.kind == StudyAttemptKind.GIVE_UP || it.ordinal == 2 } ?: false)
+        assisted = studyAttempts[stored.attemptId]?.takeIf { it.round == LEARN }
+            ?.let { it.hintsUsed > 0 || it.kind == StudyAttemptKind.GIVE_UP || it.ordinal == 2 } ?: false)
 
     override fun attemptsOf(visitorId: Long): List<AttemptSummary> {
         call("attemptsOf")
@@ -279,7 +289,8 @@ class FakeProgressRecords : ProgressRecords {
         studyContrasts.filter { it.first == visitorId && it.second.topicPath == topicPath }.map { it.second },
         studyHints.filter { it.first == visitorId && it.second.topicPath == topicPath }.map { it.second }
             .sortedWith(compareBy({ it.questionNumber }, { it.slot })),
-        studyAttempts.keys.filter { attemptOwners[it] == visitorId && attempts[it]?.topicPath == topicPath }.map(::studyRecordOf)
+        studyAttempts.filter { (id, study) -> study.round == LEARN && attemptOwners[id] == visitorId && attempts[id]?.topicPath == topicPath }.keys
+            .map(::studyRecordOf)
             .sortedWith(compareBy({ it.submittedAt }, { it.ordinal }, { it.attemptId.toString() })),
         studyChecks.filter { attemptOwners[it.attemptId] == visitorId && attempts[it.attemptId]?.topicPath == topicPath }
             .sortedWith(compareBy({ it.attemptId.toString() }, { it.source.word }, { it.elementNo })),
@@ -293,6 +304,7 @@ class FakeProgressRecords : ProgressRecords {
         studyHints.removeIf { it.first == visitorId }
         studyConnections.removeIf { it.first == visitorId }
         studyAttempts.keys.removeIf { it !in attempts }
+        reviewAttempts.keys.removeIf { it !in attempts }
         studyChecks.removeIf { it.attemptId !in studyAttempts }
     }
 
@@ -351,6 +363,8 @@ class FakeProgressRecords : ProgressRecords {
 
     /** 학습 시도의 칸 — 시도 번호 → 칸. 시도 줄([attempts])이 지워지면 함께 사라진다 */
     val studyAttempts = linkedMapOf<UUID, StoredStudyAttempt>()
+    /** 복습 시도의 칸(S4) — 시도 번호 → 칸. 시도 줄이 지워지면 함께 사라진다 */
+    val reviewAttempts = linkedMapOf<UUID, StoredReviewAttempt>()
     val studyHints = mutableListOf<Pair<Long, StudyHint>>()
     val studyChecks = mutableListOf<StudyElementCheck>()
     val studyConnections = mutableListOf<Pair<Long, StudyConnection>>()
@@ -365,8 +379,28 @@ class FakeProgressRecords : ProgressRecords {
     override fun studyAttemptOf(visitorId: Long, attemptId: UUID): StudyAttemptRecord? {
         call("studyAttemptOf")
         return synchronized(studyPredictions) {
-            if (attemptOwners[attemptId] == visitorId && attemptId in studyAttempts) studyRecordOf(attemptId) else null
+            if (attemptOwners[attemptId] == visitorId && studyAttempts[attemptId]?.round == LEARN) studyRecordOf(attemptId) else null
         }
+    }
+
+    /** 저장소의 readReviewRecords 와 같은 고르기 · 차례(낸 시각 · 번호) */
+    private fun reviewRecordsLocked(visitorId: Long, dayStart: Instant, dayEnd: Instant): ReviewRecords {
+        val owned = reviewAttempts.filter { (id, _) -> attemptOwners[id] == visitorId && id in attempts }.map { (id, review) ->
+            val stored = attempts.getValue(id)
+            val study = studyAttempts[id]
+            ReviewAttemptRecord(id, stored.topicPath, stored.questionNumber, stored.questionHash, stored.answer, stored.contentSha, review.variant,
+                review.submittedAt, stored.grade, stored.gradedAt, study != null, study?.elementCount)
+        }
+        val picked = owned.filter { (!it.submittedAt.isBefore(dayStart) && it.submittedAt.isBefore(dayEnd)) || it.grade == null }
+            .sortedWith(compareBy({ it.submittedAt }, { it.attemptId.toString() }))
+        val ids = picked.map { it.attemptId }.toSet()
+        return ReviewRecords(picked, studyChecks.filter { it.attemptId in ids }.sortedWith(compareBy({ it.attemptId.toString() }, { it.source.word }, { it.elementNo })),
+            owned.filter { it.grade != null }.groupingBy { it.key }.eachCount())
+    }
+
+    override fun reviewRecordsOf(visitorId: Long, dayStart: Instant, dayEnd: Instant): ReviewRecords {
+        call("reviewRecordsOf")
+        return synchronized(studyPredictions) { reviewRecordsLocked(visitorId, dayStart, dayEnd) }
     }
 
     /** 방문자 줄 잠금 대신 [studyPredictions] 의 잠금 하나(S3a 의 쓰기와 같은 줄에 선다). [work] 가 실패하면 그 묶음에서 넣은 것을 모두 되돌린다 */
@@ -395,7 +429,7 @@ class FakeProgressRecords : ProgressRecords {
         override fun attemptOwner(attemptId: UUID): StudyRowOwner? {
             val owner = attemptOwners[attemptId] ?: return null
             val stored = attempts.getValue(attemptId)
-            return StudyRowOwner(owner, stored.topicPath, stored.questionNumber, attemptId in studyAttempts)
+            return StudyRowOwner(owner, stored.topicPath, stored.questionNumber, studyAttempts[attemptId]?.round == LEARN, attemptId in reviewAttempts)
         }
 
         override fun hintOwner(hintId: UUID): StudyRowOwner? =
@@ -436,6 +470,24 @@ class FakeProgressRecords : ProgressRecords {
             studyAttempts[submission.attemptId] = StoredStudyAttempt(attempt.kind, attempt.ordinal, attempt.hintsUsed, submission.contentSha,
                 attempt.elementCount, attempt.submittedAt)
             undo += { studyAttempts.remove(submission.attemptId) }
+            attempt.grade?.let { grade -> insertGrade(submission.attemptId, grade, attempt.submittedAt) }
+        }
+
+        override fun reviewRecords(dayStart: Instant, dayEnd: Instant): ReviewRecords = reviewRecordsLocked(visitorId, dayStart, dayEnd)
+
+        /** 시도 줄 + 복습 칸(+ 단계 주제면 round review 의 학습 시도 칸) + 채점이 있으면 채점(낸 시각에) */
+        override fun insertReviewAttempt(attempt: NewReviewAttempt) {
+            val submission = attempt.submission
+            if (attemptOwners.containsKey(submission.attemptId)) throw DuplicateKeyException("quiz_attempt key taken (fake)")
+            put(visitorId, submission, attempt.submittedAt)
+            undo += { attempts.remove(submission.attemptId); attemptOwners.remove(submission.attemptId) }
+            reviewAttempts[submission.attemptId] = StoredReviewAttempt(attempt.variant, attempt.submittedAt)
+            undo += { reviewAttempts.remove(submission.attemptId) }
+            attempt.elementCount?.let { elementCount ->
+                studyAttempts[submission.attemptId] = StoredStudyAttempt(if (attempt.grade == null) StudyAttemptKind.ANSWER else StudyAttemptKind.GIVE_UP,
+                    1, 0, submission.contentSha, elementCount, attempt.submittedAt, REVIEW)
+                undo += { studyAttempts.remove(submission.attemptId) }
+            }
             attempt.grade?.let { grade -> insertGrade(submission.attemptId, grade, attempt.submittedAt) }
         }
 

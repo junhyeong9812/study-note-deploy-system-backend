@@ -106,6 +106,9 @@ data class LearningHistoryRecords(
     val readingMarks: List<ReadingMark>,
 )
 
+/** 오늘의 복습(S4)이 읽는 것 — 방문자 · 최근 시도(본문 없이 · 낸 시각 차례) · 복습 기록 */
+data class ReviewReading(val visitorId: Long, val attempts: List<AttemptSummary>, val review: ReviewRecords)
+
 /** 방문자의 시도 하나 — [attempt] 는 없거나 남의 것이면 null */
 data class VisitorAttempt(val visitorId: Long, val attempt: StoredAttempt?)
 
@@ -431,6 +434,25 @@ class StudyProgressService(
 
     /** 인출(S3b)의 쓰기 묶음([ProgressRecords.inStudyLock]) — 판정은 부르는 쪽이 잠금 아래의 기록으로. DataAccessException 은 부르는 쪽이 503 으로 */
     fun <T> inStudyLock(visitorId: Long, topicPath: String, work: (StudyRetrieveSession) -> T): T = records.inStudyLock(visitorId, topicPath, work)
+
+    /**
+     * 오늘의 복습(S4)이 읽는 것 — 가장 최근 시도 [attemptLimit] 줄까지(채점 없는 복습 시도는 빠진다 — 본문 없이)와 그날([now] 의 한국 날짜)의 복습 기록.
+     * 쿠키 없음 · 모르는 토큰은 방문자 없음(만들지 않는다)
+     */
+    fun reviewReading(requestId: String, presentedToken: String?, attemptLimit: Int, now: Instant): VisitorRead<ReviewReading> =
+        readFor(requestId, presentedToken, "list review records") { visitor -> reviewReadingOf(visitor.id, attemptLimit, now) }
+
+    /** 이 방문자의 그날 복습 기록만(복습의 확정 · 채점 · 제안이 그 시도를 찾는다) — DataAccessException 은 부르는 쪽이 장애로 */
+    fun reviewRecordsOf(visitorId: Long, now: Instant): ReviewRecords {
+        val (dayStart, dayEnd) = dayOf(now)
+        return records.reviewRecordsOf(visitorId, dayStart, dayEnd)
+    }
+
+    /** [reviewReading] 의 방문자를 이미 찾은 쪽(POST · 새 절의 잠금) — DataAccessException 은 부르는 쪽이 장애로 */
+    fun reviewReadingOf(visitorId: Long, attemptLimit: Int, now: Instant): ReviewReading {
+        val (dayStart, dayEnd) = dayOf(now)
+        return ReviewReading(visitorId, records.recentAttemptsOf(visitorId, attemptLimit), records.reviewRecordsOf(visitorId, dayStart, dayEnd))
+    }
 
     /** 방문자의 시도 목록(낸 시각 차례) — 쿠키 없음 · 모르는 토큰은 빈 목록이고 방문자를 만들지 않는다. DB 오류는 결과로(명세 15) */
     fun attempts(requestId: String, presentedToken: String?): AttemptsOutcome {
