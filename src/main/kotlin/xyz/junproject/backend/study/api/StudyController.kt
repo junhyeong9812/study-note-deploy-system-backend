@@ -147,7 +147,7 @@ class StudyController(
         put("text", status.question.text)
         put("state", status.state.name)
         put("hints_opened", status.hints.size)
-        put("hint_texts", view.hintTexts)
+        view.hintTexts?.let { put("hint_texts", it) }
         when (status.state) {
             QuestionState.LOCKED, QuestionState.ANSWER -> Unit
             QuestionState.CONFIRM -> {

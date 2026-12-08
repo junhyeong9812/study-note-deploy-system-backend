@@ -82,7 +82,8 @@ sealed interface SuggestionView {
 data class QuizQuestionView(
     val status: QuestionStatus,
     val label: String,
-    val hintTexts: List<String>,
+    /** 연 칸의 글 — 가리는 범위의 DONE 은 null(싣지 않는다 — 고침 3 의 7) */
+    val hintTexts: List<String>?,
     val elements: List<String>?,
     val answerText: String?,
     val suggestion: SuggestionView?,
@@ -220,6 +221,10 @@ class StudyService(
         private const val ANSWERS_UNSPLITTABLE = "ANSWERS_UNSPLITTABLE"
         /** 인출 중의 학습 채팅 기록 키의 국면 표지(고침 2 의 3) */
         const val RETRIEVE_PHASE = "retrieve"
+
+        /** 가린 범위의 짧은 표지(고침 3 의 1) — 가린 절 id 를 정렬해 줄바꿈으로 이은 UTF-8 의 sha256 앞 8자. 절 인출 · 통합 인출이 서로 다른 키 */
+        fun phaseOf(hidden: Set<String>): String =
+            java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(hidden.sorted().joinToString("\n").toByteArray(Charsets.UTF_8))).take(8)
         /** 학습 답의 하한(공백을 뺀 코드 포인트 — 위키 퀴즈와 같다 · 고침 2 의 5) */
         const val ANSWER_MIN_CODE_POINTS = 1
         /** 질문마다의 힌트 칸 */
@@ -411,11 +416,12 @@ class StudyService(
             val claude = records.checks.filter { it.attemptId == attempt.attemptId && it.source == ElementCheckSource.CLAUDE }
             when {
                 claude.isEmpty() -> null
-                claude.any { it.elementNo == 0 } -> SuggestionView.Manual
-                else -> SuggestionView.Elements(claude.sortedBy { it.elementNo }.map { ElementSuggestion(it.present, it.quote) })
+                // 요소 줄이 있으면 그것을 앞세운다(다른 탭의 표지 줄이 성공한 제안을 가리지 않게 — 고침 3 의 3)
+                claude.none { it.elementNo > 0 } -> SuggestionView.Manual
+                else -> SuggestionView.Elements(claude.filter { it.elementNo > 0 }.sortedBy { it.elementNo }.map { ElementSuggestion(it.present, it.quote) })
             }
         }
-        val hintTexts = status.question.hints.take(status.hints.size)
+        val hintTexts = if (status.state == QuestionState.DONE && retrievingScope) null else status.question.hints.take(status.hints.size)
         return QuizQuestionView(status, "Q${status.number}", hintTexts, elements, answerText, suggestion)
     }
 
@@ -729,10 +735,20 @@ class StudyService(
                     session.insertChecks(listOf(StudyElementCheck(status.attempt!!.attemptId, ElementCheckSource.LEARNER, 0, null, null, now)))
                     Locked.Stored(session.records(), already = false)
                 }
+                // 확정이 409 content_changed 인 CONFIRM 은 빠져나갈 길로 포기를 받는다(고침 3 의 5) — 확정을 기다리던 시도는 채점 없이 남고 새 포기 시도가 끝낸다
+                status.state == QuestionState.CONFIRM && confirmationBlocked(target, status.attempt!!) -> insert(StudyAttemptKind.GIVE_UP, Grade.WRONG)
                 else -> Locked.Refused(StudyRejection.NOT_CURRENT, "state=${status.state}")
             }
         }
     }
+
+    /** 그 시도의 확정이 409 content_changed 인가(옛 판을 못 읽고 요소 수가 다름) — 글 저장소의 장애는 판정하지 않는다(거짓) */
+    private fun confirmationBlocked(target: Target, attempt: StudyAttemptRecord): Boolean =
+        try {
+            Versions(target.topic, target.content).questionOf(attempt) == VersionQuestion.Changed
+        } catch (_: ContentUnavailable) {
+            false
+        }
 
     /** 이 방문자의 학습 시도 — 없거나 남의 것이면 409 not_current(남의 시도인지 알리지 않는다) */
     private fun ownAttemptOf(requestId: String, action: String, visitorId: Long, attemptId: UUID): StudyOutcome<StudyAttemptRecord> {
@@ -812,10 +828,11 @@ class StudyService(
     private enum class SuggestionGate { NOT_CONFIRMING, STORED, OPEN }
 
     /**
-     * 채점 제안(고침 1 의 11 · 13 · 고침 2 의 10) — 차례: 잠금 아래에서 계산한 상태가 그 시도의 CONFIRM 일 때만(아니면 Claude · 한도를 쓰지 않고 409) →
-     * 저장된 제안이 있으면 그것(실패였으면 manual · 부르지 않는다) → 러너가 설정되어 있을 때만(아니면 한도를 쓰지 않고 503 manual) → 방문자 한도
-     * (걸리면 실패로 저장하고 429 manual) → 점유(`GradingClaimPort` — 못 쥐면 409 in_progress) → Claude(잠금 없이 · 기한 60초) → 저장.
-     * 확정 뒤에 도착한 제안은 저장만 한다(화면의 상태가 CONFIRM 이 아니어서 싣지 않는다)
+     * 채점 제안(고침 1 의 11 · 13 · 고침 3 의 3 · 4) — 차례: 잠금 아래에서 계산한 상태가 그 시도의 CONFIRM 일 때만(아니면 Claude · 한도를 쓰지 않고 409) →
+     * 저장된 제안이 있으면 그것(실패였으면 manual · 부르지 않는다) → 러너가 설정되어 있을 때만(아니면 한도를 쓰지 않고 503 manual) →
+     * 점유(`GradingClaimPort` — 남이 쥐면 409 in_progress · 장애면 503 unavailable) → 점유 뒤 잠금 아래에서 다시(이미 확정 · 저장이면 한도 · Claude 없이) →
+     * 방문자 한도(점유를 쥔 쪽만 — 걸리면 실패로 저장하고 429 · 장애면 저장 없이 503) → Claude(잠금 없이 · 기한 60초) → 저장.
+     * 표지 줄은 요소 줄이 이미 있으면 넣지 않는다. 확정 뒤에 도착한 제안은 저장만 한다(화면의 상태가 CONFIRM 이 아니어서 싣지 않는다)
      */
     fun suggest(requestId: String, presentedToken: String?, attemptIdValue: String?): StudyOutcome<StudyTopicState> {
         val action = "suggestion"
@@ -844,27 +861,36 @@ class StudyService(
             requestLog.log(requestId, "study $action storage failed: ${error.javaClass.simpleName}", "error")
             return StudyOutcome.Rejected(StudyRejection.STORAGE_UNAVAILABLE)
         }
-        fun store(rows: List<StudyElementCheck>): StudyTopicRecords = progress.inStudyLock(visitorId, topic) { session -> session.insertChecks(rows); session.records() }
+        /** 제안의 줄을 넣는다 — 표지 줄(요소 0)은 그 시도에 claude 요소 줄이 이미 있으면 넣지 않는다(고침 3 의 3) */
+        fun store(rows: List<StudyElementCheck>): StudyTopicRecords = progress.inStudyLock(visitorId, topic) { session ->
+            val hasElements = session.records().checks.any { it.attemptId == attemptId && it.source == ElementCheckSource.CLAUDE && it.elementNo > 0 }
+            val kept = if (hasElements) rows.filter { it.elementNo > 0 } else rows
+            if (kept.isNotEmpty()) session.insertChecks(kept)
+            session.records()
+        }
         fun marker() = listOf(StudyElementCheck(attemptId, ElementCheckSource.CLAUDE, 0, null, null, clock.instant()))
-
-        val (gate, records) = try {
-            progress.inStudyLock(visitorId, topic) { session ->
-                val records = session.records()
-                val status = computeOf(content, records).questionOf(attempt.questionNumber)
-                val gate = when {
-                    status?.state != QuestionState.CONFIRM || status.attempt?.attemptId != attemptId -> SuggestionGate.NOT_CONFIRMING
-                    records.checks.any { it.attemptId == attemptId && it.source == ElementCheckSource.CLAUDE } -> SuggestionGate.STORED
-                    else -> SuggestionGate.OPEN
-                }
-                gate to records
+        /** 잠금 아래에서 그 시도가 아직 CONFIRM 이고 저장된 제안이 없는가 */
+        fun gateOf(): Pair<SuggestionGate, StudyTopicRecords> = progress.inStudyLock(visitorId, topic) { session ->
+            val records = session.records()
+            val status = computeOf(content, records).questionOf(attempt.questionNumber)
+            val gate = when {
+                status?.state != QuestionState.CONFIRM || status.attempt?.attemptId != attemptId -> SuggestionGate.NOT_CONFIRMING
+                records.checks.any { it.attemptId == attemptId && it.source == ElementCheckSource.CLAUDE } -> SuggestionGate.STORED
+                else -> SuggestionGate.OPEN
             }
+            gate to records
+        }
+        fun passed(gate: SuggestionGate, records: StudyTopicRecords): StudyOutcome<StudyTopicState>? = when (gate) {
+            SuggestionGate.NOT_CONFIRMING -> rejected(requestId, action, StudyRejection.NOT_CURRENT, "$subject not confirming")
+            SuggestionGate.STORED -> respondWith(records).also { requestLog.log(requestId, "study $action stored $subject") }
+            SuggestionGate.OPEN -> null
+        }
+
+        try {
+            val (gate, records) = gateOf()
+            passed(gate, records)?.let { return it }
         } catch (error: DataAccessException) {
             return storageFailed(error)
-        }
-        when (gate) {
-            SuggestionGate.NOT_CONFIRMING -> return rejected(requestId, action, StudyRejection.NOT_CURRENT, "$subject not confirming")
-            SuggestionGate.STORED -> return respondWith(records).also { requestLog.log(requestId, "study $action stored $subject") }
-            SuggestionGate.OPEN -> Unit
         }
         val question = when (val read = versionQuestionOf(requestId, action, attempt, content)) {
             is StudyOutcome.Done -> read.value
@@ -874,16 +900,40 @@ class StudyService(
             requestLog.log(requestId, "study $action rejected(unavailable) no runner $subject", "warning")
             return StudyOutcome.Manual("unavailable", tooMany = false)
         }
-        if (!gradingQuota.tryUse(visitorId)) {
-            requestLog.log(requestId, "study $action rejected(daily_limit) $subject", "warning")
-            try {
-                store(marker())
-            } catch (error: DataAccessException) {
-                return storageFailed(error)
+        // 점유 — DB 잠금을 쥐지 않고. 장애는 표지 줄 없이 503(풀리면 다시 부를 수 있다)
+        when (gradingClaim.claim(attemptId)) {
+            GradingAccess.GRANTED -> Unit
+            GradingAccess.REFUSED -> return rejected(requestId, action, StudyRejection.IN_PROGRESS, subject)
+            GradingAccess.UNAVAILABLE -> {
+                requestLog.log(requestId, "study $action rejected(unavailable) claim outage $subject", "warning")
+                return StudyOutcome.Manual("unavailable", tooMany = false)
             }
-            return StudyOutcome.Manual("daily_limit", tooMany = true)
         }
-        if (!gradingClaim.tryClaim(attemptId)) return rejected(requestId, action, StudyRejection.IN_PROGRESS, subject)
+        // 점유 뒤 다시 — 그 사이 확정되었거나 다른 곳이 저장했으면 한도 · Claude 를 쓰지 않는다
+        try {
+            val (gate, records) = gateOf()
+            passed(gate, records)?.let { return it }
+        } catch (error: DataAccessException) {
+            return storageFailed(error)
+        }
+        // 방문자 한도 — 점유를 쥔 쪽만 쓴다. 걸리면 실패로 저장(manual) · 장애는 저장하지 않고 503
+        when (gradingQuota.use(visitorId)) {
+            GradingAccess.GRANTED -> Unit
+            GradingAccess.REFUSED -> {
+                requestLog.log(requestId, "study $action rejected(daily_limit) $subject", "warning")
+                try {
+                    store(marker())
+                } catch (error: DataAccessException) {
+                    return storageFailed(error)
+                }
+                return StudyOutcome.Manual("daily_limit", tooMany = true)
+            }
+            GradingAccess.UNAVAILABLE -> {
+                requestLog.log(requestId, "study $action rejected(unavailable) quota outage $subject", "warning")
+                gradingClaim.release(attemptId)
+                return StudyOutcome.Manual("unavailable", tooMany = false)
+            }
+        }
         val count = question.answerElements.size
         val result = try {
             grader.ask(requestId, GradingPrompt.of(question.text, question.answerElements, attempt.answer), clock.instant().plus(SUGGESTION_TIMEOUT))
@@ -1032,7 +1082,7 @@ class StudyService(
             preReadingQuestion = statuses.firstOrNull { it.state == SectionState.PREDICT }?.staged?.preReadingQuestion,
             predictions = records.predictions.filter { it.sectionId in openIds }.associate { it.sectionId to it.text },
             // 인출 중(어느 절이든 글을 가리는 동안)의 대화는 국면 표지를 더한 따로의 기록(고침 2 의 3) — 끝나면 옛 기록이 돌아온다
-            historyKey = historyKey?.let { if (computed.hidden.isNotEmpty()) "$it/$RETRIEVE_PHASE" else it },
+            historyKey = historyKey?.let { if (computed.hidden.isNotEmpty()) "$it/$RETRIEVE_PHASE:${phaseOf(computed.hidden)}" else it },
         )
     }
 }

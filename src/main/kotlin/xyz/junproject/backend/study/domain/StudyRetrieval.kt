@@ -96,13 +96,13 @@ object GradingPrompt {
 
     /**
      * 출력을 요소 [count] 개의 제안으로 — 빈 줄을 뺀 줄 수가 다르거나 꼴이 아닌 줄(번호의 차례 포함)이 있으면 null(전체 manual).
-     * 있음의 구절은 전각 대괄호를 반각으로 되돌려 [answer] 의 원문과 견준다: 양쪽의 유니코드 공백([isWhiteSpace])을 지운 **뒤** NFC 로 맞춘
+     * 있음의 구절과 [answer] 의 원문 모두 전각 대괄호를 반각으로 맞춰 견준다(고침 3 의 6): 양쪽의 유니코드 공백([isWhiteSpace])을 지운 **뒤** NFC 로 맞춘
      * 부분 문자열(대소문자 구별) · 공백을 뺀 2 ~ 40 코드 포인트 · 구획 표지 낱말만인 구절이 아님 — 아니면 그 요소는 (null, null)
      */
     fun parse(output: String, count: Int, answer: String, isWhiteSpace: (Int) -> Boolean): List<ElementSuggestion>? {
         val lines = output.lines().map { it.trim() }.filter { it.isNotEmpty() }
         if (lines.size != count) return null
-        val haystack = squeeze(answer, isWhiteSpace)
+        val haystack = squeeze(restoreBrackets(answer), isWhiteSpace)
         val markerOnly = MARKERS.map { squeeze("[$it]", isWhiteSpace) }.toSet()
         return lines.mapIndexed { index, line ->
             val match = LINE.matchEntire(line) ?: return null

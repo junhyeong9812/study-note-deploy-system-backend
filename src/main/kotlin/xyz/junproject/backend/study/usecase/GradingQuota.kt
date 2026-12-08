@@ -33,7 +33,7 @@ interface GradingQuotaPort {
 
 /**
  * Redis 의 계수(채팅 넘김의 방문자 한도와 같은 꼴) — 키 `study-grading:<서울의 날짜>:<방문자 번호>` 를 INCR 하고 EXPIRE 이틀.
- * 한도를 넘친 증가는 되돌리지 않는다(거절로 끝난다). 저장소의 어떤 예외도 던지지 않고 거짓(닫는다)
+ * 한도를 넘친 증가는 되돌리지 않는다(거절로 끝난다). 저장소의 예외는 던지지 않고 [GradingAccess.UNAVAILABLE](장애 — 한도 초과가 아니다 · 고침 3 의 4)
  */
 class RedisGradingQuota(
     private val redis: StringRedisTemplate,
@@ -46,16 +46,18 @@ class RedisGradingQuota(
         private val TIME_TO_LIVE: java.time.Duration = java.time.Duration.ofDays(2)
     }
 
-    override fun tryUse(visitorId: Long): Boolean {
-        if (dailyLimit <= 0) return false
+    override fun tryUse(visitorId: Long): Boolean = use(visitorId) == GradingAccess.GRANTED
+
+    override fun use(visitorId: Long): GradingAccess {
+        if (dailyLimit <= 0) return GradingAccess.REFUSED
         return try {
             val date = clock.instant().atZone(xyz.junproject.backend.progress.domain.ReviewSchedule.ZONE).toLocalDate().toString()
             val key = "$KEY_PREFIX$date:$visitorId"
-            val count = redis.opsForValue().increment(key) ?: return false
+            val count = redis.opsForValue().increment(key) ?: return GradingAccess.UNAVAILABLE
             redis.expire(key, TIME_TO_LIVE)
-            count <= dailyLimit
+            if (count <= dailyLimit) GradingAccess.GRANTED else GradingAccess.REFUSED
         } catch (_: Exception) {
-            false
+            GradingAccess.UNAVAILABLE
         }
     }
 }
@@ -71,6 +73,9 @@ interface GradingClaimPort {
     /** 장애를 따로 돌려주는 판(고침 3 의 4). 껍데기: 기본은 [tryClaim] 을 받음 · 거절로 옮길 뿐 — 구현 워커가 Redis 판에서 장애를 가른다 */
     fun claim(attemptId: java.util.UUID): GradingAccess = if (tryClaim(attemptId)) GradingAccess.GRANTED else GradingAccess.REFUSED
 
+    /** 쥔 점유를 푼다 — 한도 포트의 장애로 제안을 못 냈을 때(풀리면 다시 부를 수 있게 — 고침 3 의 4). 기본은 아무것도 하지 않는다 */
+    fun release(attemptId: java.util.UUID) {}
+
     companion object {
         /** 점유를 두지 않는 곳 — 늘 쥔다 */
         val NONE: GradingClaimPort = object : GradingClaimPort {
@@ -81,7 +86,7 @@ interface GradingClaimPort {
 
 /**
  * Redis 의 점유 — `SET NX` `study-grading-claim:<시도 번호>` · 기한 [TIME_TO_LIVE](풀지 않는다 — 제안은 시도마다 한 번이고, 기한 안의 다시 부름은
- * 저장된 제안을 먼저 본다). 저장소의 어떤 예외도 던지지 않고 거짓(쥐지 못함 — 409 in_progress)
+ * 저장된 제안을 먼저 본다). 저장소의 예외는 던지지 않고 [GradingAccess.UNAVAILABLE](장애 — 503 unavailable · 고침 3 의 4)
  */
 class RedisGradingClaim(private val redis: StringRedisTemplate) : GradingClaimPort {
     companion object {
@@ -89,12 +94,26 @@ class RedisGradingClaim(private val redis: StringRedisTemplate) : GradingClaimPo
         val TIME_TO_LIVE: java.time.Duration = java.time.Duration.ofSeconds(120)
     }
 
-    override fun tryClaim(attemptId: java.util.UUID): Boolean =
+    override fun tryClaim(attemptId: java.util.UUID): Boolean = claim(attemptId) == GradingAccess.GRANTED
+
+    override fun claim(attemptId: java.util.UUID): GradingAccess =
         try {
-            redis.opsForValue().setIfAbsent("$KEY_PREFIX$attemptId", "1", TIME_TO_LIVE) == true
+            when (redis.opsForValue().setIfAbsent("$KEY_PREFIX$attemptId", "1", TIME_TO_LIVE)) {
+                true -> GradingAccess.GRANTED
+                false -> GradingAccess.REFUSED
+                null -> GradingAccess.UNAVAILABLE      // 파이프라인 · 트랜잭션 밖에서는 오지 않는다 — 답을 모르면 장애
+            }
         } catch (_: Exception) {
-            false
+            GradingAccess.UNAVAILABLE
         }
+
+    /** 풀기의 실패는 던지지 않는다 — 기한(120초)이 지나면 풀린다 */
+    override fun release(attemptId: java.util.UUID) {
+        try {
+            redis.delete("$KEY_PREFIX$attemptId")
+        } catch (_: Exception) {
+        }
+    }
 }
 
 /** 채점 제안을 물을 곳이 없음 — 늘 unavailable([StudyService] 의 기본) */
