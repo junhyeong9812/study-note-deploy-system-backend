@@ -22,7 +22,10 @@ interface GradingQuotaPort {
     }
 }
 
-/** Redis 의 계수(채팅 넘김의 방문자 한도와 같은 꼴). 껍데기: S3b 의 구현 워커가 채운다 */
+/**
+ * Redis 의 계수(채팅 넘김의 방문자 한도와 같은 꼴) — 키 `study-grading:<서울의 날짜>:<방문자 번호>` 를 INCR 하고 EXPIRE 이틀.
+ * 한도를 넘친 증가는 되돌리지 않는다(거절로 끝난다). 저장소의 어떤 예외도 던지지 않고 거짓(닫는다)
+ */
 class RedisGradingQuota(
     private val redis: StringRedisTemplate,
     private val clock: Clock,
@@ -30,9 +33,22 @@ class RedisGradingQuota(
 ) : GradingQuotaPort {
     companion object {
         const val DAILY_LIMIT = 60
+        private const val KEY_PREFIX = "study-grading:"
+        private val TIME_TO_LIVE: java.time.Duration = java.time.Duration.ofDays(2)
     }
 
-    override fun tryUse(visitorId: Long): Boolean = TODO("S3b: 채점 제안의 방문자 한도")
+    override fun tryUse(visitorId: Long): Boolean {
+        if (dailyLimit <= 0) return false
+        return try {
+            val date = clock.instant().atZone(xyz.junproject.backend.progress.domain.ReviewSchedule.ZONE).toLocalDate().toString()
+            val key = "$KEY_PREFIX$date:$visitorId"
+            val count = redis.opsForValue().increment(key) ?: return false
+            redis.expire(key, TIME_TO_LIVE)
+            count <= dailyLimit
+        } catch (_: Exception) {
+            false
+        }
+    }
 }
 
 /** 채점 제안을 물을 곳이 없음 — 늘 unavailable([StudyService] 의 기본) */

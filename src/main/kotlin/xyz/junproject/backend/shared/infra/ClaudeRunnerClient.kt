@@ -20,7 +20,7 @@ import java.util.concurrent.TimeoutException
 
 /**
  * Claude 실행 자리를 부른다(명세 §20.1 · §21) — `POST <runnerUrl>/runs` · 머리글 `X-Claude-Runner-Secret` · 몸은 `Content-Length` 가 있는 바이트
- * `{"purpose":"chat","prompt":…,"request_id":…}` · 리다이렉트를 따라가지 않는다 · 연결 [connectTimeout] · 받는 것 전체가 부르는 쪽의 기한까지 · 재시도 없음.
+ * `{"purpose":<용도>,"prompt":…,"request_id":…}` · 리다이렉트를 따라가지 않는다 · 연결 [connectTimeout] · 받는 것 전체가 부르는 쪽의 기한까지 · 재시도 없음.
  * 결과는 값([EscalateResult]) — 상태 코드만으로 가르지 않고 `error.code` 로.
  * 설정(`CLAUDE_RUNNER_URL` · `CLAUDE_RUNNER_SECRET`)이 비면 [available] 이 거짓이고 부르지 않는다.
  * 프롬프트 · 답 · 비밀값 · 실행 자리의 몸은 결과의 글 · 예외의 글 · 로그에 싣지 않는다(이 클래스는 로그를 남기지 않는다 — 부르는 쪽이 결과의 낱말만 남긴다).
@@ -31,7 +31,7 @@ class ClaudeRunnerClient(
     private val objectMapper: ObjectMapper,
     private val clock: Clock = Clock.systemUTC(),
     private val connectTimeout: Duration = Duration.ofSeconds(3),
-    /** 러너의 용도 — 채팅 `chat` · 채점 제안 `grading`(S3b 고침 1 의 12). 껍데기: 몸은 아직 이 값을 싣지 않는다 */
+    /** 러너의 용도 — 채팅 `chat` · 채점 제안 `grading`(S3b 고침 1 의 12). 몸의 `purpose` 에 이 값을 싣는다 */
     private val purpose: String = PURPOSE,
 ) : EscalatePort {
     private val baseUrl = runnerUrl.trim().trimEnd('/')
@@ -55,7 +55,7 @@ class ClaudeRunnerClient(
         val remaining = Duration.between(clock.instant(), deadline)
         if (remaining.isNegative || remaining.isZero) return EscalateResult.Refused(EscalateRefusal.TIMEOUT)
         // 바이트 배열 = Content-Length — 실행 자리는 chunked 요청을 411 로 거절한다
-        val body = objectMapper.writeValueAsBytes(mapOf("purpose" to PURPOSE, "prompt" to prompt, "request_id" to requestId))
+        val body = objectMapper.writeValueAsBytes(mapOf("purpose" to purpose, "prompt" to prompt, "request_id" to requestId))
         val request = HttpRequest.newBuilder(URI.create("$baseUrl/runs"))
             .timeout(remaining)
             .header("Content-Type", "application/json; charset=utf-8")

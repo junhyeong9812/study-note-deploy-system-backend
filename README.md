@@ -116,6 +116,24 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 - **입력**: `id` 가 없음 · 빈 글자 · 256자 초과 · 제어 문자 · `..` · `.` · 빈 마디 · `/` 로 시작 · `.git` 이면 422 `invalid_request`(`PathGuard` 의 검증). 꼴이 맞아도 지금의 경로가 아니면(설정에 없음 · 트리에 없는 영역 · 주제의 경로) 404 `not_found`. 거절한 `id` 는 로그에 원문으로 남기지 않는다 — 422 는 길이만, 404 는 앞 100자와 길이.
 - **한계**: 기록의 줄 수 상한은 시도의 수가 아니라 푼 질문(주제 · 번호 · 해시)의 수에 걸린다 — 접은 줄이 50,000을 넘으면(글 저장소의 질문은 약 6,600개라 닿지 않는 안전선) 틀린 진행을 보이지 않으려고 진행을 숨기고(`unavailable`) WARN 한 줄(`learning paths question attempts over limit`). 그 방문자의 시도를 모두 훑어 접는다(색인 `(visitor_id, topic_path)` 로 방문자의 줄을 찾는다 — 하루 시도 상한 1,000 · 보관 1년). 판이 바뀐 뒤의 첫 조회는 `quiz` 주제 수만큼 git 을 읽는다(cs 약 730 + playground 243 · 4개 동시 — cs 만일 때 로컬에서 약 2 ~ 3초였다. playground 가 그 3분의 1쯤을 더한다). **받아들인 한계(읽음 표시)**: 폴더 이름이 바뀌면 옛 경로의 표시는 이어지지 않는다(표시에 판을 적지 않는다) · 쿠키를 버리고 되풀이하는 새 방문자는 퀴즈의 첫 답과 같은 정도(분당 30 — 앱 하나의 메모리라 두 자리가 함께 받으면 그 2배)로만 막힌다 · 하루 건수 · 지금 읽음의 조회가 방문자의 모든 표시를 훑는다(하루 300 을 1년 채운 방문자에서 쓰기 약 28ms · 읽기 약 75ms — 그때 색인 `(visitor_id, marked_at)` 을 더한다) · 잠금 직전에 방문자가 지워지면 503(퀴즈와 같은 수준) · 지우기의 `reading_marks` 는 지우기 직전에 따로 센다 · `Origin` 검사는 두지 않았다(`Content-Type: application/json` 만 받아 다른 사이트의 요청은 CORS 의 사전 확인에 걸린다).
 
+## 단계 학습
+
+`/api/study/…` — 주제의 절을 예측 → 대조(S3a) → 인출 퀴즈 → 통합(S3b)의 차례로 연다. 응답은 봉투이고 **모든 응답에 `Cache-Control: no-store`**. 꼴의 정본은 `TESTING-study-predict.md` · `TESTING-study-retrieve.md`. POST 의 응답은 모두 갱신된 주제 상태(`GET /topic` 과 같은 꼴 + 같은 번호의 재전송이면 `already: true`)다. 쿠키 `study_visitor` 는 예측만 만든다 — 인출의 POST 는 방문자를 만들지 않고 쿠키 없음 · 모르는 방문자는 409 `not_current`.
+
+| 길 | 받는 것 · 거절 |
+|---|---|
+| `GET /api/study/topic?topic=<주제>` | `{topic, available, unavailable_reason, sections:[{order, kind, state, id, title, markdown, pre_reading_question, prediction, contrast, quiz:[…]}], thinking_prompts, integration:{state, connecting_questions, connections, quiz:[…]}}` — 절의 state 는 LOCKED · PREDICT · CONTRAST · QUIZ · CONTRASTED · OPEN. 퀴즈의 질문 `{question:"Q<n>", text, state(LOCKED · ANSWER · CONFIRM · RETRY · DONE), hints_opened, hint_texts}` + CONFIRM 은 `attempt_id · attempt_ordinal · elements · suggestion` · RETRY 는 `elements · answer_text · grade` · DONE 은 + `gave_up`. 인출 중인 절은 `markdown` 이 없다 |
+| `POST /api/study/predictions` `{prediction_id, topic, section_id, prediction}` · `POST /api/study/contrasts` `{contrast_id, topic, section_id, verdict, explanation}` | S3a |
+| `POST /api/study/hints` `{hint_id, topic, question, draft}` | ANSWER 에서만 한 칸씩(세 칸까지) · 초안은 공백을 뺀 10 ~ 4,000자이고 앞 초안과 달라야 한다(422) · 하루 300 칸(429 `daily_limit`) |
+| `POST /api/study/answers` `{attempt_id, topic, question, answer}` · `{…, give_up: true}` | 답은 ANSWER · RETRY 에서 → CONFIRM · 포기는 ANSWER 에서 `(포기)` 시도 + 틀림 · RETRY 에서 새 시도 없이 DONE · CONFIRM 이면 409 · 남의 번호 · 위키의 번호는 409 `id_taken` · 위키와 함께 하루 시도 1,000 |
+| `POST /api/study/suggestions` `{attempt_id}` | CONFIRM 의 자기 시도만(아니면 409) · Claude(실행 자리의 용도 `grading`)를 시도마다 한 번 · 진행 중 409 `in_progress` · 판이 바뀌어 요소를 모르면 409 `content_changed` · 실패는 429(방문자 하루 60 `daily_limit` · `busy` · `limit_reached`) 또는 503(`timeout` · `unavailable` · `rejected` · `malformed`)과 `error.manual: true` — 실패도 저장해 다시 부르면 `suggestion.manual` |
+| `POST /api/study/confirmations` `{attempt_id, elements:[bool…]}` | 그 시도의 판의 요소 수와 다르면 422 · CONFIRM 이 아니면 409 · 채점 = 모두 있음 맞음 · 하나 이상 부분 · 없음 틀림 · 하루 300 |
+| `POST /api/study/connections` `{connection_id, topic, texts:[…]}` | 통합이 CONNECT 일 때만 · 연결 쓰기의 수만큼 칸마다 공백을 뺀 10 ~ 4,000자 · 하루 300 줄 |
+
+- **표**(덧붙이기만 — `CREATE TABLE IF NOT EXISTS`): `study_attempt`(학습 시도 — `quiz_attempt` 의 줄에 붙는다 · kind · ordinal · hints_used · study_sha · element_count) · `study_hint` · `study_element_check`(Claude 의 제안 · 학습자의 확정 · 요소 0 은 표지 줄) · `study_connection`. 방문자 · 시도를 지우면 CASCADE 로 함께 지워진다.
+- **위키와의 경계**: 학습 흐름의 질문 상태는 학습 시도로만 센다. `POST /api/quiz/grades` 는 학습 시도를 409 `study_attempt` 로 거절한다. 확정 전의 학습 시도는 질문 상태 · 복습 · 다시 보기 · 히스토리에서 빠지고, 확정 · 포기된 시도는 위키의 시도처럼 보인다 — 힌트를 쓴 · 포기한 · 둘째 시도의 맞음은 복습 단계를 올리지 않고 1일 단계로 돌린다.
+- **로그**: 초안 · 답 · 연결 · 근거 구절 · Claude 의 원 출력 · 요소 · 정답 · 힌트의 글자를 남기지 않는다(주제 · 질문 번호 · 수 · 결과의 갈래만).
+
 ## 채팅의 함께 보는 글
 
 `POST /api/chat` · `POST /api/chat/escalate` 의 본문 = `{doc_path, question, companion_doc_path?}`. `companion_doc_path` 는 함께 보는 글 하나(선택)다.

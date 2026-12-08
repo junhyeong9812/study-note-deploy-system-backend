@@ -26,7 +26,16 @@ import xyz.junproject.backend.shared.api.Envelope
 import xyz.junproject.backend.shared.infra.RequestLog
 import xyz.junproject.backend.study.domain.SectionState
 import xyz.junproject.backend.study.domain.SectionStatus
+import xyz.junproject.backend.study.domain.IntegrationState
+import xyz.junproject.backend.study.domain.QuestionState
+import xyz.junproject.backend.study.usecase.AnswerRequest
+import xyz.junproject.backend.study.usecase.ConfirmationRequest
+import xyz.junproject.backend.study.usecase.ConnectionRequest
 import xyz.junproject.backend.study.usecase.ContrastRequest
+import xyz.junproject.backend.study.usecase.HintRequest
+import xyz.junproject.backend.study.usecase.QuizQuestionView
+import xyz.junproject.backend.study.usecase.RetrieveView
+import xyz.junproject.backend.study.usecase.SuggestionView
 import xyz.junproject.backend.study.usecase.PredictionRequest
 import xyz.junproject.backend.study.usecase.StudyOutcome
 import xyz.junproject.backend.study.usecase.StudyRejection
@@ -34,7 +43,8 @@ import xyz.junproject.backend.study.usecase.StudyService
 import xyz.junproject.backend.study.usecase.StudyTopicState
 
 /**
- * 단계 학습 API `/api/study/…`(S3a) — `GET /topic` · `POST /predictions` · `POST /contrasts`. 응답의 꼴 · 코드는 TESTING-study-predict.md.
+ * 단계 학습 API `/api/study/…`(S3a · S3b) — `GET /topic` · `POST /predictions` · `POST /contrasts` · `POST /hints` · `POST /answers` · `POST /suggestions` ·
+ * `POST /confirmations` · `POST /connections`. 응답의 꼴 · 코드는 TESTING-study-predict.md · TESTING-study-retrieve.md.
  * - 모든 응답(거절 · 처리하지 못한 예외 포함)에 `Cache-Control: no-store` — 같은 주소가 방문자마다 다른 절을 싣는다.
  * - 닫힌 절(LOCKED · PREDICT)의 제목 · 글은 어느 응답에도 없다: LOCKED 는 `order` · `kind` · `state` 만, PREDICT 는 + `id` · `pre_reading_question`.
  *   거절의 몸에는 코드만(절 · 입력의 조각을 싣지 않는다).
@@ -66,7 +76,7 @@ class StudyController(
     private fun statusOf(reason: StudyRejection): HttpStatus = when (reason) {
         StudyRejection.INVALID_REQUEST -> HttpStatus.UNPROCESSABLE_ENTITY
         StudyRejection.NOT_FOUND -> HttpStatus.NOT_FOUND
-        StudyRejection.NOT_CURRENT, StudyRejection.ID_TAKEN -> HttpStatus.CONFLICT
+        StudyRejection.NOT_CURRENT, StudyRejection.ID_TAKEN, StudyRejection.CONTENT_CHANGED, StudyRejection.IN_PROGRESS -> HttpStatus.CONFLICT
         StudyRejection.DAILY_LIMIT, StudyRejection.NEW_VISITOR_RATE_LIMITED -> HttpStatus.TOO_MANY_REQUESTS
         StudyRejection.STORAGE_UNAVAILABLE, StudyRejection.CONTENT_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE
     }
@@ -76,6 +86,9 @@ class StudyController(
     /** 저장된 예측 · 대조의 응답에만 쿠키를 놓는다 — 거절 · 확인 불가에는 놓지도 지우지도 않는다 */
     private fun respond(outcome: StudyOutcome<StudyTopicState>): ResponseEntity<Map<String, Any?>> = when (outcome) {
         is StudyOutcome.Rejected -> fail(statusOf(outcome.reason), outcome.reason.name.lowercase())
+        // 채점 제안의 실패 — 학습자가 직접 확정한다
+        is StudyOutcome.Manual -> ResponseEntity.status(if (outcome.tooMany) HttpStatus.TOO_MANY_REQUESTS else HttpStatus.SERVICE_UNAVAILABLE)
+            .body(mapOf("success" to false, "error" to mapOf("code" to outcome.code, "manual" to true)))
         is StudyOutcome.Done -> {
             val builder = ResponseEntity.ok()
             outcome.value.cookieToken?.let { token -> builder.header(HttpHeaders.SET_COOKIE, VisitorCookie.issue(token).toString()) }
@@ -87,13 +100,23 @@ class StudyController(
         put("topic", state.topic)
         put("available", state.unavailable == null)
         put("unavailable_reason", state.unavailable?.name?.lowercase())
-        put("sections", state.sections.map { sectionJson(it, state.records) })
+        put("sections", state.sections.map { sectionJson(it, state.records, state.retrieve) })
         put("thinking_prompts", StudyService.THINKING_PROMPTS)
+        state.retrieve?.let { retrieve ->
+            put("integration", buildMap {
+                put("state", retrieve.integration.state.name)
+                if (retrieve.integration.state != IntegrationState.LOCKED) put("connecting_questions", retrieve.integration.connectingQuestions)
+                if (retrieve.integration.connections.isNotEmpty()) {
+                    put("connections", retrieve.integration.connections.map { mapOf("slot" to it.slot, "text" to it.text, "submitted_at" to it.submittedAt.toString()) })
+                }
+                put("quiz", retrieve.integration.quiz.map(::questionJson))
+            })
+        }
         state.already?.let { put("already", it) }
     }
 
     /** 절 하나 — 닫힌 절은 칸을 덜어 낸다(제목 · 글 · 그 절의 기록이 없다) */
-    private fun sectionJson(status: SectionStatus, records: StudyTopicRecords): Map<String, Any?> = buildMap {
+    private fun sectionJson(status: SectionStatus, records: StudyTopicRecords, retrieve: RetrieveView?): Map<String, Any?> = buildMap {
         put("order", status.order)
         put("kind", status.kind.name)
         put("state", status.state.name)
@@ -101,15 +124,48 @@ class StudyController(
         put("id", status.section.id)
         if (status.state.open) {
             put("title", status.section.title)
-            put("markdown", status.section.markdown)
+            // 인출 중인 절의 글은 싣지 않는다(S3b 고침 1 의 4 — 제목은 남는다)
+            if (retrieve == null || status.section.id !in retrieve.hidden) put("markdown", status.section.markdown)
+            if (status.staged != null && retrieve != null) put("quiz", retrieve.quiz[status.section.id].orEmpty().map(::questionJson))
         }
         status.staged?.let { put("pre_reading_question", it.preReadingQuestion) }
         if (!status.state.open) return@buildMap
         records.predictions.firstOrNull { it.sectionId == status.section.id }?.let { prediction ->
             put("prediction", mapOf("text" to prediction.text, "submitted_at" to prediction.submittedAt.toString()))
         }
-        records.contrasts.firstOrNull { it.sectionId == status.section.id }?.takeIf { status.state == SectionState.CONTRASTED }?.let { contrast ->
+        records.contrasts.firstOrNull { it.sectionId == status.section.id }?.takeIf { status.state == SectionState.CONTRASTED || status.state == SectionState.QUIZ }?.let { contrast ->
             put("contrast", mapOf("verdict" to contrast.verdict.name, "explanation" to contrast.explanation, "submitted_at" to contrast.submittedAt.toString()))
+        }
+    }
+
+    /**
+     * 퀴즈의 질문 하나(S3b) — 요소 · 정답 글 · 시도 · 채점 · 제안은 그 상태에서만(LOCKED · ANSWER 에는 없다). 힌트는 연 칸의 글만
+     */
+    private fun questionJson(view: QuizQuestionView): Map<String, Any?> = buildMap {
+        val status = view.status
+        put("question", view.label)
+        put("text", status.question.text)
+        put("state", status.state.name)
+        put("hints_opened", status.hints.size)
+        put("hint_texts", view.hintTexts)
+        when (status.state) {
+            QuestionState.LOCKED, QuestionState.ANSWER -> Unit
+            QuestionState.CONFIRM -> {
+                put("attempt_id", status.attempt?.attemptId?.toString())
+                put("attempt_ordinal", status.attempt?.ordinal)
+                put("elements", view.elements)
+                when (val suggestion = view.suggestion) {
+                    null -> Unit
+                    SuggestionView.Manual -> put("suggestion", mapOf("manual" to true))
+                    is SuggestionView.Elements -> put("suggestion", mapOf("elements" to suggestion.elements.map { mapOf("present" to it.present, "quote" to it.quote) }))
+                }
+            }
+            QuestionState.RETRY, QuestionState.DONE -> {
+                put("elements", view.elements)
+                put("answer_text", view.answerText)
+                put("grade", status.grade?.name)
+                if (status.state == QuestionState.DONE) put("gave_up", status.gaveUp)
+            }
         }
     }
 
@@ -181,25 +237,63 @@ class StudyController(
             body.text("explanation"), explanationMalformed = explanationNode != null && !explanationNode.isNull && !explanationNode.isString)
         return respond(studyService.contrast(requestId, visitorToken, contrast))
     }
-    // ── S3b(인출 → 통합) — 껍데기: 길만 두고 늘 던진다(S3b 의 구현 워커가 채운다 · 꼴은 TESTING-study-retrieve.md) ──
+    // ── S3b(인출 → 통합) — 꼴은 TESTING-study-retrieve.md · 응답은 갱신된 주제 상태 · 쿠키를 놓지 않는다(방문자를 만들지 않는다) ──
+
+    /** 배열 칸 — 모든 값이 [accept] 를 지나면 그 목록, 배열이 아니거나 한 값이라도 꼴이 틀리면 null */
+    private fun <T> JsonNode?.arrayOf(field: String, accept: (JsonNode) -> T?): List<T>? {
+        val node = this?.get(field)?.takeIf { it.isArray } ?: return null
+        val values = ArrayList<T>(node.size())
+        for (index in 0 until node.size()) values += accept(node.get(index)) ?: return null
+        return values
+    }
+
+    /** 처리 — 몸을 풀어 [handle] 에 넘긴다(415 · 413 이면 그 응답) */
+    private fun post(request: HttpServletRequest, incomingId: String?, action: String,
+                     handle: (requestId: String, body: JsonNode?) -> StudyOutcome<StudyTopicState>): ResponseEntity<Map<String, Any?>> {
+        val requestId = requestLog.acceptOrIssue(incomingId)
+        val (refused, body) = bodyOf(requestId, request, action)
+        if (refused != null) return refused
+        return respond(handle(requestId, body))
+    }
 
     @PostMapping("/hints")
     fun hint(request: HttpServletRequest, @CookieValue(VisitorCookie.NAME, required = false) visitorToken: String?,
-             @RequestHeader("X-Request-Id", required = false) incomingId: String?): ResponseEntity<Map<String, Any?>> = TODO("S3b: 힌트")
+             @RequestHeader("X-Request-Id", required = false) incomingId: String?): ResponseEntity<Map<String, Any?>> =
+        post(request, incomingId, "hint") { requestId, body ->
+            studyService.hint(requestId, visitorToken, HintRequest(body.text("hint_id"), body.text("topic"), body.text("question"), body.text("draft")))
+        }
 
     @PostMapping("/answers")
     fun answer(request: HttpServletRequest, @CookieValue(VisitorCookie.NAME, required = false) visitorToken: String?,
-               @RequestHeader("X-Request-Id", required = false) incomingId: String?): ResponseEntity<Map<String, Any?>> = TODO("S3b: 답 · 포기")
+               @RequestHeader("X-Request-Id", required = false) incomingId: String?): ResponseEntity<Map<String, Any?>> =
+        post(request, incomingId, "answer") { requestId, body ->
+            val giveUpNode = body?.get("give_up")
+            val answerNode = body?.get("answer")
+            val giveUp = giveUpNode?.takeIf { it.isBoolean }?.booleanValue() == true
+            // 포기 칸이 참 · 거짓이 아니거나, 포기와 답을 함께 보내면 틀린 몸
+            val malformed = (giveUpNode != null && !giveUpNode.isBoolean) || (giveUp && answerNode != null && !answerNode.isNull)
+            studyService.answer(requestId, visitorToken,
+                AnswerRequest(body.text("attempt_id"), body.text("topic"), body.text("question"), body.text("answer"), giveUp, malformed))
+        }
 
     @PostMapping("/suggestions")
     fun suggest(request: HttpServletRequest, @CookieValue(VisitorCookie.NAME, required = false) visitorToken: String?,
-                @RequestHeader("X-Request-Id", required = false) incomingId: String?): ResponseEntity<Map<String, Any?>> = TODO("S3b: 채점 제안")
+                @RequestHeader("X-Request-Id", required = false) incomingId: String?): ResponseEntity<Map<String, Any?>> =
+        post(request, incomingId, "suggestion") { requestId, body -> studyService.suggest(requestId, visitorToken, body.text("attempt_id")) }
 
     @PostMapping("/confirmations")
     fun confirm(request: HttpServletRequest, @CookieValue(VisitorCookie.NAME, required = false) visitorToken: String?,
-                @RequestHeader("X-Request-Id", required = false) incomingId: String?): ResponseEntity<Map<String, Any?>> = TODO("S3b: 확정")
+                @RequestHeader("X-Request-Id", required = false) incomingId: String?): ResponseEntity<Map<String, Any?>> =
+        post(request, incomingId, "confirmation") { requestId, body ->
+            studyService.confirm(requestId, visitorToken,
+                ConfirmationRequest(body.text("attempt_id"), body.arrayOf("elements") { node -> node.takeIf { it.isBoolean }?.booleanValue() }))
+        }
 
     @PostMapping("/connections")
     fun connect(request: HttpServletRequest, @CookieValue(VisitorCookie.NAME, required = false) visitorToken: String?,
-                @RequestHeader("X-Request-Id", required = false) incomingId: String?): ResponseEntity<Map<String, Any?>> = TODO("S3b: 연결 쓰기")
+                @RequestHeader("X-Request-Id", required = false) incomingId: String?): ResponseEntity<Map<String, Any?>> =
+        post(request, incomingId, "connection") { requestId, body ->
+            studyService.connect(requestId, visitorToken,
+                ConnectionRequest(body.text("connection_id"), body.text("topic"), body.arrayOf("texts") { node -> node.takeIf { it.isString }?.stringValue() }))
+        }
 }
