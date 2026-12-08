@@ -188,12 +188,13 @@ class StudyRetrieveBoundaryTest {
     @Test
     fun `3일 단계의 복습일에 힌트를 쓰고 맞히면 1일 단계로 돌아간다`() {
         val cookie = bed.knownVisitor()
+        // 오늘 복습이 남은 날에는 새 절의 예측이 잠기므로(조각 4 의 계약 backend 4) 복습일이 오기 전 첫날에 예측 · 대조한다
+        bed.predictAndContrast(ALPHA.order, cookie, TOPIC)
         wikiGrade(cookie, wikiAnswer(cookie), "CORRECT")                     // 첫날 맞음 → 1일 단계
         bed.clock.advance(Duration.ofDays(1))
         wikiGrade(cookie, wikiAnswer(cookie), "CORRECT")                     // 복습일에 맞음 → 3일 단계
         assertEquals("THREE_DAYS", quizStatus(cookie)?.get("stage"), "준비: 3일 단계가 아니다")
         bed.clock.advance(Duration.ofDays(3))
-        bed.predictAndContrast(ALPHA.order, cookie, TOPIC)
         bed.hint("Q1", RetrieveFixture.draft(1), cookie)
         val attemptId = UUID.randomUUID()
         bed.answer("Q1", cookie, attemptId = attemptId)
@@ -204,11 +205,11 @@ class StudyRetrieveBoundaryTest {
     @Test
     fun `3일 단계의 복습일에 힌트 없이 맞히면 지금처럼 단계가 오른다`() {
         val cookie = bed.knownVisitor()
+        bed.predictAndContrast(ALPHA.order, cookie, TOPIC)                  // 복습일 전에(조각 4 — 오늘 복습이 남으면 새 절이 잠긴다)
         wikiGrade(cookie, wikiAnswer(cookie), "CORRECT")
         bed.clock.advance(Duration.ofDays(1))
         wikiGrade(cookie, wikiAnswer(cookie), "CORRECT")
         bed.clock.advance(Duration.ofDays(3))
-        bed.predictAndContrast(ALPHA.order, cookie, TOPIC)
         val attemptId = UUID.randomUUID()
         assertEquals(200, bed.answer("Q1", cookie, attemptId = attemptId).status, "준비: 학습 답")
         assertEquals(200, bed.confirm(attemptId, listOf(true, true, true), cookie).status, "준비: 확정")

@@ -44,7 +44,8 @@ class QuizReviewTest {
         bed.putAttempt(visitor, TOPIC, 2, QuizTestBed.NOW, Grade.WRONG)                    // 11-26 → 아직
         bed.putAttempt(visitor, TOPIC, 3, at("2026-11-23T01:00:00Z"), Grade.WRONG)        // 11-24 → 지남
         bed.putAttempt(visitor, OTHER_TOPIC, 1, at("2026-11-20T01:00:00Z"), Grade.WRONG)  // 11-21 → 지남
-        listOf("2026-11-01", "2026-11-02", "2026-11-05", "2026-11-12").forEach { day ->     // 익힘 → 목록에서 빠진다
+        // 1 · 3 · 7 · 21 · 60 · 180일 단계를 모두 지나 익힘(조각 4 의 계약 — 180일 단계의 맞음이 익힘) → 목록에서 빠진다
+        listOf("2026-02-01", "2026-02-02", "2026-02-05", "2026-02-12", "2026-03-05", "2026-05-04", "2026-10-31").forEach { day ->
             bed.putAttempt(visitor, OTHER_TOPIC, 2, at("${day}T01:00:00Z"), Grade.CORRECT)
         }
 

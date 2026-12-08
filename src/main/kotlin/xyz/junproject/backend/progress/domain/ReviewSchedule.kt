@@ -7,8 +7,13 @@ import java.time.ZoneId
 /** 스스로 매긴 결과 — 맞음 · 부분 · 틀림 */
 enum class Grade { CORRECT, PARTIAL, WRONG }
 
-/** 복습 단계 — 다음 복습까지의 날 수. 익힘은 복습 목록에서 빠진다 */
-enum class ReviewStage(val intervalDays: Long?) { ONE_DAY(1), THREE_DAYS(3), SEVEN_DAYS(7), MASTERED(null) }
+/**
+ * 복습 단계 — 다음 복습까지의 날 수. 익힘은 복습 목록에서 빠진다.
+ * 껍데기(S4 — 명세 "조각 4 의 계약 — 고침 1"의 11): 21 · 60 · 180일 단계의 이름만 더했다 — 전이(7일 단계의 맞음 → 21일)는 S4 의 구현 워커가 쓴다
+ */
+enum class ReviewStage(val intervalDays: Long?) {
+    ONE_DAY(1), THREE_DAYS(3), SEVEN_DAYS(7), TWENTY_ONE_DAYS(21), SIXTY_DAYS(60), ONE_HUNDRED_EIGHTY_DAYS(180), MASTERED(null)
+}
 
 /**
  * 상태 계산에 드는 시도 하나 — grade 가 null 이면 채점하지 않고 떠난 시도.
@@ -58,7 +63,9 @@ object ReviewSchedule {
         val next = when (stage) {
             ReviewStage.ONE_DAY -> ReviewStage.THREE_DAYS
             ReviewStage.THREE_DAYS -> ReviewStage.SEVEN_DAYS
-            ReviewStage.SEVEN_DAYS, ReviewStage.MASTERED -> ReviewStage.MASTERED
+            // 껍데기: 새 단계로의 전이는 S4 의 구현 워커가 쓴다(지금은 옛 규칙 그대로 — 7일 단계의 맞음이 익힘)
+            ReviewStage.SEVEN_DAYS, ReviewStage.TWENTY_ONE_DAYS, ReviewStage.SIXTY_DAYS, ReviewStage.ONE_HUNDRED_EIGHTY_DAYS,
+            ReviewStage.MASTERED -> ReviewStage.MASTERED
         }
         return QuestionProgress(next, next.intervalDays?.let(day::plusDays), false)
     }
