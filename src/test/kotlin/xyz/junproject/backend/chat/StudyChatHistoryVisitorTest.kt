@@ -143,12 +143,15 @@ class StudyChatHistoryVisitorTest {
         chat(first, question = "FIRST-VISITOR-QUESTION-MARK 처음 방문자의 질문")
         assertEquals(2, fakes.redis.lists[key(firstVisitor.id.toString())]?.size, "방문자의 키(${key(firstVisitor.id.toString())})에 없다: ${fakes.redis.lists.keys}")
 
-        chat(second, question = "둘째 방문자의 질문")
+        chat(second, question = "SECOND-VISITOR-QUESTION-MARK 둘째 방문자의 질문")
+        // 둘째 방문자의 대화는 둘째의 키에만 있고 첫째의 키에는 없다(단추를 부르기 전 — 단추의 답도 그 요청의 키에 쓰인다)
+        assertEquals(2, fakes.redis.lists[key(secondVisitor.id.toString())]?.size, "둘째 방문자의 키에 없다")
+        assertEquals(2, fakes.redis.lists[key(firstVisitor.id.toString())]?.size, "둘째 방문자의 대화가 첫째의 키에 들었다")
+        assertFalse(fakes.redis.lists.getValue(key(firstVisitor.id.toString())).any { it.contains("SECOND-VISITOR-QUESTION-MARK") }, "첫째의 키에 둘째의 질문이 있다")
         assertFalse(lastAll().contains("FIRST-VISITOR-QUESTION-MARK"), "같은 세션의 다른 방문자 기록이 로컬 메시지에 실렸다")
         assertFalse(buttonPrompt(second).contains("FIRST-VISITOR-QUESTION-MARK"), "다른 방문자의 기록이 단추 프롬프트에 실렸다")
         assertFalse(history(second).any { it.contains("FIRST-VISITOR-QUESTION-MARK") }, "다른 방문자의 기록이 기록 응답에 있다")
         assertTrue(history(first).any { it.contains("FIRST-VISITOR-QUESTION-MARK") }, "자기 기록이 기록 응답에 없다")
-        assertEquals(2, fakes.redis.lists[key(secondVisitor.id.toString())]?.size, "둘째 방문자의 키에 없다")
     }
 
     @Test
