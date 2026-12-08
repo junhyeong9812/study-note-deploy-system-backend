@@ -106,11 +106,13 @@ interface LearnerProgressPort {
  * 학습 채팅(단계 학습 S3a)이 싣는 것 — 그 방문자에게 열린 절만.
  * [openSections]: 정리 글을 한 번 나눈 절의 목록을 열린 범위로 거른 것(정리 글의 차례 그대로 · 이은 글을 다시 나누지 않는다) — null 이면 정리 글을 읽지 못함(문서 없이).
  * [preReadingQuestion]: 지금 예측할 절(PREDICT)의 읽기 전 질문(없으면 null) · [predictions]: 열린 절 id → 그 방문자의 예측(학습자의 글)
+ * [historyVersion]: 기록이 다는 콘텐츠의 판(고침 2 의 1 — 정리 글 + 학습 콘텐츠의 sha256 앞 8자) — null 이면 판을 모른다(기록을 싣지도 쓰지도 않는다)
  */
 data class StudyChatView(
     val openSections: List<xyz.junproject.backend.content.domain.DocumentSection>?,
     val preReadingQuestion: String?,
     val predictions: Map<String, String>,
+    val historyVersion: String? = null,
 ) {
     /** 열린 절만 이은 글 — 정리 글을 읽지 못했으면 null */
     val document: String? get() = openSections?.joinToString("") { it.markdown }
@@ -129,10 +131,14 @@ data class StudyChatView(
 interface StudyChatPort {
     fun viewFor(requestId: String, visitorToken: String?, topic: String): StudyChatView
 
+    /** 기록 읽기(`GET /api/chat/history?study_topic=`)가 쓰는 지금 판 — 모르면 null(기록을 보이지 않는다) */
+    fun historyVersionOf(requestId: String, topic: String): String?
+
     companion object {
-        /** 학습 콘텐츠를 모르는 곳 — 늘 문서 없이. 받지 않고 만든 [ChatService] 의 기본 */
+        /** 학습 콘텐츠를 모르는 곳 — 늘 문서 없이 · 판 없음. 받지 않고 만든 [ChatService] 의 기본 */
         val NONE: StudyChatPort = object : StudyChatPort {
             override fun viewFor(requestId: String, visitorToken: String?, topic: String): StudyChatView = StudyChatView.NO_DOCUMENT
+            override fun historyVersionOf(requestId: String, topic: String): String? = null
         }
     }
 }

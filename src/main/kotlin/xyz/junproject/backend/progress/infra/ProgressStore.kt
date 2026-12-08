@@ -174,11 +174,16 @@ class ProgressStore(
             PREDICTION("study_prediction", "prediction_id"), CONTRAST("study_contrast", "contrast_id"),
         }
 
-        /** 그 번호의 주인(방문자 번호) — 없으면 null */
-        fun studyOwnerOf(connection: Connection, table: StudyTable, id: UUID): Long? =
-            connection.prepareStatement("SELECT visitor_id FROM ${table.table} WHERE ${table.idColumn} = ?").use { statement ->
+        /** 그 번호의 줄이 놓인 자리 — 주인(방문자 번호) · 주제 · 절 */
+        data class StudyRowPlace(val visitorId: Long, val topicPath: String, val sectionId: String)
+
+        /** 그 번호의 줄이 놓인 자리 — 없으면 null */
+        fun studyPlaceOf(connection: Connection, table: StudyTable, id: UUID): StudyRowPlace? =
+            connection.prepareStatement("SELECT visitor_id, topic_path, section_id FROM ${table.table} WHERE ${table.idColumn} = ?").use { statement ->
                 statement.setObject(1, id)
-                statement.executeQuery().use { result -> if (result.next()) result.getLong(1) else null }
+                statement.executeQuery().use { result ->
+                    if (result.next()) StudyRowPlace(result.getLong(1), result.getString(2), result.getString(3)) else null
+                }
             }
 
         /** 이 방문자의 그 주제 예측 · 대조 — 낸 시각의 차례 */
@@ -710,35 +715,37 @@ class ProgressStore(
             opinion.source.word, timestamp(opinion.createdAt)) == 1 }
 
     override fun studyRecordsOf(visitorId: Long, topicPath: String): StudyTopicRecords =
-        reach { database -> database.execute(ConnectionCallback { connection -> readStudyRecords(connection, visitorId, topicPath) })!! }
+        reach { database -> database.execute(ConnectionCallback { connection -> readStudyRecords(connection, visitorId, topicPath) }) }
 
     override fun recordPrediction(visitorId: Long, prediction: StudyPrediction, isCurrent: (StudyTopicRecords) -> Boolean,
                                   dayStart: Instant, dayEnd: Instant, dailyLimit: Int): StudyWrite =
-        recordStudy(visitorId, StudyTable.PREDICTION, prediction.predictionId, prediction.topicPath, isCurrent, dayStart, dayEnd, dailyLimit,
+        recordStudy(visitorId, StudyTable.PREDICTION, prediction.predictionId, prediction.topicPath, prediction.sectionId, isCurrent, dayStart, dayEnd, dailyLimit,
             alreadyIn = { records -> records.predictions.any { it.sectionId == prediction.sectionId } },
             insert = { connection -> insertPrediction(connection, visitorId, prediction) })
 
     override fun recordContrast(visitorId: Long, contrast: StudyContrast, isCurrent: (StudyTopicRecords) -> Boolean,
                                 dayStart: Instant, dayEnd: Instant, dailyLimit: Int): StudyWrite =
-        recordStudy(visitorId, StudyTable.CONTRAST, contrast.contrastId, contrast.topicPath, isCurrent, dayStart, dayEnd, dailyLimit,
+        recordStudy(visitorId, StudyTable.CONTRAST, contrast.contrastId, contrast.topicPath, contrast.sectionId, isCurrent, dayStart, dayEnd, dailyLimit,
             alreadyIn = { records -> records.contrasts.any { it.sectionId == contrast.sectionId } },
             insert = { connection -> insertContrast(connection, visitorId, contrast) })
 
     /**
-     * 예측 · 대조의 묶음 — 방문자 줄의 잠금(FOR UPDATE) → 같은 번호(내 것이면 처음 결과 · 남의 것이면 거절) → 이미 낸 절 → 지금 상태의 판정 →
+     * 예측 · 대조의 묶음 — 방문자 줄의 잠금(FOR UPDATE) → 같은 번호(내 것이고 같은 주제 · 절이면 처음 결과 = 지금의 기록 · 남의 것이거나
+     * 다른 주제 · 절이면 거절 — 고침 2 의 2) → 이미 낸 절 → 지금 상태의 판정 →
      * 그날(한국 날짜 — 부르는 쪽이 [dayStart, dayEnd) 로 준다)의 수 → 넣기. 고치거나 지우는 SQL 이 없다.
      * 넣기가 아무것도 넣지 못하면(다른 방문자가 같은 번호를 동시에 넣어 그 끝을 기다린 뒤) 번호의 주인으로 다시 가른다 — UNIQUE 위반이 500 이 되지 않는다
      */
     private fun recordStudy(
-        visitorId: Long, table: StudyTable, id: UUID, topicPath: String, isCurrent: (StudyTopicRecords) -> Boolean,
+        visitorId: Long, table: StudyTable, id: UUID, topicPath: String, sectionId: String, isCurrent: (StudyTopicRecords) -> Boolean,
         dayStart: Instant, dayEnd: Instant, dailyLimit: Int, alreadyIn: (StudyTopicRecords) -> Boolean, insert: (Connection) -> Int,
     ): StudyWrite =
         reach { database ->
             inTransaction(database) { connection ->
                 lockVisitor(connection, visitorId, table.table)
-                when (studyOwnerOf(connection, table, id)) {
+                val mine = StudyRowPlace(visitorId, topicPath, sectionId)
+                when (studyPlaceOf(connection, table, id)) {
                     null -> Unit
-                    visitorId -> return@inTransaction StudyWrite.Stored(readStudyRecords(connection, visitorId, topicPath), StudyWriteResult.REPLAYED)
+                    mine -> return@inTransaction StudyWrite.Stored(readStudyRecords(connection, visitorId, topicPath), StudyWriteResult.REPLAYED)
                     else -> return@inTransaction StudyWrite.IdTaken
                 }
                 val records = readStudyRecords(connection, visitorId, topicPath)
@@ -757,8 +764,8 @@ class ProgressStore(
                     return@inTransaction StudyWrite.Stored(readStudyRecords(connection, visitorId, topicPath), StudyWriteResult.SAVED)
                 }
                 // 넣지 못함 — 같은 번호를 다른 방문자가 막 넣었다(이 방문자의 절은 잠금 아래에서 비어 있음을 보았다)
-                when (studyOwnerOf(connection, table, id)) {
-                    visitorId -> StudyWrite.Stored(readStudyRecords(connection, visitorId, topicPath), StudyWriteResult.REPLAYED)
+                when (studyPlaceOf(connection, table, id)) {
+                    mine -> StudyWrite.Stored(readStudyRecords(connection, visitorId, topicPath), StudyWriteResult.REPLAYED)
                     null -> throw org.springframework.dao.IncorrectResultSizeDataAccessException("study ${table.table} not inserted", 1)
                     else -> StudyWrite.IdTaken
                 }

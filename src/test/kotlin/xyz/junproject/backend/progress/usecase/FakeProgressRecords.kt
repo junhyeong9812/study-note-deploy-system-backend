@@ -283,8 +283,9 @@ class FakeProgressRecords : ProgressRecords {
         synchronized(studyPredictions) {
             if (visitorsByHash.values.none { it.id == visitorId }) throw DataAccessResourceFailureException("visitor gone (fake)")
             val key = keyOf(row)
-            rows.firstOrNull { keyOf(it.second).id == key.id }?.let { (owner, _) ->
-                return if (owner == visitorId) StudyWrite.Stored(studyRecordsLocked(visitorId, key.topicPath), StudyWriteResult.REPLAYED) else StudyWrite.IdTaken
+            rows.firstOrNull { keyOf(it.second).id == key.id }?.let { (owner, row) ->
+                val same = owner == visitorId && keyOf(row).topicPath == key.topicPath && keyOf(row).sectionId == key.sectionId
+                return if (same) StudyWrite.Stored(studyRecordsLocked(visitorId, key.topicPath), StudyWriteResult.REPLAYED) else StudyWrite.IdTaken
             }
             val records = studyRecordsLocked(visitorId, key.topicPath)
             val mine = rows.filter { it.first == visitorId }.map { keyOf(it.second) }

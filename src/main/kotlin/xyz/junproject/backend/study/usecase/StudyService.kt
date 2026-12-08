@@ -86,12 +86,45 @@ class StudyService(
         const val EXPLANATION_MAX_CODE_POINTS = 1_000
         private val UUID_FORM = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
-        /** 유니코드 공백 — Java 의 공백(탭 · 줄바꿈 포함)과 유니코드의 공백 글자(NBSP · U+2003 · U+3000 포함) */
-        private fun isSpace(codePoint: Int) = Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint)
+        /**
+         * 공백 = 유니코드 White_Space 속성(고침 2 의 3 — front 와 같은 집합): U+0009 ~ U+000D · U+0020 · U+0085 · U+00A0 · U+1680 ·
+         * U+2000 ~ U+200A · U+2028 · U+2029 · U+202F · U+205F · U+3000. U+FEFF 는 공백이 아니다
+         */
+        fun isWhiteSpace(codePoint: Int): Boolean = codePoint in 0x09..0x0D || codePoint == 0x20 || codePoint == 0x85 || codePoint == 0xA0 ||
+            codePoint == 0x1680 || codePoint in 0x2000..0x200A || codePoint == 0x2028 || codePoint == 0x2029 || codePoint == 0x202F ||
+            codePoint == 0x205F || codePoint == 0x3000
 
-        /** 줄을 가르는 글자 — 대조의 설명은 한 줄 */
-        private fun breaksLine(codePoint: Int) = codePoint == '\n'.code || codePoint == '\r'.code || codePoint == 0x85 ||
-            codePoint == 0x2028 || codePoint == 0x2029
+        /** 줄을 바꾸는 공백(U+000A ~ U+000D · U+0085 · U+2028 · U+2029) — 대조의 설명은 한 줄 */
+        private fun breaksLine(codePoint: Int) = codePoint in 0x0A..0x0D || codePoint == 0x85 || codePoint == 0x2028 || codePoint == 0x2029
+
+        /** 받지 않는 글자 — C0 제어 글자(탭 · U+000A · U+000D 밖 — NUL 포함)와 U+007F */
+        private fun isRejectedControl(codePoint: Int) = (codePoint in 0x00..0x1F && codePoint != 0x09 && codePoint != 0x0A && codePoint != 0x0D) ||
+            codePoint == 0x7F
+
+        /** 홀로 선 서로게이트가 있나(짝이 없는 반쪽) — PostgreSQL 의 UTF-8 칸에 담을 수 없다 */
+        private fun hasLoneSurrogate(text: String): Boolean {
+            var index = 0
+            while (index < text.length) {
+                val character = text[index]
+                if (Character.isHighSurrogate(character) && index + 1 < text.length && Character.isLowSurrogate(text[index + 1])) {
+                    index += 2
+                    continue
+                }
+                if (Character.isSurrogate(character)) return true
+                index++
+            }
+            return false
+        }
+
+        /** 학습자의 글로 받을 수 없는 글자(제어 글자 · 홀로 선 서로게이트)가 있나 — 예측 · 설명 공통 */
+        private fun hasForbiddenCharacters(text: String) = hasLoneSurrogate(text) || text.codePoints().anyMatch(::isRejectedControl)
+
+        /**
+         * 학습 채팅의 기록이 다는 판(고침 2 의 1) — 그 주제의 정리 글과 `4-study.md` 의 글을 구분자 없이 이은 UTF-8 의 sha256 앞 8자(소문자 16진).
+         * 그 주제의 글이 바뀔 때만 바뀐다(다른 주제 · 저장소의 판과 상관없다)
+         */
+        fun studyVersionOf(summary: String, study: String): String =
+            java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest((summary + study).toByteArray(Charsets.UTF_8))).take(8)
 
         private fun codePointsOf(text: String) = text.codePointCount(0, text.length)
 
@@ -110,7 +143,8 @@ class StudyService(
     /** 지금 판의 그 주제 — 없는 주제면 [NotFound] · 학습 콘텐츠를 쓸 수 없으면 [Unavailable] */
     private sealed interface TopicContent {
         data object NotFound : TopicContent
-        data class Unavailable(val reason: UnavailableReason) : TopicContent
+        /** [problem] = 꼴이 어긋난 갈래의 이름(malformed 일 때만 — 로그용 · 까닭의 글에는 제목이 섞일 수 있어 쓰지 않는다) */
+        data class Unavailable(val reason: UnavailableReason, val problem: String? = null) : TopicContent
         /** [sha] = 읽은 판 · [sections] = 정리 글을 한 번 나눈 절 · [staged] = 학습 콘텐츠의 네 단계 절 */
         data class Available(val sha: String, val sections: List<DocumentSection>, val staged: List<StudySection>) : TopicContent
     }
@@ -135,22 +169,28 @@ class StudyService(
     private fun summaryPath(topic: String) = "$topic/2-summary.md"
 
     /**
-     * [head] 판에서 질문 · 정리 · 학습 콘텐츠를 읽는다([summary] 를 주면 정리 글은 그것 — 이미 읽은 글을 다시 읽지 않는다). 질문 파일이 없으면 없는 주제.
-     * 학습 콘텐츠가 없으면 no_content, 읽는 도메인이 거절하면 malformed(WARN 한 줄 — 갈래의 이름만 · 까닭의 글에는 제목이 섞일 수 있어 싣지 않는다).
-     * 장애는 [ContentUnavailable]
+     * [head] 판에서 질문 · 정리 · 학습 콘텐츠를 읽는다([known] 을 주면 정리 글 · 학습 콘텐츠는 그것 — 이미 읽은 글을 다시 읽지 않는다). 질문 파일이 없으면 없는 주제.
+     * 학습 콘텐츠가 없으면 no_content, 읽는 도메인이 거절하면 malformed. 로그는 부르는 쪽이 한 줄로 남긴다. 장애는 [ContentUnavailable]
      */
-    private fun contentOf(requestId: String, topic: String, head: String = currentHead(), summary: String? = null): TopicContent {
+    private fun contentOf(topic: String, head: String = currentHead(), known: StudyTexts? = null): TopicContent {
         val questions = readAt(head, "$topic/1-question.md") ?: return TopicContent.NotFound
-        @Suppress("NAME_SHADOWING") val summary = summary ?: readAt(head, summaryPath(topic))
-        val study = readAt(head, "$topic/4-study.md") ?: return TopicContent.Unavailable(UnavailableReason.NO_CONTENT)
+        val summary = known?.summary ?: readAt(head, summaryPath(topic))
+        val study = known?.study ?: readAt(head, studyPath(topic)) ?: return TopicContent.Unavailable(UnavailableReason.NO_CONTENT)
         return when (val reading = StudyContentReader.read(study, questions, summary.orEmpty())) {
             is StudyContentReading.Read -> TopicContent.Available(head, DocumentSections.of(summary.orEmpty()), reading.content.sections)
-            is StudyContentReading.Malformed -> {
-                requestLog.log(requestId, "study content malformed topic=$topic problem=${reading.problem.name}", "warning")
-                TopicContent.Unavailable(UnavailableReason.MALFORMED)
-            }
+            is StudyContentReading.Malformed -> TopicContent.Unavailable(UnavailableReason.MALFORMED, reading.problem.name)
         }
     }
+
+    private fun studyPath(topic: String) = "$topic/4-study.md"
+
+    /** 이미 읽은 정리 글과 학습 콘텐츠 */
+    private class StudyTexts(val summary: String, val study: String)
+
+    /** 학습 콘텐츠를 쓸 수 없는 주제의 WARN 한 줄(고침 2 의 7) — 까닭의 갈래만 */
+    private fun logUnavailable(requestId: String, action: String, topic: String, content: TopicContent.Unavailable) =
+        requestLog.log(requestId, "study $action unavailable topic=$topic reason=${content.reason.name.lowercase()}" +
+            (content.problem?.let { " problem=$it" } ?: ""), "warning")
 
     private fun statusesOf(content: TopicContent.Available, records: StudyTopicRecords): List<SectionStatus> =
         StudySectionStates.of(content.sections, content.staged, records.predictions.map { it.sectionId }.toSet(), records.contrasts.map { it.sectionId }.toSet())
@@ -174,20 +214,18 @@ class StudyService(
     fun topic(requestId: String, presentedToken: String?, topicValue: String?): StudyOutcome<StudyTopicState> {
         val action = "topic"
         val topic = topicValue?.takeIf(::isTopicPath) ?: return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "topic")
-        val content = try {
-            contentOf(requestId, topic)
+        val available = when (val content = try {
+            contentOf(topic)
         } catch (failure: ContentUnavailable) {
             return contentFailure(requestId, action, topic, failure)
-        }
-        when (content) {
+        }) {
             TopicContent.NotFound -> return rejected(requestId, action, StudyRejection.NOT_FOUND, "topic=$topic")
             is TopicContent.Unavailable -> {
-                requestLog.log(requestId, "study topic unavailable topic=$topic reason=${content.reason.name.lowercase()}")
+                logUnavailable(requestId, action, topic, content)
                 return StudyOutcome.Done(StudyTopicState(topic, content.reason, emptyList(), StudyTopicRecords.EMPTY))
             }
-            is TopicContent.Available -> Unit
+            is TopicContent.Available -> content
         }
-        val available = content as TopicContent.Available
         val records = when (val read = progress.studyRecords(requestId, presentedToken, topic)) {
             is VisitorRead.Read -> read.value
             VisitorRead.NoVisitor -> StudyTopicRecords.EMPTY
@@ -203,8 +241,12 @@ class StudyService(
     /** 쓸 수 있는 학습 콘텐츠 — 없는 주제 · 콘텐츠 없음 · 꼴 어긋남은 404(어느 경우에도 절의 글을 싣지 않는다) */
     private fun availableContentOf(requestId: String, action: String, topic: String): StudyOutcome<TopicContent.Available> =
         try {
-            (contentOf(requestId, topic) as? TopicContent.Available)?.let { StudyOutcome.Done(it) }
-                ?: rejected(requestId, action, StudyRejection.NOT_FOUND, "topic=$topic")
+            when (val content = contentOf(topic)) {
+                is TopicContent.Available -> StudyOutcome.Done(content)
+                TopicContent.NotFound -> rejected(requestId, action, StudyRejection.NOT_FOUND, "topic=$topic")
+                is TopicContent.Unavailable -> rejected(requestId, action, StudyRejection.NOT_FOUND,
+                    "topic=$topic reason=${content.reason.name.lowercase()}" + (content.problem?.let { " problem=$it" } ?: ""))
+            }
         } catch (failure: ContentUnavailable) {
             contentFailure(requestId, action, topic, failure)
         }
@@ -231,10 +273,10 @@ class StudyService(
         val sectionId = request.sectionId?.takeIf(ChatService::isSectionId) ?: return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "section id")
         val text = request.prediction ?: return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "prediction")
         val length = codePointsOf(text)
-        // PostgreSQL 의 글 칸은 NUL 을 담지 못한다 — 저장소 장애가 아니라 잘못된 입력이다
-        if (text.contains('\u0000')) return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "NUL in prediction length=$length")
+        // 제어 글자(NUL 포함 — PostgreSQL 의 글 칸은 NUL 을 담지 못한다) · 홀로 선 서로게이트는 저장소 장애가 아니라 잘못된 입력이다
+        if (hasForbiddenCharacters(text)) return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "control or lone surrogate length=$length")
         if (length > PREDICTION_MAX_CODE_POINTS) return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "too long length=$length")
-        if (text.codePoints().filter { !isSpace(it) }.count() < PREDICTION_MIN_CODE_POINTS) {
+        if (text.codePoints().filter { !isWhiteSpace(it) }.count() < PREDICTION_MIN_CODE_POINTS) {
             return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "too short length=$length")
         }
         val content = when (val read = availableContentOf(requestId, action, topic)) {
@@ -264,8 +306,8 @@ class StudyService(
         if (request.explanationMalformed) return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "explanation")
         if (verdict == ContrastVerdict.DIFFERENT) {
             val length = explanation?.let(::codePointsOf) ?: 0
-            val invalid = explanation == null || explanation.contains('\u0000') || explanation.codePoints().anyMatch(::breaksLine) ||
-                explanation.codePoints().allMatch(::isSpace) || length > EXPLANATION_MAX_CODE_POINTS
+            val invalid = explanation == null || hasForbiddenCharacters(explanation) || explanation.codePoints().anyMatch(::breaksLine) ||
+                explanation.codePoints().allMatch(::isWhiteSpace) || length > EXPLANATION_MAX_CODE_POINTS
             if (invalid) return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "explanation length=$length")
         } else if (explanation != null) {
             return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "explanation with verdict=${verdict.name}")
@@ -282,14 +324,26 @@ class StudyService(
 
     // ── 학습 채팅의 재료 ────────────────────────────────────
 
+    /** 지금 판의 정리 글과 학습 콘텐츠 — 둘 중 하나라도 없으면 그 칸이 null. 장애는 [ContentUnavailable] */
+    private class ReadTexts(val head: String, val summary: String?, val study: String?)
+
+    private fun readTexts(topic: String): ReadTexts = currentHead().let { head -> ReadTexts(head, readAt(head, summaryPath(topic)), readAt(head, studyPath(topic))) }
+
     /**
      * 그 방문자에게 열린 절 — 주제 상태와 같은 읽기 · 같은 계산. 닫는 쪽으로 실패한다:
      * 지금 판 · 정리 글을 읽지 못함 → 문서 없이 / 없는 주제 · 학습 콘텐츠 없음 · 읽지 못함 · 꼴 어긋남 → 처음부터 열린 절만(어느 절이 네 단계 절인지 모르니 `intro` 만) /
-     * DB 를 쓸 수 없음 · 모르는 방문자 → 빈 기록의 열린 절(첫 네 단계 절 앞의 읽기만 절). 방문자를 만들지 않는다
+     * DB 를 쓸 수 없음 · 모르는 방문자 → 빈 기록의 열린 절(첫 네 단계 절 앞의 읽기만 절). 방문자를 만들지 않는다.
+     * 기록의 판([StudyChatView.historyVersion])은 정리 글과 학습 콘텐츠를 모두 읽었을 때만 — 아니면 null(기록 없이 · 쓰지 않는다)
      */
     override fun viewFor(requestId: String, visitorToken: String?, topic: String): StudyChatView {
-        val (head, summary) = try {
-            currentHead().let { head -> head to readAt(head, summaryPath(topic)) }
+        val head = try {
+            currentHead()
+        } catch (failure: ContentUnavailable) {
+            requestLog.log(requestId, "study chat without document: head unreadable topic=$topic (${failure.cause?.javaClass?.simpleName})", "warning")
+            return StudyChatView.NO_DOCUMENT
+        }
+        val summary = try {
+            readAt(head, summaryPath(topic))
         } catch (failure: ContentUnavailable) {
             requestLog.log(requestId, "study chat without document: summary unreadable topic=$topic (${failure.cause?.javaClass?.simpleName})", "warning")
             return StudyChatView.NO_DOCUMENT
@@ -298,21 +352,35 @@ class StudyService(
             requestLog.log(requestId, "study chat without document: no summary topic=$topic", "warning")
             return StudyChatView.NO_DOCUMENT
         }
-        val content = try {
-            contentOf(requestId, topic, head, summary) as? TopicContent.Available
+        val introOnly = { version: String? -> StudyChatView(DocumentSections.of(summary).filter { it.id == DocumentSections.INTRO_ID }, null, emptyMap(), version) }
+        val study = try {
+            readAt(head, studyPath(topic))
         } catch (failure: ContentUnavailable) {
-            requestLog.log(requestId, "study chat content unreadable topic=$topic (${failure.cause?.javaClass?.simpleName})", "warning")
-            null
+            requestLog.log(requestId, "study chat intro only: study content unreadable topic=$topic (${failure.cause?.javaClass?.simpleName})", "warning")
+            return introOnly(null)
         }
-        if (content == null) {
-            // 어느 절이 네 단계 절인지 모른다 — intro(제목이 없어 네 단계 절일 수 없다)만
-            return StudyChatView(DocumentSections.of(summary).filter { it.id == DocumentSections.INTRO_ID }, null, emptyMap())
+        if (study == null) {
+            requestLog.log(requestId, "study chat intro only: no study content topic=$topic", "warning")
+            return introOnly(null)
+        }
+        val version = studyVersionOf(summary, study)
+        // 어느 절이 네 단계 절인지 모르면 intro(제목이 없어 네 단계 절일 수 없다)만
+        val content = try {
+            contentOf(topic, head, StudyTexts(summary, study))
+        } catch (failure: ContentUnavailable) {
+            requestLog.log(requestId, "study chat intro only: content unreadable topic=$topic (${failure.cause?.javaClass?.simpleName})", "warning")
+            return introOnly(version)
+        }
+        val available = when (content) {
+            is TopicContent.Available -> content
+            TopicContent.NotFound -> return introOnly(version).also { requestLog.log(requestId, "study chat intro only: no question file topic=$topic", "warning") }
+            is TopicContent.Unavailable -> return introOnly(version).also { logUnavailable(requestId, "chat", topic, content) }
         }
         val records = when (val read = progress.studyRecords(requestId, visitorToken, topic)) {
             is VisitorRead.Read -> read.value
             VisitorRead.NoVisitor, VisitorRead.StorageUnavailable -> StudyTopicRecords.EMPTY
         }
-        val statuses = statusesOf(content, records)
+        val statuses = statusesOf(available, records)
         val open = statuses.filter { it.state.open }
         val openIds = open.map { it.section.id }.toSet()
         requestLog.log(requestId, "study chat topic=$topic sections=${statuses.size} open=${open.size}")
@@ -320,6 +388,17 @@ class StudyService(
             openSections = open.map { it.section },
             preReadingQuestion = statuses.firstOrNull { it.state == SectionState.PREDICT }?.staged?.preReadingQuestion,
             predictions = records.predictions.filter { it.sectionId in openIds }.associate { it.sectionId to it.text },
+            historyVersion = version,
         )
     }
+
+    /** 학습 채팅 기록의 지금 판 — 정리 글과 학습 콘텐츠를 모두 읽었을 때만(아니면 null — 기록을 보이지 않는다) */
+    override fun historyVersionOf(requestId: String, topic: String): String? =
+        try {
+            val texts = readTexts(topic)
+            if (texts.summary == null || texts.study == null) null else studyVersionOf(texts.summary, texts.study)
+        } catch (failure: ContentUnavailable) {
+            requestLog.log(requestId, "study chat history without version topic=$topic (${failure.cause?.javaClass?.simpleName})", "warning")
+            null
+        }
 }

@@ -208,19 +208,24 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
         return emitter
     }
 
-    /** 대화 기록 — `doc_path`(위키 채팅) 또는 `study_topic`(학습 채팅 — 학습의 키만 · 위키의 기록을 보여 주지 않는다). 둘 다 오면 `study_topic` */
+    /** 대화 기록 — `doc_path`(위키 채팅) 또는 `study_topic`(학습 채팅 — 지금 판의 학습 키만 · 위키의 기록을 보여 주지 않는다). 둘 다 오면 `study_topic` */
     @GetMapping("/history")
     fun history(@RequestParam(required = false) doc_path: String?,
                 @RequestParam(required = false) study_topic: String?,
-                request: HttpServletRequest, response: HttpServletResponse):
+                request: HttpServletRequest, response: HttpServletResponse,
+                @RequestHeader("X-Request-Id", required = false) incomingId: String?):
             ResponseEntity<Map<String, Any?>> {
-        val historyPath = when {
-            study_topic != null -> study_topic.takeIf { StudyService.isTopicPath(it) }?.let(ChatService::studyHistoryPath)
-            doc_path != null -> doc_path.takeIf { PathGuard.isSafeMarkdownPath(it) && !PathGuard.isHidden(it) }
-            else -> null
-        } ?: return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(Envelope.fail("invalid_request"))
-        val sessionId = sessionOf(request, response)
-        val items = chatService.history(sessionId, historyPath)
+        val invalid = ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(Envelope.fail("invalid_request"))
+        val messages = when {
+            study_topic != null -> {
+                if (!StudyService.isTopicPath(study_topic)) return invalid
+                chatService.studyHistory(requestLog.acceptOrIssue(incomingId), sessionOf(request, response), study_topic)
+            }
+            doc_path != null && PathGuard.isSafeMarkdownPath(doc_path) && !PathGuard.isHidden(doc_path) ->
+                chatService.history(sessionOf(request, response), doc_path)
+            else -> return invalid
+        }
+        val items = messages
             .map { message -> buildMap { put("role", message.role); put("content", message.content); message.source?.let { put("source", it) } } }
         return ResponseEntity.ok(Envelope.ok(mapOf("messages" to items)))
     }

@@ -126,7 +126,10 @@ data class StudyTopicRecords(val predictions: List<StudyPrediction>, val contras
 /** 저장된 예측 · 대조의 갈래 — 새로 넣음 · 같은 번호의 재전송(처음 결과) · 이미 낸 절(다른 번호 — 처음 것이 그대로) */
 enum class StudyWriteResult { SAVED, REPLAYED, ALREADY }
 
-/** 예측 · 대조를 넣은 결과 — 판정의 차례: 같은 번호 → 남의 번호 → 이미 낸 절 → 지금 상태가 아님 → 그날의 상한 → 넣기 */
+/**
+ * 예측 · 대조를 넣은 결과 — 판정의 차례: 같은 번호 → 남의 번호 → 이미 낸 절 → 지금 상태가 아님 → 그날의 상한 → 넣기.
+ * 같은 번호는 같은 방문자 · 같은 주제 · 같은 절일 때만 처음 결과(지금의 기록)이고, 다른 주제 · 절이면 남의 번호와 같게 [IdTaken](고침 2 의 2)
+ */
 sealed interface StudyWrite {
     /** [records] = 그 뒤의 그 주제 기록(같은 트랜잭션에서 읽은 것) */
     data class Stored(val records: StudyTopicRecords, val result: StudyWriteResult) : StudyWrite
