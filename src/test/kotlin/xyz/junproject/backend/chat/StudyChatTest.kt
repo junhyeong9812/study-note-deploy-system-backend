@@ -48,7 +48,7 @@ import java.util.UUID
  *   SSE 가 아닌 글자 흐름 422 · 진행 조각을 싣지 않는다.
  * - 서버가 그 방문자에게 열린 절만 이은 글을 문서로 쓴다(목차 · 앞 절의 끝 · 고른 절 · 앞부분 · Claude 의 문서 몫 모두) · 닫힌 절을 고르면 절 없이.
  * - 닫는 쪽으로 실패: 학습 콘텐츠 · 꼴 · DB · 방문자를 알 수 없으면 처음부터 열린 읽기만 절만 · 정리 글을 읽지 못하면 문서 없이 — 원래 글 전체를 싣지 않는다.
- * - 기록의 키 `chat:{session}:study:{topic}/` · 위키 채팅의 기록을 싣지도 보여 주지도 않는다 · `GET /api/chat/history?study_topic=`.
+ * - 기록의 키 `chat:{session}:study:{topic}/{판 8자}`(고침 2 의 1) · 위키 채팅의 기록을 싣지도 보여 주지도 않는다 · `GET /api/chat/history?study_topic=`.
  * - `[지금 절의 읽기 전 질문]` · 고른 열린 절에 예측이 있으면 `[학습자의 예측]`(표지 무력화 · 앞 1,000자) — 글의 몫 안 · 메시지 ≤ 4,000.
  * 실제 앱의 문맥(가짜 모델 · 가짜 글 저장소 · 가짜 기록 저장소 · 메모리 Redis)에서 HTTP 로만 본다. 학습 기록은 단계 학습 API 로 남긴다.
  */
@@ -57,7 +57,6 @@ import java.util.UUID
 class StudyChatTest {
     companion object {
         val SUMMARY_PATH = "$TOPIC/2-summary.md"
-        val STUDY_KEY = "chat:$SESSION:study:$TOPIC/"
         val WIKI_KEY = "chat:$SESSION:$SUMMARY_PATH"
         const val QUESTION = "이 절에서 무엇을 봐야 하나"
         const val PRE_READING_MARK = "[지금 절의 읽기 전 질문]"
@@ -115,6 +114,10 @@ class StudyChatTest {
         mockMvc.perform(MockMvcRequestBuilders.post("/api/chat/escalate").contentType(MediaType.APPLICATION_JSON)
             .content(body(QUESTION, docPath, studyTopic, sectionId, companion)).cookie(sessionCookie, TopicAgentFakes.ownerCookie, *cookies))
             .andReturn().response
+
+    /** 지금 판(작업 트리의 정리 글 + 학습 콘텐츠)의 학습 채팅 기록 키 — 고침 2 의 1 */
+    private fun studyKey(): String = StudyFixture.studyHistoryKey(SESSION, TOPIC, fakes.notes.current.getValue(SUMMARY_PATH),
+        fakes.notes.current.getValue("$TOPIC/4-study.md"))
 
     private fun lastSystem(): String = systemOf(SectionTestFakes.lastMessages())
     private fun lastAll(): String = SectionTestFakes.lastMessages().joinToString("\n") { it["content"].orEmpty() }
@@ -302,7 +305,7 @@ class StudyChatTest {
     @Test
     fun `학습 채팅의 기록은 학습의 키에 남고 위키 채팅에 섞이지 않는다`() {
         assertDone(chat(question = "STUDY-QUESTION-MARK 학습에서 물은 것"))
-        assertEquals(2, fakes.redis.lists[STUDY_KEY]?.size, "학습의 키(${STUDY_KEY})에 기록 두 줄이 없다: ${fakes.redis.lists.keys}")
+        assertEquals(2, fakes.redis.lists[studyKey()]?.size, "학습의 키(${studyKey()})에 기록 두 줄이 없다: ${fakes.redis.lists.keys}")
         assertFalse(fakes.redis.lists[WIKI_KEY].orEmpty().any { it.contains("STUDY-QUESTION-MARK") }, "위키의 키에 학습 기록이 들었다")
         assertTrue(history("study_topic", TOPIC).contains("STUDY-QUESTION-MARK"), "학습 기록 응답에 학습 채팅의 기록이 없다")
         assertFalse(history("doc_path", SUMMARY_PATH).contains("STUDY-QUESTION-MARK"), "위키 기록 응답에 학습 기록이 있다")
@@ -401,7 +404,7 @@ class StudyChatTest {
         val alphaId = StudyFixture.sectionsOf(longSummary)[ALPHA.order].id
         for (question in listOf(QUESTION, "q".repeat(2_000))) for (withHistory in listOf(false, true)) for (chosen in listOf(null, alphaId)) {
             fakes.redis.clear()
-            if (withHistory) fakes.redis.lists[STUDY_KEY] = Collections.synchronizedList((1..10).map { number ->
+            if (withHistory) fakes.redis.lists[studyKey()] = Collections.synchronizedList((1..10).map { number ->
                 SectionTestFakes.historyItem(if (number % 2 == 1) "user" else "assistant", "H$number-" + "나".repeat(1_500))
             }.toMutableList())
             val what = "질문 ${question.length} · 기록 $withHistory · 절 ${chosen != null}"

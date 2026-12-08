@@ -13,6 +13,9 @@
 | `src/test/kotlin/.../chat/StudyChatTest.kt` | 채팅의 단계 학습 판(`study_topic`) — 열린 절만 · Claude 프롬프트 · 고른 절 · 닫는 쪽으로 실패 · 기록의 분리 · 진행 조각 없음 · 422 · 읽기 전 질문 · 학습자의 예측 · 4,000 · 로그 | 15 | 빨강 14 · 초록 1(`study_topic` 없는 채팅은 글자까지 같다) |
 | `src/test/kotlin/.../progress/engine/StudyPredictionEngineTest.kt`(`@Tag("engine")`) | 실제 PostgreSQL — UNIQUE · CHECK · FK · CASCADE · 표 만들기 반복 · 같은 절의 동시 예측 · 같은 번호 동시 · 남의 번호(동시 · 새 방문자) · 하루 상한의 원자성(예측 · 대조) · 방문자끼리 섞이지 않음 · 줄의 칸 · 퀴즈는 그대로 | 12 | 빨강 12 |
 
+| `src/test/kotlin/.../study/api/StudyAmendmentApiTest.kt` | 고침 2 의 2(같은 id 의 처음 결과 · 다른 주제 · 다른 절의 id_taken) · 3(공백 · 제어 글자 · 서로게이트) · 7(WARN 한 줄) · 하루 상한의 한국 날짜 경계 | 8 | 고침 2 아래 |
+| `src/test/kotlin/.../chat/StudyChatAmendmentTest.kt` | 고침 2 의 1(판마다의 기록 키) · 4(예측을 잘라 싣기) · Claude 프롬프트의 학습자의 예측 · 기록 읽기에 두 칸이 같이 올 때 · 닫는 쪽 실패의 intro 만(시범 콘텐츠 리소스 `src/test/resources/study/10-paging-and-tlb/`) | 6 | 고침 2 아래 |
+
 바꾼 테스트 지원(기존 파일): `FakeProgressRecords.failingAll`(참이면 모든 함수가 DB 오류 — 새 함수도 `call(이름)` 을 먼저 부른다) · `TopicAgentFakes.reset` 이 그것을 거짓으로.
 
 ## 기대하는 꼴 — 구현이 따를 것
@@ -72,6 +75,14 @@
 - `study_topic` 이 없는 채팅은 지금과 글자까지 같다(기존 테스트 전부 + 이 테스트의 초록 하나).
 
 ### 로그 — 예측 · 대조의 설명 · 학습 채팅의 질문 · 절의 제목 · 본문 · 읽기 전 질문의 글자를 남기지 않는다(재전송 · 거절 · 새 방문자 · 꼴 어긋남의 WARN 포함).
+
+## 고침 2(듀얼 리뷰 루프 1회차 뒤) — 테스트가 기대하는 것
+- 학습 채팅의 기록 키 = `chat:{session}:study:{topic}/{판}` · 판 = `sha256(정리 글 + 4-study.md)`(두 글을 구분자 없이 이은 UTF-8)의 앞 8자 소문자 16진(`StudyFixture.studyVersion`). 다른 주제의 글이 바뀌어도 판은 그대로. `GET /api/chat/history?study_topic=` 은 지금 판의 키를 읽는다 · `doc_path` 가 같이 와도 학습 기록.
+- 같은 번호의 재전송 = 지금의 주제 상태 · `already=false` · 같은 방문자의 같은 번호를 다른 주제 · 다른 절에 → 409 `id_taken`(예측 · 대조).
+- 공백 = 유니코드 White_Space(U+0085 포함 · U+FEFF 아님) · 예측 · 설명의 C0 제어 글자(탭 · U+000A · U+000D 밖)와 U+007F 422 · 설명의 줄 바꿈 글자(U+000A ~ U+000D · U+0085 · U+2028 · U+2029) 422 · 홀로 선 서로게이트 422(JSON 의 `\uD800` 이스케이프로 보낸다).
+- 고른 열린 절의 예측은 잘라서라도 싣는다(`(예측이 길어 뒤는 싣지 못했다)`) · 차례 = 예측 → 읽기 전 질문 · 메시지 ≤ 4,000.
+- `available=false` 의 GET 은 WARN 한 줄.
+- 받아들인 한계(테스트 없음 — 고침 2 의 5): 쿠키 없는 첫 예측을 여러 탭에서 동시에 내면 방문자 · 기록이 탭마다 생긴다(퀴즈의 첫 답과 같은 관례).
 
 ## 계약에서 정해지지 않아 테스트가 정한 것
 - JSON 칸 이름(`order` · `kind` · `state` · `pre_reading_question` · `prediction.text` · `contrast.verdict` · `contrast.explanation` · `already` · `thinking_prompts` · `unavailable_reason` 의 값 `no_content` · `malformed`) · 상태 · 갈래는 대문자.

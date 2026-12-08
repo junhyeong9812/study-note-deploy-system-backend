@@ -162,6 +162,16 @@ object StudyFixture {
         topicFiles(TOPIC) + topicFiles(SECOND_TOPIC) + topicFiles(PLAIN_TOPIC, study = null) +
             topicFiles(MALFORMED_TOPIC, study = malformedStudy(MALFORMED_TOPIC))
 
+    /**
+     * 학습 콘텐츠의 판(고침 2 의 1) — 그 주제의 정리 글과 `4-study.md` 의 글을 이은 것의 sha256 앞 8자(소문자 16진).
+     * 학습 채팅의 기록 키 = `chat:{session}:study:{topic}/{판}`
+     */
+    fun studyVersion(summary: String, study: String): String =
+        java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest((summary + study).toByteArray(Charsets.UTF_8))).take(8)
+
+    fun studyHistoryKey(session: String, topic: String, summary: String, study: String): String =
+        "chat:$session:study:$topic/${studyVersion(summary, study)}"
+
     /** 공통의 "생각의 실마리"(명세 0절 — 모든 절 공통) */
     val THINKING_PROMPTS = listOf("내가 풀어야 한다면 가장 단순한 방법은?", "그 방법은 어디서 문제가 생길까?", "비슷한 문제를 어디서 봤나?")
 
