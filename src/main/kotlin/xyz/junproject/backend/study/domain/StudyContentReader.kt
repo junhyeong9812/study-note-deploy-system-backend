@@ -400,14 +400,14 @@ object StudyContentReader {
     }
 
     /**
-     * 바꾼 질문 한 줄(불릿 뒤의 글) — 첫 [ANSWER_SEPARATOR] 뒤가 답(없으면 null). 답이 비었거나, 구분자를 뗀 나머지에 [ANSWER_SEPARATOR_VARIANT] 가 있으면
-     * [StudyContentProblem.ANSWER_SEPARATOR_FORM] · 질문의 글이 비면 null(꼴이 아닌 줄)
+     * 바꾼 질문 한 줄(불릿 뒤의 글) — 첫 [ANSWER_SEPARATOR] 뒤가 답(없으면 null). 구분자를 뗀 나머지에 [ANSWER_SEPARATOR_VARIANT] 가 있으면
+     * [StudyContentProblem.ANSWER_SEPARATOR_FORM] · 질문의 글이 비면 null(꼴이 아닌 줄).
+     * 빈 답은 따로 보지 않는다 — 줄의 끝 공백을 먼저 떼므로 구분자 뒤가 공백뿐이면 ` — 답:` 으로 남아 변형으로 걸린다
      */
     private fun rephrasedQuestionOf(where: String, text: String): StudyRephrasedQuestion? {
         val separator = text.indexOf(ANSWER_SEPARATOR)
         val question = if (separator < 0) text else text.substring(0, separator).trim()
         val answer = if (separator < 0) null else text.substring(separator + ANSWER_SEPARATOR.length).trim()
-        if (answer != null && answer.isEmpty()) reject(StudyContentProblem.ANSWER_SEPARATOR_FORM, "$where: 답의 구분자 ` — 답: ` 뒤가 비어 있음")
         if (ANSWER_SEPARATOR_VARIANT.containsMatchIn(question) || (answer != null && ANSWER_SEPARATOR_VARIANT.containsMatchIn(answer))) {
             reject(StudyContentProblem.ANSWER_SEPARATOR_FORM, "$where: 답의 구분자는 정확히 ` — 답: <글>` — 꼴이 다른 구분자 `${text.take(60)}`")
         }
