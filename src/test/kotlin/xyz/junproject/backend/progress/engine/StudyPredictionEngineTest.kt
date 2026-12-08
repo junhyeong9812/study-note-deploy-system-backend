@@ -209,6 +209,49 @@ class StudyPredictionEngineTest {
     }
 
     @Test
+    fun `같은 방문자가 같은 예측 번호를 다른 주제나 같은 주제의 다른 절에 다시 쓰면 409 id_taken 이고 줄이 늘지 않는다`() {
+        val cookie = bed.knownVisitor()
+        val visitorId = visitorIdOf(cookie)
+        val id = UUID.randomUUID()
+        val first = bed.predict(ALPHA.order, cookie, predictionId = id)
+        assertEquals(200, first.status, bed.text(first))
+
+        val otherTopic = bed.predict(ALPHA.order, cookie, topic = SECOND_TOPIC, predictionId = id)
+        assertEquals(409, otherTopic.status, "다른 주제: ${bed.text(otherTopic)}")
+        assertEquals("id_taken", bed.errorCode(otherTopic))
+        assertEquals(1, predictions(visitorId), "다른 주제에 줄이 생겼다")
+
+        bed.contrast(bed.idAt(bed.data(first), ALPHA.order), cookie, verdict = "SAME", explanation = null)
+        val otherSection = bed.predict(BRAVO.order, cookie, predictionId = id)
+        assertEquals(409, otherSection.status, "다른 절: ${bed.text(otherSection)}")
+        assertEquals("id_taken", bed.errorCode(otherSection))
+        assertEquals(1, predictions(visitorId), "다른 절에 줄이 생겼다")
+        assertEquals(StudyFixture.sectionsOf()[ALPHA.order].id,
+            jdbc.queryForObject("SELECT section_id FROM study_prediction WHERE prediction_id = ?", String::class.java, id), "처음 줄이 옮겨졌다")
+    }
+
+    @Test
+    fun `같은 방문자가 같은 대조 번호를 다른 주제나 같은 주제의 다른 절에 다시 쓰면 409 id_taken 이고 줄이 늘지 않는다`() {
+        val cookie = bed.knownVisitor()
+        val visitorId = visitorIdOf(cookie)
+        val id = UUID.randomUUID()
+        val alphaId = bed.idAt(bed.data(bed.predict(ALPHA.order, cookie)), ALPHA.order)
+        assertEquals(200, bed.contrast(alphaId, cookie, verdict = "SAME", explanation = null, contrastId = id).status)
+
+        val secondAlpha = bed.idAt(bed.data(bed.predict(ALPHA.order, cookie, topic = SECOND_TOPIC)), ALPHA.order)
+        val otherTopic = bed.contrast(secondAlpha, cookie, verdict = "SAME", explanation = null, topic = SECOND_TOPIC, contrastId = id)
+        assertEquals(409, otherTopic.status, "다른 주제: ${bed.text(otherTopic)}")
+        assertEquals("id_taken", bed.errorCode(otherTopic))
+        assertEquals(1, contrasts(visitorId), "다른 주제에 줄이 생겼다")
+
+        val bravoId = bed.idAt(bed.data(bed.predict(BRAVO.order, cookie)), BRAVO.order)
+        val otherSection = bed.contrast(bravoId, cookie, verdict = "SAME", explanation = null, contrastId = id)
+        assertEquals(409, otherSection.status, "다른 절: ${bed.text(otherSection)}")
+        assertEquals("id_taken", bed.errorCode(otherSection))
+        assertEquals(1, contrasts(visitorId), "다른 절에 줄이 생겼다")
+    }
+
+    @Test
     fun `하루 예측 상한의 남은 한 자리는 두 주제에서 동시에 와도 한 번만 쓰인다`() {
         val cookie = bed.knownVisitor()
         val visitorId = visitorIdOf(cookie)
