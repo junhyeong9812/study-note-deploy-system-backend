@@ -109,10 +109,15 @@ class StudyContentQuizUnchangedTest {
         }
     }
 
+    /** Set-Cookie 한 줄에서 `Expires=…` 속성만 뺀 것(이름=값 · 나머지 속성은 차례 그대로) */
+    private fun withoutExpires(setCookieLine: String): String =
+        setCookieLine.split(";").map { it.trim() }.filterNot { it.lowercase().startsWith("expires=") }.joinToString("; ")
+
     private fun assertSameResponse(expected: MockHttpServletResponse, actual: MockHttpServletResponse, what: String) {
         assertEquals(expected.status, actual.status, "$what: 상태가 다르다 — ${actual.getContentAsString(Charsets.UTF_8)}")
         assertEquals(expected.getContentAsString(Charsets.UTF_8), actual.getContentAsString(Charsets.UTF_8), "$what: 본문이 다르다")
-        assertEquals(expected.getHeaders("Set-Cookie"), actual.getHeaders("Set-Cookie"), "$what: 쿠키가 다르다")
+        // 쿠키는 Expires 를 빼고 견준다 — Expires 는 실제 시계로 적혀 두 요청 사이에 초가 넘어가면 흔들린다(값 · Max-Age · 다른 속성은 그대로 견준다)
+        assertEquals(expected.getHeaders("Set-Cookie").map(::withoutExpires), actual.getHeaders("Set-Cookie").map(::withoutExpires), "$what: 쿠키가 다르다")
     }
 
     @Suppress("UNCHECKED_CAST")
