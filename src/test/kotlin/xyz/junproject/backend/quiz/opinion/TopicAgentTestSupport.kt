@@ -278,6 +278,7 @@ class TopicAgentFakes(val start: Instant) {
         notes.failingPaths.clear()
         notes.failingAt.clear()
         records.failing.clear()
+        records.failingAll = false
         records.visitorsByHash.clear()
         records.attempts.clear()
         records.attemptOwners.clear()

@@ -10,8 +10,11 @@ enum class Grade { CORRECT, PARTIAL, WRONG }
 /** 복습 단계 — 다음 복습까지의 날 수. 익힘은 복습 목록에서 빠진다 */
 enum class ReviewStage(val intervalDays: Long?) { ONE_DAY(1), THREE_DAYS(3), SEVEN_DAYS(7), MASTERED(null) }
 
-/** 상태 계산에 드는 시도 하나 — grade 가 null 이면 채점하지 않고 떠난 시도 */
-data class ReviewedAttempt(val submittedAt: Instant, val grade: Grade?)
+/**
+ * 상태 계산에 드는 시도 하나 — grade 가 null 이면 채점하지 않고 떠난 시도.
+ * [assisted]: 학습 흐름에서 도움을 받은 시도(힌트를 씀 · 포기 · 정답을 본 뒤의 둘째 시도 — S3b 고침 1 의 16) — 그 맞음은 단계를 올리지 않고 1일 단계로 돌린다
+ */
+data class ReviewedAttempt(val submittedAt: Instant, val grade: Grade?, val assisted: Boolean = false)
 
 /**
  * 질문 하나의 지금 상태 — 저장하지 않고 시도에서 계산한다(명세 2.2).
@@ -31,7 +34,7 @@ object ReviewSchedule {
     /**
      * 낸 시각 차례로 시도를 밟는다. 틀림 · 부분 · 채점 안 함은 1일 단계로 돌리고 다음 복습은 그 다음 날.
      * 맞힘은 첫 시도면 1일 단계, 복습일이 되었으면(늦어도) 한 단계 오르고 다음 복습일은 맞힌 날부터 센다,
-     * 복습일 전이면 그대로(기록만 남는다), 익힘이면 익힘 그대로.
+     * 복습일 전이면 그대로(기록만 남는다), 익힘이면 익힘 그대로. 도움을 받은 맞음([ReviewedAttempt.assisted])은 어느 단계에서든 1일 단계로 돌린다.
      */
     fun progressOf(attempts: List<ReviewedAttempt>): QuestionProgress =
         attempts.sortedBy { it.submittedAt }.fold(QuestionProgress(null, null, false)) { current, attempt ->
@@ -40,6 +43,7 @@ object ReviewSchedule {
                 null -> restart(day).copy(awaitingGrade = true)
                 Grade.WRONG, Grade.PARTIAL -> restart(day)
                 Grade.CORRECT -> when {
+                    attempt.assisted -> restart(day)
                     current.stage == null -> restart(day)
                     current.stage == ReviewStage.MASTERED -> current.copy(awaitingGrade = false)
                     current.isDueOn(day) -> advance(current.stage, day)

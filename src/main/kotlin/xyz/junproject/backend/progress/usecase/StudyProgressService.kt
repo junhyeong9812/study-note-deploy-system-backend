@@ -35,6 +35,8 @@ sealed interface SubmitOutcome {
 sealed interface GradeOutcome {
     data class Graded(val attempt: StoredAttempt) : GradeOutcome
     data object AttemptNotFound : GradeOutcome
+    /** 학습 흐름(S3b)의 시도 — 채점은 확정(`POST /api/study/confirmations`)으로만(고침 1 의 2) */
+    data object StudyAttempt : GradeOutcome
     data object VisitorUnknown : GradeOutcome
     data object StorageUnavailable : GradeOutcome
 }
@@ -62,6 +64,21 @@ sealed interface ReadingOutcome {
     data object NewVisitorRateLimited : ReadingOutcome
     data object StorageUnavailable : ReadingOutcome
 }
+
+/** 예측 · 대조를 낸 결과(단계 학습 S3a) */
+sealed interface StudyWriteOutcome {
+    /** 저장됨(새로 · 같은 번호의 재전송 · 이미 낸 절) — [records] 는 그 뒤의 그 주제 기록 · [cookieToken] 은 쿠키로 내보낼 토큰 원문 */
+    data class Stored(val records: StudyTopicRecords, val result: StudyWriteResult, val cookieToken: String) : StudyWriteOutcome
+    data object IdTaken : StudyWriteOutcome
+    data object NotCurrent : StudyWriteOutcome
+    data object DailyLimitReached : StudyWriteOutcome
+    /** 모르는 방문자의 첫 예측인데 새 방문자 발급의 상한에 닿음 — 저장하지 않고 토큰도 만들지 않는다 */
+    data object NewVisitorRateLimited : StudyWriteOutcome
+    data object StorageUnavailable : StudyWriteOutcome
+}
+
+/** 한 방문자(번호)의 그 주제 예측 · 대조 */
+data class VisitorStudyRecords(val visitorId: Long, val records: StudyTopicRecords)
 
 /** 방문자의 시도 목록 — 모르는 방문자는 빈 목록 */
 sealed interface AttemptsOutcome {
@@ -126,6 +143,13 @@ class StudyProgressService(
         const val VISITOR_LABEL_CHARS = 6
         /** 방문자 하나가 한국 날짜 하루에 남기는 읽음 표시(읽음 · 취소 모두)의 상한 */
         const val DAILY_READING_MARK_LIMIT = 300
+        /** 방문자 하나가 한국 날짜 하루에 내는 예측 · 대조(모든 주제를 함께 센다)의 상한 — 갈래마다 따로 */
+        const val DAILY_PREDICTION_LIMIT = 300
+        const val DAILY_CONTRAST_LIMIT = 300
+        /** 인출(S3b)의 하루 상한 — 힌트 칸 · 확정한 학습 시도 · 연결 쓰기의 줄(답 · 포기는 [DAILY_ATTEMPT_LIMIT] 을 위키와 함께 쓴다) */
+        const val DAILY_HINT_LIMIT = 300
+        const val DAILY_CONFIRMATION_LIMIT = 300
+        const val DAILY_CONNECTION_LIMIT = 300
     }
 
     private fun today() = ReviewSchedule.dateOf(clock.instant())
@@ -298,6 +322,116 @@ class StudyProgressService(
         }
     }
 
+    // ── 단계 학습(S3a)의 예측 · 대조 ──────────────────────────
+
+    /** 이 방문자의 그 주제 예측 · 대조 — 방문자를 만들지 않는다. DB 오류는 결과로 */
+    fun studyRecords(requestId: String, presentedToken: String?, topicPath: String): VisitorRead<StudyTopicRecords> =
+        readFor(requestId, presentedToken, "list study records") { visitor -> records.studyRecordsOf(visitor.id, topicPath) }
+
+    /** 학습 채팅의 재료 — 그 방문자의 번호와 그 주제의 예측 · 대조(기록 키가 방문자에 묶인다 — 고침 3 의 1). 방문자를 만들지 않는다 */
+    fun visitorStudyRecords(requestId: String, presentedToken: String?, topicPath: String): VisitorRead<VisitorStudyRecords> =
+        readFor(requestId, presentedToken, "list study records") { visitor -> VisitorStudyRecords(visitor.id, records.studyRecordsOf(visitor.id, topicPath)) }
+
+    /** 그날(한국 날짜)의 시작과 끝 */
+    fun dayOf(now: Instant): Pair<Instant, Instant> {
+        val today = ReviewSchedule.dateOf(now)
+        return today.atStartOfDay(ReviewSchedule.ZONE).toInstant() to today.plusDays(1).atStartOfDay(ReviewSchedule.ZONE).toInstant()
+    }
+
+    private fun outcomeOf(written: StudyWrite, cookieToken: String): StudyWriteOutcome = when (written) {
+        is StudyWrite.Stored -> StudyWriteOutcome.Stored(written.records, written.result, cookieToken)
+        StudyWrite.IdTaken -> StudyWriteOutcome.IdTaken
+        StudyWrite.NotCurrent -> StudyWriteOutcome.NotCurrent
+        StudyWrite.DailyLimitReached -> StudyWriteOutcome.DailyLimitReached
+    }
+
+    /** 로그의 낱말 — 결과의 갈래만(학습자의 글 · 토큰은 싣지 않는다) */
+    private fun wordOf(outcome: StudyWriteOutcome): String = when (outcome) {
+        is StudyWriteOutcome.Stored -> outcome.result.name.lowercase()
+        StudyWriteOutcome.IdTaken -> "rejected(id taken)"
+        StudyWriteOutcome.NotCurrent -> "rejected(not current)"
+        StudyWriteOutcome.DailyLimitReached -> "rejected(daily limit)"
+        StudyWriteOutcome.NewVisitorRateLimited -> "rejected(new visitor rate limited)"
+        StudyWriteOutcome.StorageUnavailable -> "unavailable"
+    }
+
+    private fun logStudyWrite(requestId: String, what: String, subject: String, outcome: StudyWriteOutcome, newVisitor: Boolean) =
+        requestLog.log(requestId, "progress $what ${wordOf(outcome)} $subject newVisitor=$newVisitor",
+            if (outcome is StudyWriteOutcome.Stored) "info" else "warning")
+
+    /**
+     * 예측을 덧붙인다 — 입력 · 절의 존재는 부르는 쪽이 먼저 본다. [isCurrent] = "이 기록이면 그 절이 지금 PREDICT 인가"(저장소가 잠금 아래에서 부른다).
+     * 아는 방문자: 저장소의 묶음(방문자 줄 잠금 → 같은 번호 → 남의 번호 → 이미 낸 절 → 지금 상태 → 그날의 수 → 넣기).
+     * 모르는 방문자(쿠키 없음 · 모르는 토큰): 빈 기록으로 지금 PREDICT 가 아니면 만들지 않고 거절 → [admitNewVisitor] 의 칸 → 방문자 줄과 예측을 한 묶음으로
+     * (남의 번호면 되돌리고 칸을 돌려준다 · DB 오류도 칸을 돌려준다 — 퀴즈의 첫 답과 같은 길). 확인 불가(DB 오류)면 발급하지 않는다.
+     * 로그에는 주제 · 절 id · 길이 · 결과만
+     */
+    fun submitPrediction(
+        requestId: String, presentedToken: String?, prediction: StudyPrediction, isCurrent: (StudyTopicRecords) -> Boolean,
+        admitNewVisitor: () -> Boolean = { true }, releaseNewVisitor: () -> Unit = {},
+    ): StudyWriteOutcome {
+        val subject = "topic=${prediction.topicPath} section=${prediction.sectionId} length=${prediction.text.codePointCount(0, prediction.text.length)}"
+        val (dayStart, dayEnd) = dayOf(prediction.submittedAt)
+        try {
+            val visitor = when (val lookup = identify(requestId, presentedToken)) {
+                is VisitorLookup.Found -> lookup.visitor
+                VisitorLookup.Unavailable -> return StudyWriteOutcome.StorageUnavailable
+                VisitorLookup.Unknown -> {
+                    val outcome = when {
+                        !isCurrent(StudyTopicRecords.EMPTY) -> StudyWriteOutcome.NotCurrent
+                        !admitNewVisitor() -> StudyWriteOutcome.NewVisitorRateLimited
+                        else -> {
+                            val token = issueToken()
+                            val stored = try {
+                                records.recordFirstPrediction(VisitorToken.hash(token), ReviewSchedule.dateOf(prediction.submittedAt), prediction)
+                            } catch (error: DataAccessException) {
+                                releaseNewVisitor()
+                                throw error
+                            }
+                            if (stored == null) releaseNewVisitor()
+                            stored?.let { StudyWriteOutcome.Stored(it, StudyWriteResult.SAVED, token) } ?: StudyWriteOutcome.IdTaken
+                        }
+                    }
+                    logStudyWrite(requestId, "prediction", subject, outcome, newVisitor = true)
+                    return outcome
+                }
+            }
+            val written = records.recordPrediction(visitor.id, prediction, isCurrent, dayStart, dayEnd, DAILY_PREDICTION_LIMIT)
+            return outcomeOf(written, presentedToken!!).also { logStudyWrite(requestId, "prediction", subject, it, newVisitor = false) }    // Found 는 꼴이 맞는 제시된 토큰에서만
+        } catch (error: DataAccessException) {
+            logStorageFailure(requestId, "prediction($subject)", error)
+            return StudyWriteOutcome.StorageUnavailable
+        }
+    }
+
+    /**
+     * 대조를 덧붙인다 — [isCurrent] = "이 기록이면 그 절이 지금 CONTRAST 인가". 모르는 방문자는 예측이 없어 대조할 절이 없다 — 방문자를 만들지 않고 거절.
+     * 묶음 · 차례는 [submitPrediction] 의 아는 방문자와 같다. 로그에는 주제 · 절 id · 갈래 · 길이 · 결과만
+     */
+    fun submitContrast(requestId: String, presentedToken: String?, contrast: StudyContrast, isCurrent: (StudyTopicRecords) -> Boolean): StudyWriteOutcome {
+        val subject = "topic=${contrast.topicPath} section=${contrast.sectionId} verdict=${contrast.verdict} " +
+            "length=${contrast.explanation?.let { it.codePointCount(0, it.length) } ?: 0}"
+        val (dayStart, dayEnd) = dayOf(contrast.submittedAt)
+        try {
+            val visitor = when (val lookup = identify(requestId, presentedToken)) {
+                is VisitorLookup.Found -> lookup.visitor
+                VisitorLookup.Unavailable -> return StudyWriteOutcome.StorageUnavailable
+                VisitorLookup.Unknown -> return StudyWriteOutcome.NotCurrent.also { logStudyWrite(requestId, "contrast", subject, it, newVisitor = false) }
+            }
+            val written = records.recordContrast(visitor.id, contrast, isCurrent, dayStart, dayEnd, DAILY_CONTRAST_LIMIT)
+            return outcomeOf(written, presentedToken!!).also { logStudyWrite(requestId, "contrast", subject, it, newVisitor = false) }
+        } catch (error: DataAccessException) {
+            logStorageFailure(requestId, "contrast($subject)", error)
+            return StudyWriteOutcome.StorageUnavailable
+        }
+    }
+
+    /** 이 방문자의 그 학습 시도(S3b) — 방문자는 [identify] 로 이미 찾은 것. DataAccessException 은 부르는 쪽이 503 으로 */
+    fun studyAttemptOf(visitorId: Long, attemptId: UUID): StudyAttemptRecord? = records.studyAttemptOf(visitorId, attemptId)
+
+    /** 인출(S3b)의 쓰기 묶음([ProgressRecords.inStudyLock]) — 판정은 부르는 쪽이 잠금 아래의 기록으로. DataAccessException 은 부르는 쪽이 503 으로 */
+    fun <T> inStudyLock(visitorId: Long, topicPath: String, work: (StudyRetrieveSession) -> T): T = records.inStudyLock(visitorId, topicPath, work)
+
     /** 방문자의 시도 목록(낸 시각 차례) — 쿠키 없음 · 모르는 토큰은 빈 목록이고 방문자를 만들지 않는다. DB 오류는 결과로(명세 15) */
     fun attempts(requestId: String, presentedToken: String?): AttemptsOutcome {
         val visitor = when (val lookup = identify(requestId, presentedToken)) {
@@ -415,6 +549,10 @@ class StudyProgressService(
             VisitorLookup.Unavailable -> return GradeOutcome.StorageUnavailable
         }
         return try {
+            if (records.studyAttemptOf(visitor.id, attemptId) != null) {
+                requestLog.log(requestId, "progress grade rejected(study attempt)", "warning")
+                return GradeOutcome.StudyAttempt
+            }
             val graded = records.recordGrade(visitor.id, attemptId, grade, clock.instant())
                 ?: return GradeOutcome.AttemptNotFound
             requestLog.log(requestId, "progress graded topic=${graded.topicPath} question=${graded.questionNumber} grade=${graded.grade}")

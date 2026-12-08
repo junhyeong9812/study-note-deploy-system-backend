@@ -44,7 +44,8 @@ class QuizController(
     private fun statusOf(reason: QuizRejection): HttpStatus = when (reason) {
         QuizRejection.INVALID_REQUEST, QuizRejection.ANSWER_TOO_LONG -> HttpStatus.UNPROCESSABLE_ENTITY
         QuizRejection.NOT_FOUND, QuizRejection.ATTEMPT_NOT_FOUND, QuizRejection.VISITOR_UNKNOWN, QuizRejection.NOT_ANSWERED -> HttpStatus.NOT_FOUND
-        QuizRejection.QUIZ_UNAVAILABLE, QuizRejection.QUESTION_CHANGED, QuizRejection.ATTEMPT_ID_TAKEN -> HttpStatus.CONFLICT
+        QuizRejection.QUIZ_UNAVAILABLE, QuizRejection.QUESTION_CHANGED, QuizRejection.ATTEMPT_ID_TAKEN,
+        QuizRejection.STUDY_ATTEMPT -> HttpStatus.CONFLICT
         QuizRejection.STORAGE_UNAVAILABLE, QuizRejection.CONTENT_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE
     }
 

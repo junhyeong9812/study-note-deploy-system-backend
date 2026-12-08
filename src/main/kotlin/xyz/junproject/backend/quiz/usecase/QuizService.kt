@@ -31,6 +31,8 @@ import java.util.UUID
 enum class QuizRejection {
     INVALID_REQUEST, ANSWER_TOO_LONG, NOT_FOUND, QUIZ_UNAVAILABLE, QUESTION_CHANGED,
     ATTEMPT_ID_TAKEN, ATTEMPT_NOT_FOUND, VISITOR_UNKNOWN, NOT_ANSWERED, STORAGE_UNAVAILABLE,
+    /** 학습 흐름(S3b)의 시도를 기존 채점 API 로 채점하려 함 — 409 `study_attempt` */
+    STUDY_ATTEMPT,
     /** 내용 저장소(git)를 읽지 못함 — 없음이 아니라 장애(명세 23) */
     CONTENT_UNAVAILABLE,
 }
@@ -448,6 +450,7 @@ class QuizService(
         return when (val outcome = progress.grade(requestId, presentedToken, attemptId, grade)) {
             is GradeOutcome.Graded -> QuizOutcome.Done(outcome.attempt)
             GradeOutcome.AttemptNotFound -> QuizOutcome.Rejected(QuizRejection.ATTEMPT_NOT_FOUND)
+            GradeOutcome.StudyAttempt -> QuizOutcome.Rejected(QuizRejection.STUDY_ATTEMPT)
             GradeOutcome.VisitorUnknown -> QuizOutcome.Rejected(QuizRejection.VISITOR_UNKNOWN)
             GradeOutcome.StorageUnavailable -> QuizOutcome.Rejected(QuizRejection.STORAGE_UNAVAILABLE)
         }
