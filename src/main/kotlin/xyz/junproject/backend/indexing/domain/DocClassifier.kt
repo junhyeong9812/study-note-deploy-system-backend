@@ -7,7 +7,7 @@ data class DocMeta(
     val topicPath: List<String>,
     val subject: String,       // 마지막 폴더 = 주제 (topic 직속 파일이면 topic)
     val depth: Int,
-    val docKind: String,       // question|summary|answer|index|readme|post
+    val docKind: String,       // question|summary|answer|study|index|readme|post
     val form: String,          // chapter|post
 )
 
@@ -16,6 +16,7 @@ object DocClassifier {
         "1-question.md" to "question",
         "2-summary.md" to "summary",
         "3-answer.md" to "answer",
+        "4-study.md" to "study",   // 학습 콘텐츠 — 글 읽기 길에서 숨긴다(PathGuard.isStudyContentPath)
         // 과거 호환 (programmers 규약 통일 이전 커밋 처리용)
         "problem.md" to "question",
         "analyze.md" to "answer",

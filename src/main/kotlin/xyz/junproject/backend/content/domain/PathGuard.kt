@@ -13,10 +13,18 @@ object PathGuard {
     val HIDDEN_TOP_LEVEL = setOf("docs", "templates")
 
     /**
-     * 숨김 — 최상위 세그먼트가 denylist 이거나 실습 경로([isPracticePath])다. 루트 직속 파일(index.md 등)은 세그먼트=파일명이라 비대상.
+     * 숨김 — 최상위 세그먼트가 denylist 이거나 실습 경로([isPracticePath]) 또는 학습 콘텐츠 파일([isStudyContentPath])이다.
+     * 루트 직속 파일(index.md 등)은 세그먼트=파일명이라 denylist 비대상.
      * 숨김을 거르는 모든 곳(트리 · 글 목록 · 문서 · 옛 판 · 이력 · 변경 목록 · 색인 · 채팅)이 이 한 판정을 쓴다.
      */
-    fun isHidden(path: String): Boolean = path.substringBefore("/") in HIDDEN_TOP_LEVEL || isPracticePath(path)
+    fun isHidden(path: String): Boolean =
+        path.substringBefore("/") in HIDDEN_TOP_LEVEL || isPracticePath(path) || isStudyContentPath(path)
+
+    /** 학습 콘텐츠의 파일 이름 — 힌트 · 정답의 요소를 담아 글 읽기 길에서 숨긴다(절 단위 학습 프로세스 조각 2) */
+    const val STUDY_CONTENT_FILENAME = "4-study.md"
+
+    /** 학습 콘텐츠 경로 — 마지막 조각(파일 이름)이 [STUDY_CONTENT_FILENAME] 와 대소문자 무관하게 같다(폴더 깊이 무관 · 그 이름의 폴더 아래 글은 아니다) */
+    fun isStudyContentPath(path: String): Boolean = path.substringAfterLast("/").equals(STUDY_CONTENT_FILENAME, ignoreCase = true)
 
     /** 실습 폴더의 이름 — 주제 폴더 안의 이 폴더 아래는 글 읽기 길에서 숨긴다 */
     const val PRACTICE_FOLDER = "practice"
