@@ -1,6 +1,6 @@
 # 단계 학습의 인출 → 통합(S3b) — 테스트
 
-명세: study-note 저장소 `docs/cross-cutting/plans/2026-12-07/section-study-process/requirement-spec.md` 의 "조각 3b 의 계약 (S3b)"과 "조각 3b 의 계약 — 고침 1"(뒤의 것이 이긴다). S3a(TESTING-study-predict.md) 위에 쌓는다.
+명세: study-note 저장소 `docs/cross-cutting/plans/2026-12-07/section-study-process/requirement-spec.md` 의 "조각 3b 의 계약 (S3b)" · "고침 1" · "고침 2"(뒤의 것이 이긴다). S3a(TESTING-study-predict.md) 위에 쌓는다.
 테스트는 구현보다 먼저 썼다(3b 의 구현은 없다 — main 은 컴파일만 되는 껍데기). 아래 "기대하는 꼴"은 계약에 없던 것을 테스트가 정한 것이다. 구현은 이 꼴을 따른다.
 
 ## 테스트
@@ -17,7 +17,7 @@
 | `.../shared/infra/ClaudeRunnerGradingPurposeTest.kt` | 러너에 보내는 몸의 `purpose` = `grading` |
 | `.../progress/engine/StudyRetrieveEngineTest.kt`(`@Tag("engine")`) | 새 표 · CASCADE · 제약 · 포기와 확정의 줄 · 제안 실패의 표지 줄 · 두 탭의 답 · 확정 전 시도의 건너뜀 · 하루 상한(힌트 300 · 연결 300 · 답 1,000) |
 
-시험대(`StudyTestBed`)는 `StudyService(notes, progress, clock, requestLog, newVisitorLimit, grader, gradingQuota)` 로 만든다.
+시험대(`StudyTestBed`)는 `StudyService(notes, progress, clock, requestLog, newVisitorLimit, grader, gradingQuota, gradingClaim)` 로 만든다.
 
 ## 기대하는 꼴 — 구현이 따를 것
 
@@ -74,6 +74,20 @@
 - 한 절의 질문은 대조 뒤에 함께 ANSWER · 모두 DONE 이어야 절이 CONTRASTED(표본 `cs/os/97-two-questions` — ALPHA = Q1 · Q3).
 - 확정의 하루 상한 300 = 그날(한국 날짜) 확정한 시도의 수 — 넘으면 429 `daily_limit` 이고 채점을 남기지 않는다(엔진).
 
+## 고침 2(구현 리뷰 루프 1 의 판정)
+- 표본 JSON: `src/test/resources/study/topic-contract.json` = 실제 topic 몸 셋(`retrieving` · `connecting` · `integrating` — 질문 상태 다섯 · CONFIRM 의 제안 있음/없음/manual · 포기 · 절의 QUIZ · 통합 LOCKED/CONNECT/QUIZ + connections). 번호 · 시각은 고정값. `StudyTopicContractSampleTest` 가 견주고, 어긋나면 실제 몸을 `build/topic-contract.actual.json` 에 쓴다(검토한 뒤에만 옮긴다). front 는 이 파일을 복사해 쓴다.
+- `integration.connections` = `[{slot, text, submitted_at}]`.
+- 정답 글(`3-answer.md`)을 질문마다 나눌 수 없거나 퀴즈의 질문이 빠지면 3a 의 malformed(`available: false` · `unavailable_reason: "malformed"`). `answer_text: null` 은 싣지 않는다.
+- 인출 중(어느 절이든 글을 가리는 동안)의 학습 채팅은 기록 키가 따로다(국면 `retrieve`). 그 전 대화는 모델 문맥 · 기록 GET 에 없고, 인출이 끝나면 옛 기록이 돌아온다(인출 중의 대화는 옛 기록에 섞이지 않는다).
+- 글을 가리는 범위(그 절 · 통합이면 모든 네 단계 절)의 DONE 질문에는 `elements` · `answer_text` 가 없다. RETRY 질문 자신의 `answer_text` 는 있다. 범위의 인출이 끝나면 다시 싣는다.
+- 학습 답 = 공백을 뺀 1자 이상 4,000자 이하(넘거나 공백뿐이면 422 — 위키 퀴즈와 같다).
+- 제안의 마감 = 부른 때 + 60초(`EscalatePort.ask` 의 deadline).
+- DONE 은 지금 판의 요소 · 정답 글이다. CONFIRM · RETRY 의 시도 판을 못 읽으면 topic 은 200 이고 지금 판으로 물러선다.
+- 같은 id 의 재전송(힌트 · 답 · 포기 · 연결 쓰기) = 처음 결과에 `already: false`. 이미 낸 연결 쓰기를 다른 id 로 다시 내면 200 · `already: true` 이고 처음 글이 남는다.
+- 제안의 차례: CONFIRM 이 아니면 Claude · 방문자 한도 모두 쓰지 않는다 → 러너가 없으면(`grader.available = false`) 한도를 쓰지 않고 manual → 방문자 한도 → 점유(`GradingClaimPort.tryClaim(attemptId)` — 거짓이면 409 `in_progress` 이고 Claude 를 부르지 않는다) → Claude. 한도에 걸린 것도 실패로 저장해 다음 날에도 manual 이다.
+- 표지 무력화: 학습자 답의 `[` · `]` 를 모두 전각 `［` · `］` 로 바꿔 싣는다. 근거 구절은 전각을 반각으로 되돌려 견준다. 견줌은 유니코드 공백을 지운 **뒤** NFC 다. 표지 낱말(`[질문]` · `[요소]` · `[학습자 답]`)만인 구절은 받지 않는다(표지 낱말에 다른 글이 붙은 구절은 받는다).
+- 껍데기: `study/usecase/GradingQuota.kt` 의 `GradingClaimPort`(`tryClaim(attemptId: UUID): Boolean` · 기본 `NONE` = 늘 쥔다)와 `StudyService` 생성자의 마지막 `gradingClaim`. Redis 판(`SET NX` · 기한 120초)과 조립은 구현이 쓴다.
+
 ## 계약에서 정해지지 않아 테스트가 정한 것
 - 위 JSON 칸의 이름: `quiz` · `text` · `hints_opened` · `hint_texts` · `attempt_ordinal` · `answer_text` · `gave_up` · `suggestion.elements[].present/quote` · `suggestion.manual` · `integration.state` 의 낱말 `CONNECT` 등.
 - 절의 새 상태 `QUIZ`.
@@ -84,6 +98,6 @@
 
 ## 받아들인 한계 · 확인하지 않은 것
 - 쿠키 없는 첫 예측을 여러 탭에서 동시에 내면 방문자가 탭마다 생긴다(3a 고침 2 의 5) — 3b 의 POST 는 방문자를 만들지 않으므로 해당 없다.
-- 러너의 한도(용도 `grading` 하루 300 · 시간당 60 · 합계 330 · 70)는 러너 저장소의 테스트가 맡는다.
+- 러너의 한도(용도 `grading` 하루 300 · 시간당 60 · 합계 360 · 80 — 고침 2 의 7)와 front 중계 70초 · 러너 grading 120초는 러너 · front 의 테스트가 맡는다.
 - 학습 경로(`/api/learning/path`)의 끝냄 — 시험대에 없다. 퀴즈의 질문 상태 · 복습으로만 본다.
 - 주인의 제안(방문자 한도를 쓰지 않는다) — 학습 API 에는 주인 판정이 없어 테스트하지 않았다.

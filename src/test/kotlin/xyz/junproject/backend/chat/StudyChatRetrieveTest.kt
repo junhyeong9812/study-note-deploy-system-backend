@@ -100,4 +100,61 @@ class StudyChatRetrieveTest {
         assertTrue(done.contains(ALPHA.bodyMark), "퀴즈가 끝났는데 절의 글이 돌아오지 않았다")
         forbidden.forEach { mark -> assertFalse(done.contains(mark), "(DONE) 학습 채팅에 $mark 가 실렸다") }
     }
+
+    // ── 고침 2 의 3: 인출 중의 기록은 따로 ──────────────
+
+    private fun storedItems() = fakes.redis.lists.values.sumOf { it.size }
+
+    /** 학습 채팅 하나 — 기록을 지우지 않고 done 뒤의 두 줄(질문 · 답) 쓰기를 기다린다. 그 요청의 모델 메시지 글을 돌려준다 */
+    private fun chatKeeping(cookie: Cookie, question: String, sectionId: String? = null): String {
+        val before = storedItems()
+        val body = linkedMapOf<String, Any?>("doc_path" to "$TOPIC/2-summary.md", "question" to question, "study_topic" to TOPIC)
+        if (sectionId != null) body["section_id"] = sectionId
+        val response = SseReading.send(mockMvc, MockMvcRequestBuilders.post("/api/chat").contentType(MediaType.APPLICATION_JSON)
+            .accept(MediaType.TEXT_EVENT_STREAM).content(SseReading.json.writeValueAsBytes(body)).cookie(sessionCookie, cookie))
+        assertTrue(response.has("done"), "채팅이 끝나지 않았다: ${response.body}")
+        val waitUntil = System.currentTimeMillis() + 2_000
+        while (System.currentTimeMillis() < waitUntil && storedItems() < before + 2) Thread.sleep(5)
+        return SectionTestFakes.lastMessages().joinToString("\n") { it["content"].orEmpty() }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun history(cookie: Cookie): List<String> {
+        val response = mockMvc.perform(MockMvcRequestBuilders.get("/api/chat/history").param("study_topic", TOPIC).cookie(sessionCookie, cookie)).andReturn().response
+        assertEquals(200, response.status, "기록 읽기: ${response.getContentAsString(Charsets.UTF_8)}")
+        return (SseReading.data(response)["messages"] as List<Map<String, Any?>>).map { it["content"].toString() }
+    }
+
+    @Test
+    fun `인출 중에는 그 전 대화가 모델의 문맥과 기록 GET 에 없고 인출 중의 대화는 따로 쌓이며 인출이 끝나면 옛 기록이 돌아온다`() {
+        val cookie = fakes.knownVisitor().first
+        val alphaId = StudyFixture.sectionsOf()[ALPHA.order].id
+        assertEquals(200, post("/api/study/predictions", mapOf("prediction_id" to UUID.randomUUID().toString(), "topic" to TOPIC, "section_id" to alphaId,
+            "prediction" to StudyFixture.PREDICTION), cookie), "준비: 예측")
+        chatKeeping(cookie, "BEFORE-RETRIEVE-MARK 대조 전에 물은 것", alphaId)
+        assertTrue(history(cookie).any { it.contains("BEFORE-RETRIEVE-MARK") }, "준비: 인출 전의 대화가 기록되지 않았다")
+
+        // 대조 → ALPHA 의 Q1 이 ANSWER(인출 중)
+        assertEquals(200, post("/api/study/contrasts", mapOf("contrast_id" to UUID.randomUUID().toString(), "topic" to TOPIC, "section_id" to alphaId,
+            "verdict" to "SAME", "explanation" to null), cookie), "준비: 대조")
+        assertFalse(history(cookie).any { it.contains("BEFORE-RETRIEVE-MARK") }, "인출 중의 기록 GET 에 그 전 대화가 있다")
+        val during = chatKeeping(cookie, "DURING-RETRIEVE-MARK 인출 중에 물은 것")
+        assertFalse(during.contains("BEFORE-RETRIEVE-MARK"), "인출 중의 모델 문맥에 그 전 대화가 실렸다")
+        val duringHistory = history(cookie)
+        assertTrue(duringHistory.any { it.contains("DURING-RETRIEVE-MARK") }, "인출 중의 대화가 쌓이지 않았다: $duringHistory")
+        assertFalse(duringHistory.any { it.contains("BEFORE-RETRIEVE-MARK") })
+        assertTrue(chatKeeping(cookie, "DURING-SECOND-MARK 인출 중 두 번째").contains("DURING-RETRIEVE-MARK"), "인출 중의 대화끼리 이어지지 않는다")
+
+        // Q1 을 끝낸다 → 인출이 끝남
+        val attemptId = UUID.randomUUID()
+        assertEquals(200, post("/api/study/answers", mapOf("attempt_id" to attemptId.toString(), "topic" to TOPIC, "question" to "Q1",
+            "answer" to RetrieveFixture.ANSWER_TEXT), cookie))
+        assertEquals(200, post("/api/study/confirmations", mapOf("attempt_id" to attemptId.toString(), "elements" to listOf(true, true, true)), cookie))
+        val after = history(cookie)
+        assertTrue(after.any { it.contains("BEFORE-RETRIEVE-MARK") }, "인출이 끝났는데 옛 기록이 돌아오지 않았다: $after")
+        assertFalse(after.any { it.contains("DURING-RETRIEVE-MARK") }, "인출 중의 대화가 옛 기록에 섞였다")
+        val afterChat = chatKeeping(cookie, "AFTER-RETRIEVE-MARK 인출 뒤에 물은 것", alphaId)
+        assertTrue(afterChat.contains("BEFORE-RETRIEVE-MARK"), "인출 뒤의 모델 문맥에 옛 기록이 없다")
+        assertFalse(afterChat.contains("DURING-RETRIEVE-MARK"), "인출 뒤의 모델 문맥에 인출 중의 대화가 실렸다")
+    }
 }

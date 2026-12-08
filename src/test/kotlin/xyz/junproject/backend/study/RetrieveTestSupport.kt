@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.springframework.mock.web.MockHttpServletResponse
 import xyz.junproject.backend.chat.usecase.EscalatePort
 import xyz.junproject.backend.chat.usecase.EscalateResult
+import xyz.junproject.backend.study.usecase.GradingClaimPort
 import xyz.junproject.backend.study.usecase.GradingQuotaPort
 import java.time.Instant
 import java.util.Collections
@@ -92,10 +93,13 @@ object RetrieveFixture {
 
 /** 채점 제안의 가짜 Claude — 부른 수 · 프롬프트를 남기고 [answer] 를 돌려준다. [hold] 면 [release] 까지 기다린다(진행 중을 만든다) */
 class FakeGrader : EscalatePort {
-    override val available: Boolean = true
+    /** 거짓이면 러너가 설정되지 않은 곳(고침 2 의 10 — 한도를 쓰지 않는다) */
+    @Volatile override var available: Boolean = true
     override val autoEscalation: Boolean = false
     val calls = AtomicInteger()
     val prompts: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    /** 부를 때 받은 마감(고침 2 의 6 — 제안 기한 60초) */
+    val deadlines: MutableList<Instant> = Collections.synchronizedList(mutableListOf())
     @Volatile var answer: (prompt: String) -> EscalateResult = { EscalateResult.Answered("1. 없음 | -", false) }
     @Volatile private var gate: CountDownLatch? = null
     @Volatile var entered = CountDownLatch(1)
@@ -107,6 +111,7 @@ class FakeGrader : EscalatePort {
     override fun ask(requestId: String, prompt: String, deadline: Instant): EscalateResult {
         calls.incrementAndGet()
         prompts += prompt
+        deadlines += deadline
         gate?.let { entered.countDown(); it.await(30, TimeUnit.SECONDS) }
         return answer(prompt)
     }
@@ -117,6 +122,14 @@ class FakeGradingQuota : GradingQuotaPort {
     @Volatile var allow = true
     val asked: MutableList<Long> = Collections.synchronizedList(mutableListOf())
     override fun tryUse(visitorId: Long): Boolean { asked += visitorId; return allow }
+}
+
+/** 채점 제안의 점유 가짜(고침 2 의 10) — [heldElsewhere] 의 시도는 다른 인스턴스가 쥐고 있다 · 한 번 쥔 시도는 다시 쥐지 못한다 · 물은 시도를 남긴다 */
+class FakeGradingClaim : GradingClaimPort {
+    val heldElsewhere: MutableSet<UUID> = Collections.synchronizedSet(mutableSetOf())
+    private val claimed: MutableSet<UUID> = Collections.synchronizedSet(mutableSetOf())
+    val asked: MutableList<UUID> = Collections.synchronizedList(mutableListOf())
+    override fun tryClaim(attemptId: UUID): Boolean { asked += attemptId; return attemptId !in heldElsewhere && claimed.add(attemptId) }
 }
 
 // ── 시험대의 부르기(S3b) ─────────────────────────────────

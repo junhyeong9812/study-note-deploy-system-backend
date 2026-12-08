@@ -229,7 +229,9 @@ class StudyTestBed(
     val grader = FakeGrader()
     /** 채점 제안의 방문자 한도(S3b) — 기본은 늘 받는다 */
     val gradingQuota = FakeGradingQuota()
-    val studyService = StudyService(notes, progress, clock, logs.requestLog, newVisitorLimit, grader, gradingQuota)
+    /** 채점 제안의 점유(S3b 고침 2 의 10) — 기본은 아무도 쥐고 있지 않다 */
+    val gradingClaim = FakeGradingClaim()
+    val studyService = StudyService(notes, progress, clock, logs.requestLog, newVisitorLimit, grader, gradingQuota, gradingClaim)
 
     val mockMvc: MockMvc = MockMvcBuilders.standaloneSetup(StudyController(studyService, logs.requestLog), QuizController(quizService, logs.requestLog))
         .setControllerAdvice(GlobalErrorHandler(logs.requestLog)).build()

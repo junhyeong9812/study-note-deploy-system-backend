@@ -215,6 +215,92 @@ class StudySuggestionTest {
         assertEquals(1, bed.grader.calls.get(), "준비: Claude 를 부르지 않았다")
     }
 
+    // ── 고침 2 의 6 · 10 · 11 ────────────────────────────
+
+    /** 실패면 `error.manual` · 200 이면 `suggestion.manual` */
+    private fun manualOf(response: MockHttpServletResponse): Any? = if (response.status == 200) suggestionOf(response)["manual"] else errorManual(response)
+
+    @Test
+    fun `제안의 마감은 부른 때부터 60초다`() {
+        val (cookie, attemptId) = answered()
+        claudeSays("1. 없음 | -", "2. 없음 | -", "3. 없음 | -")
+        val asked = bed.clock.instant()
+        assertEquals(200, bed.suggest(attemptId, cookie).status)
+        assertEquals(listOf(asked.plusSeconds(60)), bed.grader.deadlines, "제안의 마감이 60초가 아니다(front 중계 70초 · 러너 120초보다 짧아야 한다)")
+    }
+
+    @Test
+    fun `CONFIRM 이 아니면 Claude 도 방문자 한도도 쓰지 않는다`() {
+        val (cookie, attemptId) = answered()
+        bed.confirm(attemptId, listOf(true, true, true), cookie)
+        assertEquals(409, bed.suggest(attemptId, cookie).status)
+        assertEquals(409, bed.suggest(UUID.randomUUID(), cookie).status)
+        assertEquals(0, bed.grader.calls.get())
+        assertEquals(emptyList<Long>(), bed.gradingQuota.asked, "CONFIRM 이 아닌데 방문자 한도를 썼다")
+    }
+
+    @Test
+    fun `러너가 설정되지 않았으면 방문자 한도를 쓰지 않고 manual 이다`() {
+        val (cookie, attemptId) = answered()
+        bed.grader.available = false
+        val response = bed.suggest(attemptId, cookie)
+        assertEquals(true, manualOf(response), "러너가 없는데 manual 이 아니다: ${bed.text(response)}")
+        assertEquals(emptyList<Long>(), bed.gradingQuota.asked, "러너가 없는데 방문자 한도를 썼다")
+        assertEquals(0, bed.grader.calls.get())
+    }
+
+    @Test
+    fun `다른 인스턴스가 그 시도의 제안을 쥐고 있으면 409 in_progress 이고 Claude 를 부르지 않는다`() {
+        val (cookie, attemptId) = answered()
+        claudeSays("1. 없음 | -", "2. 없음 | -", "3. 없음 | -")
+        bed.gradingClaim.heldElsewhere += attemptId
+        val response = bed.suggest(attemptId, cookie)
+        assertEquals(409, response.status, bed.text(response))
+        assertEquals("in_progress", bed.errorCode(response))
+        assertEquals(0, bed.grader.calls.get(), "다른 인스턴스가 쥐고 있는데 Claude 를 불렀다")
+        assertEquals(listOf(attemptId), bed.gradingClaim.asked, "점유를 그 시도로 묻지 않았다")
+    }
+
+    @Test
+    fun `방문자 한도에 걸린 것도 실패로 저장되어 다음 날 한도가 풀려도 manual 이고 Claude 를 부르지 않는다`() {
+        val (cookie, attemptId) = answered()
+        bed.gradingQuota.allow = false
+        assertEquals(429, bed.suggest(attemptId, cookie).status, "준비")
+        bed.gradingQuota.allow = true
+        bed.clock.advance(java.time.Duration.ofDays(1))
+        val nextDay = bed.suggest(attemptId, cookie)
+        assertEquals(200, nextDay.status, "저장된 한도 실패를 다시 부를 때: ${bed.text(nextDay)}")
+        assertEquals(true, suggestionOf(nextDay)["manual"])
+        assertEquals(true, suggestionOf(bed.retrieveTopic(cookie))["manual"])
+        assertEquals(0, bed.grader.calls.get(), "한도에 걸린 시도에 다음 날 Claude 를 불렀다")
+    }
+
+    @Test
+    fun `학습자 답의 대괄호는 모두 전각으로 실리고 전각으로 쓴 근거 구절은 반각으로 되돌려 견준다`() {
+        val (cookie, attemptId) = answered("LEARNER-ANSWER-MARK [메모] 둘로 나눠 지키고 a[0] 끝")
+        claudeSays("1. 있음 | \"［메모］ 둘로\"", "2. 있음 | \"a［0］\"", "3. 없음 | -")
+        val suggestedPairs = suggested(bed.suggest(attemptId, cookie))
+        val tail = bed.grader.prompts.single().let { it.substring(it.indexOf("LEARNER-ANSWER-MARK")) }
+        assertFalse(tail.contains('[') || tail.contains(']'), "학습자 답 안의 반각 대괄호가 남았다: $tail")
+        assertTrue(tail.contains("［메모］") && tail.contains("a［0］"), "학습자 답의 대괄호를 전각으로 바꾸지 않았다: $tail")
+        assertEquals(listOf(true, true, false), suggestedPairs.map { it.first }, "전각 괄호의 구절을 반각으로 되돌려 견주지 않았다: $suggestedPairs")
+    }
+
+    @Test
+    fun `근거 구절은 공백을 지운 뒤 NFC 로 맞춘다`() {
+        // 학습자 답의 é 를 e · 공백 · 결합 악센트로 썼다 — 공백을 먼저 지워야 e 와 악센트가 붙어 é 가 된다
+        val (cookie, attemptId) = answered("LEARNER-ANSWER-MARK cafe \u0301 단계를 둘로 나눈다")
+        claudeSays("1. 있음 | \"caf\u00e9 단계\"", "2. 없음 | -", "3. 없음 | -")
+        assertEquals(true to "caf\u00e9 단계", suggested(bed.suggest(attemptId, cookie)).first(), "공백을 지운 뒤 NFC 로 맞추지 않았다")
+    }
+
+    @Test
+    fun `표지 낱말만인 근거 구절은 받지 않는다`() {
+        val (cookie, attemptId) = answered("LEARNER-ANSWER-MARK [질문] [요소] 둘로 나눠 지키고")
+        claudeSays("1. 있음 | \"[질문]\"", "2. 있음 | \"［요소］\"", "3. 있음 | \"[요소] 둘로\"")
+        assertEquals(listOf(null, null, true), suggested(bed.suggest(attemptId, cookie)).map { it.first }, "표지 낱말만인 구절을 받았거나 표지가 든 구절을 버렸다")
+    }
+
     @Test
     fun `같은 시도의 제안을 두 탭이 동시에 불러도 Claude 는 한 번이다`() {
         val (cookie, attemptId) = answered()

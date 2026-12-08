@@ -112,7 +112,7 @@ class StudyRetrieveFlowTest {
         bed.assertNoneOf(bed.text(topic), RetrieveFixture.hiddenMarks(1) + RetrieveFixture.hiddenMarks(2) + RetrieveFixture.hiddenMarks(3), "ANSWER 의 topic")
         // 오류 응답에도 없다
         listOf(bed.hint("Q1", "짧다", cookie), bed.answer("Q2", cookie), bed.confirm(UUID.randomUUID(), listOf(true), cookie),
-            bed.answer("Q1", cookie, answer = "짧")).forEach { response ->
+            bed.answer("Q1", cookie, answer = " \t ")).forEach { response ->
             assertTrue(response.status >= 400, "준비: 거절이어야 한다(${response.status}) ${bed.text(response)}")
             bed.assertNoneOf(bed.text(response), RetrieveFixture.hiddenMarks(1), "오류 ${response.status}")
         }
@@ -360,8 +360,7 @@ class StudyRetrieveFlowTest {
 
     @Test
     fun `한 절의 질문은 대조 뒤에 함께 ANSWER 이고 모두 DONE 이 되어야 다음 절이 열린다`() {
-        val twoQuestions = RetrieveFixture.study("cs/os/97-two-questions").replace("- 퀴즈: Q2\n", "").replace("- 퀴즈: Q3\n", "- 퀴즈: Q2\n")
-            .replace("- 퀴즈: Q1\n", "- 퀴즈: Q1, Q3\n")
+        val twoQuestions = twoQuestionsStudy()
         val reading = StudyContentReader.read(twoQuestions, RetrieveFixture.QUESTIONS, StudyFixture.SUMMARY)
         assertEquals(listOf(2, 0, 0), (reading as? StudyContentReading.Read)?.content?.sections?.map { it.questions.size } ?: fail("준비: 표본이 읽히지 않는다: $reading"))
         val topic = "cs/os/97-two-questions"
@@ -377,6 +376,167 @@ class StudyRetrieveFlowTest {
         assertEquals("LOCKED", bed.sectionAt(oneLeft, BRAVO.order)["state"], "질문이 남았는데 다음 절이 열렸다")
         bed.passQuestion("Q3", cookie, topic)
         assertEquals("PREDICT", bed.sectionAt(data(bed.retrieveTopic(cookie, topic)), BRAVO.order)["state"])
+    }
+
+    // ── 고침 2 ────────────────────────────────────────────
+
+    private val twoQuestionsTopic = "cs/os/97-two-questions"
+
+    /** ALPHA = Q1 · Q3 · BRAVO · CHARLIE 는 퀴즈 없음 · 통합 = Q2 */
+    private fun twoQuestionsStudy() = RetrieveFixture.study(twoQuestionsTopic).replace("- 퀴즈: Q2\n", "").replace("- 퀴즈: Q3\n", "- 퀴즈: Q2\n")
+        .replace("- 퀴즈: Q1\n", "- 퀴즈: Q1, Q3\n")
+
+    @Test
+    fun `정답 글을 질문마다 나눌 수 없는 주제는 malformed 이고 answer_text 가 null 로 실리지 않는다`() {
+        val unsplittable = "## 정답\n\nANSWER-R1-MARK 질문으로 나누지 않은 한 덩어리의 정답 글\n"
+        val missingOne = "## 정답\n\n### 1. 보호\n\nANSWER-R1-MARK 둘로 나눠 지킨다.\n\n### 3. 연결\n\nANSWER-R3-MARK 인터럽트가 모드를 바꾼다.\n"
+        listOf("나눌 수 없음" to unsplittable, "퀴즈의 질문 하나가 빠짐" to missingOne).forEach { (what, answers) ->
+            bed.install(RetrieveFixture.allFiles() + ("$TOPIC/3-answer.md" to answers))
+            val cookie = bed.knownVisitor()
+            val response = bed.retrieveTopic(cookie)
+            val data = data(response)
+            assertEquals(false, data["available"], "($what) 정답 글을 나누지 못하는데 주제가 열렸다: ${bed.text(response).take(1_500)}")
+            assertEquals("malformed", data["unavailable_reason"], "($what)")
+            assertEquals(emptyList<Any>(), data["sections"], "($what)")
+            assertFalse(bed.text(response).contains("\"answer_text\":null"), "($what) answer_text 가 null 로 실렸다")
+        }
+    }
+
+    @Test
+    fun `인출 중인 절의 DONE 질문에는 요소와 정답 글이 없고 RETRY 질문에는 자기 정답 글이 있으며 절의 인출이 끝나면 다시 실린다`() {
+        bed.install(RetrieveFixture.allFiles() + RetrieveFixture.files(twoQuestionsTopic, twoQuestionsStudy()))
+        val cookie = bed.knownVisitor()
+        bed.predictAndContrast(ALPHA.order, cookie, twoQuestionsTopic)
+        bed.passQuestion("Q1", cookie, twoQuestionsTopic)
+        val oneDone = bed.retrieveTopic(cookie, twoQuestionsTopic)
+        val doneQ1 = bed.questionOf(data(oneDone), ALPHA.order, "Q1")
+        assertEquals("DONE", doneQ1["state"], "준비")
+        listOf("elements", "answer_text").forEach { assertFalse(doneQ1.containsKey(it), "인출 중인 절의 DONE 질문에 $it 가 있다: $doneQ1") }
+        listOf("ANSWER-R1-MARK", "ELEMENT-Q1-1-MARK").forEach { assertFalse(bed.text(oneDone).contains(it), "인출 중인 절의 DONE 질문의 $it 가 실렸다") }
+
+        val first = UUID.randomUUID()
+        bed.answer("Q3", cookie, attemptId = first, topic = twoQuestionsTopic)
+        val retry = data(bed.confirm(first, listOf(true, false), cookie))
+        val retryQ3 = bed.questionOf(retry, ALPHA.order, "Q3")
+        assertEquals("RETRY", retryQ3["state"], "준비")
+        assertTrue(retryQ3["answer_text"].toString().contains("ANSWER-R3-MARK"), "RETRY 질문에 자기 정답 글이 없다: $retryQ3")
+        assertFalse(bed.questionOf(retry, ALPHA.order, "Q1").containsKey("answer_text"), "RETRY 동안 같은 절의 DONE 질문에 정답 글이 실렸다")
+
+        val second = UUID.randomUUID()
+        bed.answer("Q3", cookie, attemptId = second, topic = twoQuestionsTopic)
+        val finished = data(bed.confirm(second, listOf(true, true), cookie))
+        val q1 = bed.questionOf(finished, ALPHA.order, "Q1")
+        assertEquals((1..3).map { RetrieveFixture.elementText(1, it) }, q1["elements"], "절의 인출이 끝났는데 DONE 의 요소가 돌아오지 않았다")
+        assertTrue(q1["answer_text"].toString().contains("ANSWER-R1-MARK"), "절의 인출이 끝났는데 DONE 의 정답 글이 돌아오지 않았다")
+    }
+
+    @Test
+    fun `통합 퀴즈가 인출 중이면 모든 네 단계 절의 DONE 질문에 요소와 정답 글이 없고 통합이 끝나면 다시 실린다`() {
+        val cookie = bed.visitorAtAlphaQuiz()
+        bed.passQuestion("Q1", cookie)
+        bed.predictAndContrast(BRAVO.order, cookie, TOPIC)
+        bed.predictAndContrast(CHARLIE.order, cookie, TOPIC)
+        bed.passQuestion("Q2", cookie)
+        val connected = bed.connect(listOf("CONNECTION-TEXT-MARK 두 모드와 인터럽트는 전환으로 이어진다"), cookie)
+        assertEquals("ANSWER", integrationQuestion(data(connected), "Q3")["state"], "준비")
+        listOf(ALPHA.order to "Q1", CHARLIE.order to "Q2").forEach { (order, question) ->
+            val done = bed.questionOf(data(connected), order, question)
+            listOf("elements", "answer_text").forEach { assertFalse(done.containsKey(it), "통합 인출 중에 $question 의 $it 가 실렸다: $done") }
+        }
+        listOf("ANSWER-R1-MARK", "ANSWER-R2-MARK", "ELEMENT-Q1-1-MARK", "ELEMENT-Q2-1-MARK").forEach {
+            assertFalse(bed.text(connected).contains(it), "통합 인출 중에 $it 가 실렸다")
+        }
+        bed.passQuestion("Q3", cookie)
+        val after = bed.questionOf(data(bed.retrieveTopic(cookie)), ALPHA.order, "Q1")
+        assertTrue(after["answer_text"].toString().contains("ANSWER-R1-MARK"), "통합이 끝났는데 정답 글이 돌아오지 않았다: $after")
+    }
+
+    @Test
+    fun `학습 답은 공백을 뺀 1자부터 4000자까지 받고 공백뿐이거나 4001자면 422 이다`() {
+        val one = bed.visitorAtAlphaQuiz()
+        val accepted = bed.answer("Q1", one, answer = "가")
+        assertEquals(200, accepted.status, "1자 답을 받지 않았다(10자 하한은 초안 · 연결 쓰기에만): ${bed.text(accepted)}")
+        assertEquals("CONFIRM", q1(data(accepted))["state"])
+
+        val rejected = bed.visitorAtAlphaQuiz()
+        listOf("", "  \n\t ", "가".repeat(4_001)).forEach { answer ->
+            val response = bed.answer("Q1", rejected, answer = answer)
+            assertEquals(422, response.status, "답 ${answer.length} 자(공백 포함)를 받았다: ${bed.text(response).take(300)}")
+            bed.assertNoneOf(bed.text(response), RetrieveFixture.hiddenMarks(1), "답 거절")
+        }
+        assertEquals("ANSWER", q1(data(bed.retrieveTopic(rejected)))["state"], "거절된 답이 상태를 바꿨다")
+        assertEquals(200, bed.answer("Q1", rejected, answer = "가".repeat(4_000)).status, "4000 자 답을 받지 않았다")
+    }
+
+    @Test
+    fun `DONE 은 지금 판의 요소와 정답 글이고 시도의 옛 판을 못 읽어도 503 이 아니라 지금 판이다`() {
+        val cookie = bed.visitorAtAlphaQuiz()
+        val attemptSha = bed.notes.head
+        bed.passQuestion("Q1", cookie)
+        bed.commit("9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e", mapOf("$TOPIC/4-study.md" to RetrieveFixture.study(elementTag = "-V2")))
+        assertEquals((1..3).map { RetrieveFixture.elementText(1, it, "-V2") }, q1(data(bed.retrieveTopic(cookie)))["elements"], "DONE 이 지금 판의 요소가 아니다")
+        bed.notes.forget(attemptSha)
+        val unreadable = bed.retrieveTopic(cookie)
+        assertEquals(200, unreadable.status, "시도의 옛 판을 못 읽는다고 DONE 의 topic 이 실패했다: ${bed.text(unreadable)}")
+        assertEquals((1..3).map { RetrieveFixture.elementText(1, it, "-V2") }, q1(data(unreadable))["elements"])
+    }
+
+    @Test
+    fun `CONFIRM 의 시도 판을 못 읽으면 topic 은 503 이 아니라 지금 판의 요소로 물러서고 요소 수가 같으면 확정된다`() {
+        val cookie = bed.visitorAtAlphaQuiz()
+        val attemptId = UUID.randomUUID()
+        bed.answer("Q1", cookie, attemptId = attemptId)
+        val attemptSha = bed.notes.head
+        bed.commit("afafafafafafafafafafafafafafafafafafafaf", mapOf("$TOPIC/4-study.md" to RetrieveFixture.study(elementTag = "-V2")))
+        bed.notes.forget(attemptSha)
+        val topic = bed.retrieveTopic(cookie)
+        assertEquals(200, topic.status, "시도의 옛 판을 못 읽는다고 CONFIRM 의 topic 이 실패했다: ${bed.text(topic)}")
+        assertEquals((1..3).map { RetrieveFixture.elementText(1, it, "-V2") }, q1(data(topic))["elements"], "지금 판으로 물러서지 않았다")
+        assertEquals("CORRECT", q1(data(bed.confirm(attemptId, listOf(true, true, true), cookie)))["grade"])
+    }
+
+    @Test
+    fun `같은 번호의 재전송은 처음 결과에 already false 이다`() {
+        val cookie = bed.visitorAtAlphaQuiz()
+        val hintId = UUID.randomUUID()
+        bed.hint("Q1", RetrieveFixture.draft(1), cookie, hintId = hintId)
+        val hintAgain = bed.hint("Q1", RetrieveFixture.draft(1), cookie, hintId = hintId)
+        assertEquals(200, hintAgain.status, bed.text(hintAgain))
+        assertEquals(false, data(hintAgain)["already"], "힌트의 재전송")
+
+        val attemptId = UUID.randomUUID()
+        bed.answer("Q1", cookie, attemptId = attemptId)
+        val answerAgain = bed.answer("Q1", cookie, attemptId = attemptId)
+        assertEquals(200, answerAgain.status, bed.text(answerAgain))
+        assertEquals(false, data(answerAgain)["already"], "답의 재전송")
+
+        val other = bed.visitorAtAlphaQuiz()
+        val giveUpId = UUID.randomUUID()
+        bed.giveUp("Q1", other, attemptId = giveUpId)
+        val giveUpAgain = bed.giveUp("Q1", other, attemptId = giveUpId)
+        assertEquals(200, giveUpAgain.status, bed.text(giveUpAgain))
+        assertEquals(false, data(giveUpAgain)["already"], "포기의 재전송")
+    }
+
+    @Test
+    fun `연결 쓰기는 같은 번호의 재전송이 already false 이고 다른 번호로 다시 내면 200 already true 이며 처음 글이 남는다`() {
+        val cookie = bed.visitorAtAlphaQuiz()
+        bed.passQuestion("Q1", cookie)
+        bed.predictAndContrast(BRAVO.order, cookie, TOPIC)
+        bed.predictAndContrast(CHARLIE.order, cookie, TOPIC)
+        bed.passQuestion("Q2", cookie)
+        val id = UUID.randomUUID()
+        val firstText = "FIRST-CONNECTION-MARK 두 모드와 인터럽트는 전환으로 이어진다"
+        assertEquals(200, bed.connect(listOf(firstText), cookie, connectionId = id).status, "준비")
+        val resent = bed.connect(listOf(firstText), cookie, connectionId = id)
+        assertEquals(200, resent.status, bed.text(resent))
+        assertEquals(false, data(resent)["already"], "같은 번호의 재전송")
+        val again = bed.connect(listOf("SECOND-CONNECTION-MARK 다른 번호로 다시 낸 연결 쓰기"), cookie)
+        assertEquals(200, again.status, "이미 낸 연결 쓰기를 다른 번호로 다시 내면 200 이어야 한다: ${bed.text(again)}")
+        assertEquals(true, data(again)["already"])
+        @Suppress("UNCHECKED_CAST")
+        val connections = integrationOf(data(again))["connections"] as List<Map<String, Any?>>
+        assertEquals(listOf(firstText), connections.map { it["text"] }, "다른 번호의 연결 쓰기가 처음 글을 바꿨다")
     }
 
     // ── 새 질문 N(고침 1 의 17) ─────────────────────────

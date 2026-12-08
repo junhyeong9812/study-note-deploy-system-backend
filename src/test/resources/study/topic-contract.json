@@ -1,0 +1,611 @@
+{
+  "connecting": {
+    "data": {
+      "available": true,
+      "integration": {
+        "connecting_questions": [
+          "세 절을 이어 설명하라."
+        ],
+        "quiz": [
+          {
+            "hint_texts": [],
+            "hints_opened": 0,
+            "question": "Q8",
+            "state": "LOCKED",
+            "text": "8. 질문 8 의 글"
+          }
+        ],
+        "state": "CONNECT"
+      },
+      "sections": [
+        {
+          "id": "intro",
+          "kind": "READ_ONLY",
+          "markdown": "# 학습 표본 INTRO-TITLE-MARK\n\n머리말 INTRO-BODY-MARK\n\n",
+          "order": 0,
+          "state": "OPEN",
+          "title": ""
+        },
+        {
+          "id": "0ab55782",
+          "kind": "READ_ONLY",
+          "markdown": "## 해결하는 문제 PROBLEM-TITLE-MARK\n\nPROBLEM-BODY-MARK 이 주제가 푸는 문제의 글\n\n",
+          "order": 1,
+          "state": "OPEN",
+          "title": "해결하는 문제 PROBLEM-TITLE-MARK"
+        },
+        {
+          "contrast": {
+            "explanation": null,
+            "submitted_at": "2026-12-08T01:00:00Z",
+            "verdict": "SAME"
+          },
+          "id": "273710b0",
+          "kind": "STAGED",
+          "markdown": "## 1. 첫 절 ALPHA-TITLE-MARK\n\nALPHA-BODY-MARK 첫 절의 글\n\n",
+          "order": 2,
+          "pre_reading_question": "PRE-ALPHA-MARK 이 절이 푸는 문제를 내가 푼다면 어떻게 하겠는가?",
+          "prediction": {
+            "submitted_at": "2026-12-08T01:00:00Z",
+            "text": "PREDICTION-TEXT-MARK 둘로 나눠 한쪽만 기계를 만지게 하겠다"
+          },
+          "quiz": [
+            {
+              "answer_text": "질문 1 의 정답 글이다.",
+              "elements": [
+                "질문 1 의 요소 1",
+                "질문 1 의 요소 2"
+              ],
+              "gave_up": false,
+              "grade": "CORRECT",
+              "hint_texts": [
+                "질문 1 의 힌트 1",
+                "질문 1 의 힌트 2"
+              ],
+              "hints_opened": 2,
+              "question": "Q1",
+              "state": "DONE",
+              "text": "1. 질문 1 의 글"
+            },
+            {
+              "answer_text": "질문 2 의 정답 글이다.",
+              "elements": [
+                "질문 2 의 요소 1",
+                "질문 2 의 요소 2"
+              ],
+              "gave_up": true,
+              "grade": "PARTIAL",
+              "hint_texts": [],
+              "hints_opened": 0,
+              "question": "Q2",
+              "state": "DONE",
+              "text": "2. 질문 2 의 글"
+            },
+            {
+              "answer_text": "질문 3 의 정답 글이다.",
+              "elements": [
+                "질문 3 의 요소 1",
+                "질문 3 의 요소 2"
+              ],
+              "gave_up": false,
+              "grade": "PARTIAL",
+              "hint_texts": [],
+              "hints_opened": 0,
+              "question": "Q3",
+              "state": "DONE",
+              "text": "3. 질문 3 의 글"
+            },
+            {
+              "answer_text": "질문 4 의 정답 글이다.",
+              "elements": [
+                "질문 4 의 요소 1",
+                "질문 4 의 요소 2"
+              ],
+              "gave_up": false,
+              "grade": "CORRECT",
+              "hint_texts": [],
+              "hints_opened": 0,
+              "question": "Q4",
+              "state": "DONE",
+              "text": "4. 질문 4 의 글"
+            },
+            {
+              "answer_text": "질문 5 의 정답 글이다.",
+              "elements": [
+                "질문 5 의 요소 1",
+                "질문 5 의 요소 2"
+              ],
+              "gave_up": false,
+              "grade": "CORRECT",
+              "hint_texts": [],
+              "hints_opened": 0,
+              "question": "Q5",
+              "state": "DONE",
+              "text": "5. 질문 5 의 글"
+            },
+            {
+              "answer_text": "질문 6 의 정답 글이다.",
+              "elements": [
+                "질문 6 의 요소 1",
+                "질문 6 의 요소 2"
+              ],
+              "gave_up": false,
+              "grade": "CORRECT",
+              "hint_texts": [],
+              "hints_opened": 0,
+              "question": "Q6",
+              "state": "DONE",
+              "text": "6. 질문 6 의 글"
+            },
+            {
+              "answer_text": "질문 7 의 정답 글이다.",
+              "elements": [
+                "질문 7 의 요소 1",
+                "질문 7 의 요소 2"
+              ],
+              "gave_up": true,
+              "grade": "WRONG",
+              "hint_texts": [],
+              "hints_opened": 0,
+              "question": "Q7",
+              "state": "DONE",
+              "text": "7. 질문 7 의 글"
+            }
+          ],
+          "state": "CONTRASTED",
+          "title": "1. 첫 절 ALPHA-TITLE-MARK"
+        },
+        {
+          "id": "df5b7132",
+          "kind": "READ_ONLY",
+          "markdown": "### 1.1 첫 절 아래 ALPHA-SUB-TITLE-MARK\n\nALPHA-SUB-BODY-MARK 첫 절 아래의 글\n\n",
+          "order": 3,
+          "state": "OPEN",
+          "title": "1.1 첫 절 아래 ALPHA-SUB-TITLE-MARK"
+        },
+        {
+          "contrast": {
+            "explanation": null,
+            "submitted_at": "2026-12-08T01:00:00Z",
+            "verdict": "SAME"
+          },
+          "id": "663102d3",
+          "kind": "STAGED",
+          "markdown": "## 2. 둘째 절 BRAVO-TITLE-MARK\n\nBRAVO-BODY-MARK 둘째 절의 글\n\n",
+          "order": 4,
+          "pre_reading_question": "PRE-BRAVO-MARK 이 절이 푸는 문제를 내가 푼다면 어떻게 하겠는가?",
+          "prediction": {
+            "submitted_at": "2026-12-08T01:00:00Z",
+            "text": "PREDICTION-TEXT-MARK 둘로 나눠 한쪽만 기계를 만지게 하겠다"
+          },
+          "quiz": [],
+          "state": "CONTRASTED",
+          "title": "2. 둘째 절 BRAVO-TITLE-MARK"
+        },
+        {
+          "id": "f29c0565",
+          "kind": "READ_ONLY",
+          "markdown": "## 3. 읽기만 절 READ-TITLE-MARK\n\nREAD-BODY-MARK 읽기만 절의 글\n\n",
+          "order": 5,
+          "state": "OPEN",
+          "title": "3. 읽기만 절 READ-TITLE-MARK"
+        },
+        {
+          "contrast": {
+            "explanation": null,
+            "submitted_at": "2026-12-08T01:00:00Z",
+            "verdict": "SAME"
+          },
+          "id": "dd3777f7",
+          "kind": "STAGED",
+          "markdown": "## 4. 셋째 절 CHARLIE-TITLE-MARK\n\nCHARLIE-BODY-MARK 셋째 절의 글\n\n",
+          "order": 6,
+          "pre_reading_question": "PRE-CHARLIE-MARK 이 절이 푸는 문제를 내가 푼다면 어떻게 하겠는가?",
+          "prediction": {
+            "submitted_at": "2026-12-08T01:00:00Z",
+            "text": "PREDICTION-TEXT-MARK 둘로 나눠 한쪽만 기계를 만지게 하겠다"
+          },
+          "quiz": [],
+          "state": "CONTRASTED",
+          "title": "4. 셋째 절 CHARLIE-TITLE-MARK"
+        },
+        {
+          "id": "fe5389d3",
+          "kind": "READ_ONLY",
+          "markdown": "## 관련 주제 RELATED-TITLE-MARK\n\nRELATED-BODY-MARK 관련 주제의 글\n",
+          "order": 7,
+          "state": "OPEN",
+          "title": "관련 주제 RELATED-TITLE-MARK"
+        }
+      ],
+      "thinking_prompts": [
+        "내가 풀어야 한다면 가장 단순한 방법은?",
+        "그 방법은 어디서 문제가 생길까?",
+        "비슷한 문제를 어디서 봤나?"
+      ],
+      "topic": "cs/os/98-contract-sample",
+      "unavailable_reason": null
+    },
+    "success": true
+  },
+  "integrating": {
+    "data": {
+      "available": true,
+      "integration": {
+        "connecting_questions": [
+          "세 절을 이어 설명하라."
+        ],
+        "connections": [
+          {
+            "slot": 1,
+            "submitted_at": "2026-12-08T01:00:00Z",
+            "text": "세 절은 보호를 위해 모드를 나누고 인터럽트로 잇는다"
+          }
+        ],
+        "quiz": [
+          {
+            "hint_texts": [],
+            "hints_opened": 0,
+            "question": "Q8",
+            "state": "ANSWER",
+            "text": "8. 질문 8 의 글"
+          }
+        ],
+        "state": "QUIZ"
+      },
+      "sections": [
+        {
+          "id": "intro",
+          "kind": "READ_ONLY",
+          "markdown": "# 학습 표본 INTRO-TITLE-MARK\n\n머리말 INTRO-BODY-MARK\n\n",
+          "order": 0,
+          "state": "OPEN",
+          "title": ""
+        },
+        {
+          "id": "0ab55782",
+          "kind": "READ_ONLY",
+          "markdown": "## 해결하는 문제 PROBLEM-TITLE-MARK\n\nPROBLEM-BODY-MARK 이 주제가 푸는 문제의 글\n\n",
+          "order": 1,
+          "state": "OPEN",
+          "title": "해결하는 문제 PROBLEM-TITLE-MARK"
+        },
+        {
+          "contrast": {
+            "explanation": null,
+            "submitted_at": "2026-12-08T01:00:00Z",
+            "verdict": "SAME"
+          },
+          "id": "273710b0",
+          "kind": "STAGED",
+          "order": 2,
+          "pre_reading_question": "PRE-ALPHA-MARK 이 절이 푸는 문제를 내가 푼다면 어떻게 하겠는가?",
+          "prediction": {
+            "submitted_at": "2026-12-08T01:00:00Z",
+            "text": "PREDICTION-TEXT-MARK 둘로 나눠 한쪽만 기계를 만지게 하겠다"
+          },
+          "quiz": [
+            {
+              "gave_up": false,
+              "grade": "CORRECT",
+              "hint_texts": [
+                "질문 1 의 힌트 1",
+                "질문 1 의 힌트 2"
+              ],
+              "hints_opened": 2,
+              "question": "Q1",
+              "state": "DONE",
+              "text": "1. 질문 1 의 글"
+            },
+            {
+              "gave_up": true,
+              "grade": "PARTIAL",
+              "hint_texts": [],
+              "hints_opened": 0,
+              "question": "Q2",
+              "state": "DONE",
+              "text": "2. 질문 2 의 글"
+            },
+            {
+              "gave_up": false,
+              "grade": "PARTIAL",
+              "hint_texts": [],
+              "hints_opened": 0,
+              "question": "Q3",
+              "state": "DONE",
+              "text": "3. 질문 3 의 글"
+            },
+            {
+              "gave_up": false,
+              "grade": "CORRECT",
+              "hint_texts": [],
+              "hints_opened": 0,
+              "question": "Q4",
+              "state": "DONE",
+              "text": "4. 질문 4 의 글"
+            },
+            {
+              "gave_up": false,
+              "grade": "CORRECT",
+              "hint_texts": [],
+              "hints_opened": 0,
+              "question": "Q5",
+              "state": "DONE",
+              "text": "5. 질문 5 의 글"
+            },
+            {
+              "gave_up": false,
+              "grade": "CORRECT",
+              "hint_texts": [],
+              "hints_opened": 0,
+              "question": "Q6",
+              "state": "DONE",
+              "text": "6. 질문 6 의 글"
+            },
+            {
+              "gave_up": true,
+              "grade": "WRONG",
+              "hint_texts": [],
+              "hints_opened": 0,
+              "question": "Q7",
+              "state": "DONE",
+              "text": "7. 질문 7 의 글"
+            }
+          ],
+          "state": "CONTRASTED",
+          "title": "1. 첫 절 ALPHA-TITLE-MARK"
+        },
+        {
+          "id": "df5b7132",
+          "kind": "READ_ONLY",
+          "markdown": "### 1.1 첫 절 아래 ALPHA-SUB-TITLE-MARK\n\nALPHA-SUB-BODY-MARK 첫 절 아래의 글\n\n",
+          "order": 3,
+          "state": "OPEN",
+          "title": "1.1 첫 절 아래 ALPHA-SUB-TITLE-MARK"
+        },
+        {
+          "contrast": {
+            "explanation": null,
+            "submitted_at": "2026-12-08T01:00:00Z",
+            "verdict": "SAME"
+          },
+          "id": "663102d3",
+          "kind": "STAGED",
+          "order": 4,
+          "pre_reading_question": "PRE-BRAVO-MARK 이 절이 푸는 문제를 내가 푼다면 어떻게 하겠는가?",
+          "prediction": {
+            "submitted_at": "2026-12-08T01:00:00Z",
+            "text": "PREDICTION-TEXT-MARK 둘로 나눠 한쪽만 기계를 만지게 하겠다"
+          },
+          "quiz": [],
+          "state": "CONTRASTED",
+          "title": "2. 둘째 절 BRAVO-TITLE-MARK"
+        },
+        {
+          "id": "f29c0565",
+          "kind": "READ_ONLY",
+          "markdown": "## 3. 읽기만 절 READ-TITLE-MARK\n\nREAD-BODY-MARK 읽기만 절의 글\n\n",
+          "order": 5,
+          "state": "OPEN",
+          "title": "3. 읽기만 절 READ-TITLE-MARK"
+        },
+        {
+          "contrast": {
+            "explanation": null,
+            "submitted_at": "2026-12-08T01:00:00Z",
+            "verdict": "SAME"
+          },
+          "id": "dd3777f7",
+          "kind": "STAGED",
+          "order": 6,
+          "pre_reading_question": "PRE-CHARLIE-MARK 이 절이 푸는 문제를 내가 푼다면 어떻게 하겠는가?",
+          "prediction": {
+            "submitted_at": "2026-12-08T01:00:00Z",
+            "text": "PREDICTION-TEXT-MARK 둘로 나눠 한쪽만 기계를 만지게 하겠다"
+          },
+          "quiz": [],
+          "state": "CONTRASTED",
+          "title": "4. 셋째 절 CHARLIE-TITLE-MARK"
+        },
+        {
+          "id": "fe5389d3",
+          "kind": "READ_ONLY",
+          "markdown": "## 관련 주제 RELATED-TITLE-MARK\n\nRELATED-BODY-MARK 관련 주제의 글\n",
+          "order": 7,
+          "state": "OPEN",
+          "title": "관련 주제 RELATED-TITLE-MARK"
+        }
+      ],
+      "thinking_prompts": [
+        "내가 풀어야 한다면 가장 단순한 방법은?",
+        "그 방법은 어디서 문제가 생길까?",
+        "비슷한 문제를 어디서 봤나?"
+      ],
+      "topic": "cs/os/98-contract-sample",
+      "unavailable_reason": null
+    },
+    "success": true
+  },
+  "retrieving": {
+    "data": {
+      "available": true,
+      "integration": {
+        "quiz": [
+          {
+            "hint_texts": [],
+            "hints_opened": 0,
+            "question": "Q8",
+            "state": "LOCKED",
+            "text": "8. 질문 8 의 글"
+          }
+        ],
+        "state": "LOCKED"
+      },
+      "sections": [
+        {
+          "id": "intro",
+          "kind": "READ_ONLY",
+          "markdown": "# 학습 표본 INTRO-TITLE-MARK\n\n머리말 INTRO-BODY-MARK\n\n",
+          "order": 0,
+          "state": "OPEN",
+          "title": ""
+        },
+        {
+          "id": "0ab55782",
+          "kind": "READ_ONLY",
+          "markdown": "## 해결하는 문제 PROBLEM-TITLE-MARK\n\nPROBLEM-BODY-MARK 이 주제가 푸는 문제의 글\n\n",
+          "order": 1,
+          "state": "OPEN",
+          "title": "해결하는 문제 PROBLEM-TITLE-MARK"
+        },
+        {
+          "contrast": {
+            "explanation": null,
+            "submitted_at": "2026-12-08T01:00:00Z",
+            "verdict": "SAME"
+          },
+          "id": "273710b0",
+          "kind": "STAGED",
+          "order": 2,
+          "pre_reading_question": "PRE-ALPHA-MARK 이 절이 푸는 문제를 내가 푼다면 어떻게 하겠는가?",
+          "prediction": {
+            "submitted_at": "2026-12-08T01:00:00Z",
+            "text": "PREDICTION-TEXT-MARK 둘로 나눠 한쪽만 기계를 만지게 하겠다"
+          },
+          "quiz": [
+            {
+              "hint_texts": [
+                "질문 1 의 힌트 1",
+                "질문 1 의 힌트 2"
+              ],
+              "hints_opened": 2,
+              "question": "Q1",
+              "state": "ANSWER",
+              "text": "1. 질문 1 의 글"
+            },
+            {
+              "attempt_id": "00000000-0000-4000-8000-001100000002",
+              "attempt_ordinal": 1,
+              "elements": [
+                "질문 2 의 요소 1",
+                "질문 2 의 요소 2"
+              ],
+              "hint_texts": [],
+              "hints_opened": 0,
+              "question": "Q2",
+              "state": "CONFIRM",
+              "suggestion": {
+                "elements": [
+                  {
+                    "present": true,
+                    "quote": "둘로 나눠"
+                  },
+                  {
+                    "present": null,
+                    "quote": null
+                  }
+                ]
+              },
+              "text": "2. 질문 2 의 글"
+            },
+            {
+              "attempt_id": "00000000-0000-4000-8000-001100000003",
+              "attempt_ordinal": 1,
+              "elements": [
+                "질문 3 의 요소 1",
+                "질문 3 의 요소 2"
+              ],
+              "hint_texts": [],
+              "hints_opened": 0,
+              "question": "Q3",
+              "state": "CONFIRM",
+              "text": "3. 질문 3 의 글"
+            },
+            {
+              "attempt_id": "00000000-0000-4000-8000-001100000004",
+              "attempt_ordinal": 1,
+              "elements": [
+                "질문 4 의 요소 1",
+                "질문 4 의 요소 2"
+              ],
+              "hint_texts": [],
+              "hints_opened": 0,
+              "question": "Q4",
+              "state": "CONFIRM",
+              "suggestion": {
+                "manual": true
+              },
+              "text": "4. 질문 4 의 글"
+            },
+            {
+              "answer_text": "질문 5 의 정답 글이다.",
+              "elements": [
+                "질문 5 의 요소 1",
+                "질문 5 의 요소 2"
+              ],
+              "grade": "PARTIAL",
+              "hint_texts": [],
+              "hints_opened": 0,
+              "question": "Q5",
+              "state": "RETRY",
+              "text": "5. 질문 5 의 글"
+            },
+            {
+              "gave_up": false,
+              "grade": "CORRECT",
+              "hint_texts": [],
+              "hints_opened": 0,
+              "question": "Q6",
+              "state": "DONE",
+              "text": "6. 질문 6 의 글"
+            },
+            {
+              "gave_up": true,
+              "grade": "WRONG",
+              "hint_texts": [],
+              "hints_opened": 0,
+              "question": "Q7",
+              "state": "DONE",
+              "text": "7. 질문 7 의 글"
+            }
+          ],
+          "state": "QUIZ",
+          "title": "1. 첫 절 ALPHA-TITLE-MARK"
+        },
+        {
+          "kind": "READ_ONLY",
+          "order": 3,
+          "state": "LOCKED"
+        },
+        {
+          "kind": "STAGED",
+          "order": 4,
+          "state": "LOCKED"
+        },
+        {
+          "kind": "READ_ONLY",
+          "order": 5,
+          "state": "LOCKED"
+        },
+        {
+          "kind": "STAGED",
+          "order": 6,
+          "state": "LOCKED"
+        },
+        {
+          "kind": "READ_ONLY",
+          "order": 7,
+          "state": "LOCKED"
+        }
+      ],
+      "thinking_prompts": [
+        "내가 풀어야 한다면 가장 단순한 방법은?",
+        "그 방법은 어디서 문제가 생길까?",
+        "비슷한 문제를 어디서 봤나?"
+      ],
+      "topic": "cs/os/98-contract-sample",
+      "unavailable_reason": null
+    },
+    "success": true
+  }
+}

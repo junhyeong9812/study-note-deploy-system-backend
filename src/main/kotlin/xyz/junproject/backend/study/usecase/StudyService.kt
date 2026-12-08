@@ -151,6 +151,8 @@ class StudyService(
     private val grader: xyz.junproject.backend.chat.usecase.EscalatePort = UnavailableGrader,
     /** 채점 제안의 방문자 한도(S3b 고침 1 의 12 — 방문자 · 한국 날짜 하루 60) */
     private val gradingQuota: GradingQuotaPort = GradingQuotaPort.CLOSED,
+    /** 채점 제안의 점유(S3b 고침 2 의 10 — 시도마다 · 인스턴스가 둘이어도 한 번). 껍데기: 구현 워커가 쓴다 */
+    private val gradingClaim: GradingClaimPort = GradingClaimPort.NONE,
 ) : StudyChatPort {
     companion object {
         /** 공통의 "생각의 실마리"(명세 0절 — 모든 절 공통) */

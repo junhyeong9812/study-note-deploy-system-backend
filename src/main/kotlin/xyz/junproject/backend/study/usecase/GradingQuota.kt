@@ -51,6 +51,22 @@ class RedisGradingQuota(
     }
 }
 
+/**
+ * 채점 제안의 점유(S3b 고침 2 의 10) — 시도마다 한 번(Redis `SET NX` · 기한 120초 — 인스턴스가 둘이어도 Claude 를 한 번).
+ * 쥐면 참 · 다른 곳이 쥐고 있으면 거짓(제안은 409 `in_progress` 이고 Claude 를 부르지 않는다).
+ * 껍데기: 테스트가 먼저 쓴 자리 — Redis 판과 조립은 구현 워커가 쓴다
+ */
+interface GradingClaimPort {
+    fun tryClaim(attemptId: java.util.UUID): Boolean
+
+    companion object {
+        /** 점유를 두지 않는 곳 — 늘 쥔다 */
+        val NONE: GradingClaimPort = object : GradingClaimPort {
+            override fun tryClaim(attemptId: java.util.UUID): Boolean = true
+        }
+    }
+}
+
 /** 채점 제안을 물을 곳이 없음 — 늘 unavailable([StudyService] 의 기본) */
 object UnavailableGrader : EscalatePort {
     override val available: Boolean = false
