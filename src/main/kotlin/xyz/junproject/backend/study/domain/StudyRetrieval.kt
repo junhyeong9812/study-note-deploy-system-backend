@@ -67,7 +67,7 @@ data class ElementSuggestion(val present: Boolean?, val quote: String?)
 
 /**
  * 채점 제안의 프롬프트와 출력(측정 판 B — 요소마다 한 줄 `<n>. 있음 | "<구절>"` · `<n>. 없음 | -`). 재료는 질문 · 그 질문의 요소 · 학습자 답뿐이고
- * 학습자 답이 마지막 구획이다 — 그 안의 구획 표지는 전각 괄호로 무력화한다
+ * 학습자 답이 마지막 구획이다 — 그 안의 대괄호는 모두 전각으로 바꿔 구획 표지를 무력화한다(고침 2 의 11)
  */
 object GradingPrompt {
     private val MARKERS = listOf("질문", "요소", "학습자 답")
@@ -75,7 +75,10 @@ object GradingPrompt {
     const val QUOTE_MAX_CODE_POINTS = 40
     private val LINE = Regex("""^(\d+)\.\s*(있음|없음)\s*\|\s*(.*)$""")
 
-    fun neutralize(answer: String): String = MARKERS.fold(answer) { text, marker -> text.replace("[$marker]", "［$marker］") }
+    fun neutralize(answer: String): String = answer.replace('[', '［').replace(']', '］')
+
+    /** 전각 대괄호를 반각으로 — 근거 구절을 원문과 견주기 전에 */
+    private fun restoreBrackets(quote: String): String = quote.replace('［', '[').replace('］', ']')
 
     fun of(question: String, elements: List<String>, answer: String): String = buildString {
         append("너는 학습자의 답이 정답의 요소를 담고 있는지 가려내는 채점 보조다. 아래 [질문] 과 [요소] 를 읽고, 맨 끝의 [학습자 답] 이 요소마다 그 주장을 담고 있는지 판단하라.\n")
@@ -93,13 +96,14 @@ object GradingPrompt {
 
     /**
      * 출력을 요소 [count] 개의 제안으로 — 빈 줄을 뺀 줄 수가 다르거나 꼴이 아닌 줄(번호의 차례 포함)이 있으면 null(전체 manual).
-     * 있음의 구절은 [answer] 의 원문과 견준다: 양쪽의 유니코드 공백([isWhiteSpace])을 지우고 NFC 로 맞춘 부분 문자열(대소문자 구별) ·
-     * 공백을 뺀 2 ~ 40 코드 포인트 — 아니면 그 요소는 (null, null)
+     * 있음의 구절은 전각 대괄호를 반각으로 되돌려 [answer] 의 원문과 견준다: 양쪽의 유니코드 공백([isWhiteSpace])을 지운 **뒤** NFC 로 맞춘
+     * 부분 문자열(대소문자 구별) · 공백을 뺀 2 ~ 40 코드 포인트 · 구획 표지 낱말만인 구절이 아님 — 아니면 그 요소는 (null, null)
      */
     fun parse(output: String, count: Int, answer: String, isWhiteSpace: (Int) -> Boolean): List<ElementSuggestion>? {
         val lines = output.lines().map { it.trim() }.filter { it.isNotEmpty() }
         if (lines.size != count) return null
         val haystack = squeeze(answer, isWhiteSpace)
+        val markerOnly = MARKERS.map { squeeze("[$it]", isWhiteSpace) }.toSet()
         return lines.mapIndexed { index, line ->
             val match = LINE.matchEntire(line) ?: return null
             if (match.groupValues[1].toIntOrNull() != index + 1) return null
@@ -110,18 +114,18 @@ object GradingPrompt {
             } else {
                 if (rest.length < 2 || !rest.startsWith('"') || !rest.endsWith('"')) return null
                 val quote = rest.substring(1, rest.length - 1)
-                val needle = squeeze(quote, isWhiteSpace)
+                val needle = squeeze(restoreBrackets(quote), isWhiteSpace)
                 val length = needle.codePointCount(0, needle.length)
-                if (length in QUOTE_MIN_CODE_POINTS..QUOTE_MAX_CODE_POINTS && haystack.contains(needle)) ElementSuggestion(true, quote)
+                if (length in QUOTE_MIN_CODE_POINTS..QUOTE_MAX_CODE_POINTS && needle !in markerOnly && haystack.contains(needle)) ElementSuggestion(true, quote)
                 else ElementSuggestion(null, null)
             }
         }
     }
 
+    /** 공백을 지운 뒤 NFC — 지우고 나서 붙은 결합 글자까지 합친다 */
     private fun squeeze(text: String, isWhiteSpace: (Int) -> Boolean): String {
-        val normalized = Normalizer.normalize(text, Normalizer.Form.NFC)
         val builder = StringBuilder()
-        normalized.codePoints().filter { !isWhiteSpace(it) }.forEach { builder.appendCodePoint(it) }
-        return builder.toString()
+        text.codePoints().filter { !isWhiteSpace(it) }.forEach { builder.appendCodePoint(it) }
+        return Normalizer.normalize(builder, Normalizer.Form.NFC)
     }
 }

@@ -11,6 +11,7 @@ import xyz.junproject.backend.progress.usecase.StudyProgressService
 import xyz.junproject.backend.quiz.usecase.NewVisitorLimit
 import xyz.junproject.backend.shared.infra.ClaudeRunnerClient
 import xyz.junproject.backend.shared.infra.RequestLog
+import xyz.junproject.backend.study.usecase.RedisGradingClaim
 import xyz.junproject.backend.study.usecase.RedisGradingQuota
 import xyz.junproject.backend.study.usecase.StudyService
 import xyz.junproject.backend.study.usecase.UnavailableGrader
@@ -36,7 +37,8 @@ class StudyConfiguration {
         val runner = ClaudeRunnerClient(runnerUrl, runnerSecret, objectMapper, purpose = GRADING_PURPOSE)
         return StudyService(notes, studyProgressService, chosenClock, requestLog, newVisitorLimit,
             grader = if (runner.available) runner else UnavailableGrader,
-            gradingQuota = RedisGradingQuota(redis, chosenClock))
+            gradingQuota = RedisGradingQuota(redis, chosenClock),
+            gradingClaim = RedisGradingClaim(redis))
     }
 
     companion object {

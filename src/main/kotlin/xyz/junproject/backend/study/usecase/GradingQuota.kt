@@ -54,7 +54,7 @@ class RedisGradingQuota(
 /**
  * 채점 제안의 점유(S3b 고침 2 의 10) — 시도마다 한 번(Redis `SET NX` · 기한 120초 — 인스턴스가 둘이어도 Claude 를 한 번).
  * 쥐면 참 · 다른 곳이 쥐고 있으면 거짓(제안은 409 `in_progress` 이고 Claude 를 부르지 않는다).
- * 껍데기: 테스트가 먼저 쓴 자리 — Redis 판과 조립은 구현 워커가 쓴다
+ * Redis 판은 [RedisGradingClaim]
  */
 interface GradingClaimPort {
     fun tryClaim(attemptId: java.util.UUID): Boolean
@@ -65,6 +65,24 @@ interface GradingClaimPort {
             override fun tryClaim(attemptId: java.util.UUID): Boolean = true
         }
     }
+}
+
+/**
+ * Redis 의 점유 — `SET NX` `study-grading-claim:<시도 번호>` · 기한 [TIME_TO_LIVE](풀지 않는다 — 제안은 시도마다 한 번이고, 기한 안의 다시 부름은
+ * 저장된 제안을 먼저 본다). 저장소의 어떤 예외도 던지지 않고 거짓(쥐지 못함 — 409 in_progress)
+ */
+class RedisGradingClaim(private val redis: StringRedisTemplate) : GradingClaimPort {
+    companion object {
+        private const val KEY_PREFIX = "study-grading-claim:"
+        val TIME_TO_LIVE: java.time.Duration = java.time.Duration.ofSeconds(120)
+    }
+
+    override fun tryClaim(attemptId: java.util.UUID): Boolean =
+        try {
+            redis.opsForValue().setIfAbsent("$KEY_PREFIX$attemptId", "1", TIME_TO_LIVE) == true
+        } catch (_: Exception) {
+            false
+        }
 }
 
 /** 채점 제안을 물을 곳이 없음 — 늘 unavailable([StudyService] 의 기본) */
