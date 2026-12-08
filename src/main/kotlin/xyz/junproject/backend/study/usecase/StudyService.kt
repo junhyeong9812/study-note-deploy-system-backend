@@ -1297,12 +1297,15 @@ class StudyService(
     private val replayMark = ReviewRefusal(StudyRejection.ID_TAKEN, "replay")
 
     /**
-     * 그 번호의 주인으로 본 재전송 판정 — 시도 번호(`quiz_attempt`)나 포기 번호(`review_attempt.give_up_id` — 고침 2 의 3)가 이 방문자의 그 질문의 복습이면 재전송([replayMark]),
-     * 남의 · 다른 질문 · 위키 · 학습 흐름의 번호면 id_taken, 처음 보는 번호면 null
+     * 그 번호의 주인으로 본 재전송 판정 — 시도 번호(`quiz_attempt`)나 포기 번호(`review_attempt.give_up_id` — 고침 2 의 3)가 이 방문자의 그 질문의 복습이고
+     * **같은 종류의 요청**(답의 번호로 답 · 포기의 번호로 포기 — 고침 3 의 3)이면 재전송([replayMark]), 남의 · 다른 질문 · 위키 · 학습 흐름 · 다른 종류의 번호면 id_taken,
+     * 처음 보는 번호면 null. 답 전 포기는 그 시도 번호를 포기 번호로도 남겨 포기의 종류다
      */
-    private fun ownerJudgement(session: StudyRetrieveSession, visitorId: Long, attemptId: UUID, topic: String?, question: String?): ReviewRefusal? {
-        val owner = session.attemptOwner(attemptId) ?: session.reviewGiveUpOwner(attemptId) ?: return null
-        val replay = owner.visitorId == visitorId && owner.review && owner.topicPath == topic && question == "Q${owner.questionNumber}"
+    private fun ownerJudgement(session: StudyRetrieveSession, visitorId: Long, attemptId: UUID, topic: String?, question: String?, giveUp: Boolean): ReviewRefusal? {
+        val giveUpOwner = session.reviewGiveUpOwner(attemptId)
+        val owner = giveUpOwner ?: session.attemptOwner(attemptId) ?: return null
+        val sameKind = (giveUpOwner != null) == giveUp
+        val replay = sameKind && owner.visitorId == visitorId && owner.review && owner.topicPath == topic && question == "Q${owner.questionNumber}"
         return if (replay) replayMark else ReviewRefusal(StudyRejection.ID_TAKEN, "attempt id")
     }
 
@@ -1323,7 +1326,7 @@ class StudyService(
         if (knownVisitor != null) {
             val judged = try {
                 progress.inStudyLock(knownVisitor, request.topic.orEmpty()) { session ->
-                    ownerJudgement(session, knownVisitor, attemptId, request.topic, request.question)
+                    ownerJudgement(session, knownVisitor, attemptId, request.topic, request.question, request.giveUp)
                 }
             } catch (error: DataAccessException) {
                 return storageFailed(requestId, action, error)
@@ -1372,7 +1375,7 @@ class StudyService(
         val (basis, question, studyQuestion) = prepared
         val refusal = try {
             progress.inStudyLock(visitorId, topic) { session ->
-                ownerJudgement(session, visitorId, attemptId, topic, request.question)?.let { return@inStudyLock it }
+                ownerJudgement(session, visitorId, attemptId, topic, request.question, request.giveUp)?.let { return@inStudyLock it }
                 val review = session.reviewRecords(dayStart, dayEnd)
                 val slots = slotsOf(basis, review)
                 val pending = slots.pendingOf(topic, number)
@@ -1386,7 +1389,8 @@ class StudyService(
                     else -> freshJudgement(session, slots, review, question, studyQuestion, request, today, dayStart, dayEnd)
                         ?: run {
                             session.insertReviewAttempt(NewReviewAttempt(AnswerSubmission(attemptId, topic, number, text, basis.head, question.hash),
-                                request.variant, studyQuestion?.answerElements?.size, now, if (request.giveUp) Grade.WRONG else null))
+                                request.variant, studyQuestion?.answerElements?.size, now, if (request.giveUp) Grade.WRONG else null,
+                                giveUpId = if (request.giveUp) attemptId else null))
                             null
                         }
                 }

@@ -529,7 +529,8 @@ class FakeProgressRecords : ProgressRecords {
             if (attemptOwners.containsKey(submission.attemptId)) throw DuplicateKeyException("quiz_attempt key taken (fake)")
             put(visitorId, submission, attempt.submittedAt)
             undo += { attempts.remove(submission.attemptId); attemptOwners.remove(submission.attemptId) }
-            reviewAttempts[submission.attemptId] = StoredReviewAttempt(attempt.variant, attempt.submittedAt)
+            if (attempt.giveUpId != null && reviewAttempts.values.any { it.giveUpId == attempt.giveUpId }) throw DuplicateKeyException("review_attempt give_up_id taken (fake)")
+            reviewAttempts[submission.attemptId] = StoredReviewAttempt(attempt.variant, attempt.submittedAt, attempt.giveUpId)
             undo += { reviewAttempts.remove(submission.attemptId) }
             attempt.elementCount?.let { elementCount ->
                 studyAttempts[submission.attemptId] = StoredStudyAttempt(if (attempt.grade == null) StudyAttemptKind.ANSWER else StudyAttemptKind.GIVE_UP,

@@ -286,6 +286,8 @@ data class NewReviewAttempt(
     val elementCount: Int?,
     val submittedAt: Instant,
     val grade: Grade?,
+    /** 포기의 번호(S4 고침 3 의 3 — 답 전 포기는 그 시도 번호 자신을 `give_up_id` 에 남겨 번호의 종류를 안다) */
+    val giveUpId: UUID? = null,
 )
 
 /** 저장된 예측 · 대조의 갈래 — 새로 넣음 · 같은 번호의 재전송(처음 결과) · 이미 낸 절(다른 번호 — 처음 것이 그대로) */

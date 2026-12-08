@@ -1166,7 +1166,8 @@ class ProgressStore(
             insert(connection, "INSERT INTO quiz_attempt (attempt_id, visitor_id, topic_path, question_number, answer, content_sha, question_hash, submitted_at) " +
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", submission.attemptId, visitorId, submission.topicPath, submission.questionNumber, submission.answer,
                 submission.contentSha, submission.questionHash, attempt.submittedAt)
-            insert(connection, "INSERT INTO review_attempt (attempt_id, variant, submitted_at) VALUES (?, ?, ?)", submission.attemptId, attempt.variant, attempt.submittedAt)
+            insert(connection, "INSERT INTO review_attempt (attempt_id, variant, submitted_at, give_up_id) VALUES (?, ?, ?, ?)", submission.attemptId, attempt.variant,
+                attempt.submittedAt, attempt.giveUpId)
             attempt.elementCount?.let { elementCount ->
                 insert(connection, "INSERT INTO study_attempt (attempt_id, kind, round, ordinal, hints_used, study_sha, element_count, submitted_at) " +
                     "VALUES (?, ?, 'review', 1, 0, ?, ?, ?)", submission.attemptId, if (attempt.grade == null) "ANSWER" else "GIVE_UP",
