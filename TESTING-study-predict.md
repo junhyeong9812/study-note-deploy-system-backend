@@ -8,7 +8,7 @@
 | 파일 | 무엇 | 수 | 구현 전 |
 |---|---|---|---|
 | `src/test/kotlin/.../study/StudyTestBed.kt` | 표본(`StudyFixture`)과 시험대(`StudyTestBed` — 실제 `StudyController` · `StudyService` · `StudyProgressService` · `QuizController` 위에 가짜 또는 실제 저장소) | — | — |
-| `src/test/kotlin/.../study/api/StudyTopicApiTest.kt` | 주제 상태 · 상태 기계 · 열린 절의 앞쪽 연속 · 닫힌 절의 표지 · 콘텐츠 없음 · 꼴 어긋남 · 404 · 422 · 503 · 쿠키 · no-store · 판의 변화 | 17 | 빨강 16 · 초록 1(표본이 읽히는가) |
+| `src/test/kotlin/.../study/api/StudyTopicApiTest.kt` | 주제 상태 · 상태 기계 · 열린 절의 앞쪽 연속 · 닫힌 절의 표지 · 콘텐츠 없음 · 꼴 어긋남 · 404 · 422 · 503 · 쿠키 · no-store · 판의 변화(읽은 뒤 판이 바뀐 id 의 409 포함) | 18 | 빨강 17 · 초록 1(표본이 읽히는가) |
 | `src/test/kotlin/.../study/api/StudyPredictionApiTest.kt` | 예측 · 대조의 차례 · 멱등과 겹침 · 입력 422 · 404 · 하루 상한 · 새 방문자 상한 · 503 · 로그 · 퀴즈는 그대로 | 21 | 빨강 21 |
 | `src/test/kotlin/.../chat/StudyChatTest.kt` | 채팅의 단계 학습 판(`study_topic`) — 열린 절만 · Claude 프롬프트 · 고른 절 · 닫는 쪽으로 실패 · 기록의 분리 · 진행 조각 없음 · 422 · 읽기 전 질문 · 학습자의 예측 · 4,000 · 로그 | 15 | 빨강 14 · 초록 1(`study_topic` 없는 채팅은 글자까지 같다) |
 | `src/test/kotlin/.../progress/engine/StudyPredictionEngineTest.kt`(`@Tag("engine")`) | 실제 PostgreSQL — UNIQUE · CHECK · FK · CASCADE · 표 만들기 반복 · 같은 절의 동시 예측 · 같은 번호 동시 · 남의 번호(동시 · 새 방문자) · 하루 상한의 원자성(예측 · 대조) · 방문자끼리 섞이지 않음 · 줄의 칸 · 퀴즈는 그대로 | 12 | 빨강 12 |
@@ -34,7 +34,7 @@
 {"topic": "cs/os/…", "available": true, "unavailable_reason": null,
  "sections": [
    {"order": 0, "kind": "READ_ONLY", "state": "OPEN", "id": "intro", "title": "", "markdown": "…"},
-   {"order": 2, "kind": "STAGED", "state": "PREDICT", "pre_reading_question": "…"},
+   {"order": 2, "kind": "STAGED", "state": "PREDICT", "id": "…", "pre_reading_question": "…"},
    {"order": 3, "kind": "READ_ONLY", "state": "LOCKED"},
    {"order": 4, "kind": "STAGED", "state": "CONTRAST", "id": "…", "title": "…", "markdown": "…", "pre_reading_question": "…",
     "prediction": {"text": "…", "submitted_at": "…"}},
@@ -44,17 +44,16 @@
  "thinking_prompts": ["내가 풀어야 한다면 가장 단순한 방법은?", "그 방법은 어디서 문제가 생길까?", "비슷한 문제를 어디서 봤나?"]}
 ```
 - `sections` = 정리 글을 `DocumentSections.of` 로 나눈 모든 절, 그 차례(`order` 0 부터 · intro 포함). `kind` = `STAGED`(4-study.md 에 적은 절) · `READ_ONLY`. `state` 는 대문자(계약의 낱말 그대로).
-- 닫힌 절의 칸은 정확히: LOCKED = `{order, kind, state}` · PREDICT = `{order, kind, state, pre_reading_question}`(테스트가 칸의 집합을 같음으로 본다 — 다른 칸을 더하지 않는다). 닫힌 절의 `id` 는 응답의 어디에도 없다(글 전체에서 찾는다).
+- 닫힌 절의 칸은 정확히: LOCKED = `{order, kind, state}` · PREDICT = `{order, kind, state, id, pre_reading_question}`(고침 1 의 덧붙임 · 테스트가 칸의 집합을 같음으로 본다 — 다른 칸을 더하지 않는다). 잠긴 절(LOCKED)의 `id` 는 응답의 어디에도 없다(글 전체에서 찾는다).
 - 열린 절의 `id` · `title` · `markdown` 은 `DocumentSections` 의 그 절 그대로(intro 의 `title` 은 `""`). 다 열리면 `markdown` 을 이으면 정리 글.
 - `available=false` 면 `sections` 는 `[]` · `unavailable_reason` = `"no_content"`(4-study.md 없음) · `"malformed"`(읽는 도메인이 거절 — WARN 한 줄, 글자 없이).
 - 코드: 주제 경로의 꼴이 틀림(`QuizService.isTopicPath` 가 아님 · 없음) 422 `invalid_request` · 질문 파일이 없는 주제 404 `not_found` · 글 저장소의 장애 503 `content_unavailable` · 쿠키가 있고 DB 장애 503 `storage_unavailable`.
 - 읽기는 지금 판의 SHA(`currentHead`)를 한 번 얻어 그 판으로(`readFileAt`) — 장애 테스트는 `currentHeadFails` 와 판 읽기의 장애로 만든다.
 
-### `POST /api/study/predictions` — 본문 `{"prediction_id": "<uuid>", "topic": "…", "section_order": <정수>, "prediction": "…"}`
-- **`section_order`**: 닫힌 절(PREDICT 포함)에는 `id` 가 없어(고침 1) 계약의 `section_id` 를 보낼 수 없다 — 지금 PREDICT 절을 그 `order` 로 가리킨다(아래 "메인이 정할 빈 곳" 1).
+### `POST /api/study/predictions` — 본문 `{"prediction_id": "<uuid>", "topic": "…", "section_id": "…", "prediction": "…"}`
 - 응답 `data` = 갱신된 주제 상태(위 꼴) + `"already": false|true`. 저장한 응답에 `Set-Cookie: study_visitor`(새 방문자는 발급).
-- 판정의 차례(테스트가 기대하는 결과): 같은 방문자의 같은 번호 → 200 처음 결과(대조로 지나간 뒤에도 · 다시 보낸 글은 무시) · 남의 번호 → 409 `id_taken`(내용 없음 · 새 방문자였다면 방문자 줄과 새 방문자의 칸을 되돌린다) · 같은 절에 이미 예측이 있음(다른 번호) → 200 `already: true`(처음 것 그대로 · 대조까지 낸 절도) · 지금 PREDICT 가 아닌 차례(잠긴 · 읽기만 · 범위 밖 · 음수) → 409 `not_current`(새 방문자를 만들지 않는다) · 그날(한국 날짜)의 예측이 300 → 429 `daily_limit` · 새 방문자의 분당 상한 → 429 `new_visitor_rate_limited`(쿠키 · 방문자 줄 없음).
-- 입력 422 `invalid_request`: `prediction_id` 가 UUID 가 아님 · 칸이 없거나 꼴이 틀림(`section_order` 가 문자열 `"2"` 이면 거절) · 몸이 JSON 객체가 아님 · 주제 경로의 꼴 · NUL · 코드 포인트 4,001 이상(4,000 은 받는다 — 짝 글자 4,000 = UTF-16 8,000 · **몸의 상한은 그것이 드는 크기로**) · 유니코드 공백(`Character.isWhitespace` 또는 `isSpaceChar` — NBSP · U+2003 · U+3000 포함)을 뺀 코드 포인트가 10 미만.
+- 판정의 차례(테스트가 기대하는 결과): 같은 방문자의 같은 번호 → 200 처음 결과(대조로 지나간 뒤에도 · 다시 보낸 글은 무시) · 남의 번호 → 409 `id_taken`(내용 없음 · 새 방문자였다면 방문자 줄과 새 방문자의 칸을 되돌린다) · 같은 절에 이미 예측이 있음(다른 번호) → 200 `already: true`(처음 것 그대로 · 대조까지 낸 절도) · `section_id` 가 지금 PREDICT 절이 아님(잠긴 · 읽기만 · 어느 절도 아닌 id · 읽은 뒤 판이 바뀌어 사라진 id) → 409 `not_current`(새 방문자를 만들지 않는다) · 그날(한국 날짜)의 예측이 300 → 429 `daily_limit` · 새 방문자의 분당 상한 → 429 `new_visitor_rate_limited`(쿠키 · 방문자 줄 없음).
+- 입력 422 `invalid_request`: `prediction_id` 가 UUID 가 아님 · 칸이 없거나 꼴이 틀림(`section_id` 가 문자열이 아니면 거절) · 몸이 JSON 객체가 아님 · 주제 경로의 꼴 · NUL · 코드 포인트 4,001 이상(4,000 은 받는다 — 짝 글자 4,000 = UTF-16 8,000 · **몸의 상한은 그것이 드는 크기로**) · 유니코드 공백(`Character.isWhitespace` 또는 `isSpaceChar` — NBSP · U+2003 · U+3000 포함)을 뺀 코드 포인트가 10 미만.
 - 콘텐츠가 없거나 꼴이 어긋났거나 없는 주제 → 404 `not_found`.
 - DB 장애 → 503 `storage_unavailable`(새 방문자도 만들지 않는다).
 
@@ -75,7 +74,6 @@
 ### 로그 — 예측 · 대조의 설명 · 학습 채팅의 질문 · 절의 제목 · 본문 · 읽기 전 질문의 글자를 남기지 않는다(재전송 · 거절 · 새 방문자 · 꼴 어긋남의 WARN 포함).
 
 ## 계약에서 정해지지 않아 테스트가 정한 것
-- 예측의 본문이 `section_order` 로 절을 가리킨다 · 대조는 `section_id`.
 - JSON 칸 이름(`order` · `kind` · `state` · `pre_reading_question` · `prediction.text` · `contrast.verdict` · `contrast.explanation` · `already` · `thinking_prompts` · `unavailable_reason` 의 값 `no_content` · `malformed`) · 상태 · 갈래는 대문자.
 - 오류 코드 `invalid_request` · `not_found` · `not_current` · `id_taken` · `daily_limit` · `new_visitor_rate_limited`(429 — 퀴즈는 200 + `not_saved_reason` 이지만 계약이 429 라 했다) · `storage_unavailable` · `content_unavailable`.
 - 판정의 차례(같은 번호 → 남의 번호 → 이미 냄 → 지금 아님 → 하루 상한) · 쿠키 있는 GET 의 DB 장애는 503 · 하루 상한은 방문자의 모든 주제를 함께 센다(엔진의 원자성 테스트가 두 주제로 본다).

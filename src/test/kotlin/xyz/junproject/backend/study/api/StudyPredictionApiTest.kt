@@ -26,8 +26,8 @@ import java.util.UUID
 
 /**
  * 예측 `POST /api/study/predictions` · 대조 `POST /api/study/contrasts` — 명세 "조각 3a 의 계약" backend 1 · 4 · 5 · 7 · 8 과 "고침 1"
- * (멱등과 겹침 · 묶음 · 코드 · 입력 · 로그). 예측의 본문 `{prediction_id, topic, section_order, prediction}`(닫힌 절에는 id 가 없어
- * 지금 PREDICT 절을 차례로 가리킨다 — TESTING-study-predict.md) · 대조의 본문 `{contrast_id, topic, section_id, verdict, explanation}`.
+ * (멱등과 겹침 · 묶음 · 코드 · 입력 · 로그). 예측의 본문 `{prediction_id, topic, section_id, prediction}`(PREDICT 절에는 id 가 실린다 —
+ * 고침 1 의 덧붙임) · 대조의 본문 `{contrast_id, topic, section_id, verdict, explanation}`.
  * 응답은 갱신된 주제 상태(+ `already`). 실제 컨트롤러 · 서비스 위에 가짜 저장소 · 가짜 글 저장소([StudyTestBed]).
  */
 class StudyPredictionApiTest {
@@ -58,7 +58,7 @@ class StudyPredictionApiTest {
     @Test
     fun `지금이 아닌 절의 예측은 409 not_current 이고 기록되지 않으며 오류에 닫힌 절의 글이 없다`() {
         val cookie = bed.knownVisitor()
-        listOf(BRAVO.order, CHARLIE.order, 99, -1).forEach { order ->
+        listOf(BRAVO.order, CHARLIE.order, 99, -1 /* 어느 절의 id 도 아님 */).forEach { order ->
             val response = bed.predict(order, cookie)
             assertRejected(response, 409, "not_current", "차례 $order")
             bed.assertClosedHidden(bed.text(response), (2..7).toList(), (3..7).toList(), "(차례 $order 의 409)")
@@ -240,15 +240,15 @@ class StudyPredictionApiTest {
     fun `칸의 꼴이 틀리면 422 invalid_request 이다`() {
         val cookie = bed.knownVisitor()
         val bodies = listOf(
-            bed.predictionBody(ALPHA.order, predictionId = "not-a-uuid"),
-            bed.predictionBody(ALPHA.order, predictionId = null),
+            bed.predictionBody(bed.sectionIdAt(ALPHA.order), predictionId = "not-a-uuid"),
+            bed.predictionBody(bed.sectionIdAt(ALPHA.order), predictionId = null),
             bed.predictionBody(null),
-            bed.predictionBody("2"),
-            bed.predictionBody(ALPHA.order, prediction = 12345),
-            bed.predictionBody(ALPHA.order, prediction = null),
-            bed.predictionBody(ALPHA.order, topic = "../etc"),
-            bed.predictionBody(ALPHA.order, topic = "languages/kotlin/basics"),
-            bed.predictionBody(ALPHA.order, topic = null),
+            bed.predictionBody(12345),
+            bed.predictionBody(bed.sectionIdAt(ALPHA.order), prediction = 12345),
+            bed.predictionBody(bed.sectionIdAt(ALPHA.order), prediction = null),
+            bed.predictionBody(bed.sectionIdAt(ALPHA.order), topic = "../etc"),
+            bed.predictionBody(bed.sectionIdAt(ALPHA.order), topic = "languages/kotlin/basics"),
+            bed.predictionBody(bed.sectionIdAt(ALPHA.order), topic = null),
         )
         bodies.forEach { body -> assertRejected(bed.post("/api/study/predictions", body, cookie), 422, "invalid_request", "예측 $body") }
         listOf("not json", "[]", "{\"prediction_id\":").forEach { raw ->

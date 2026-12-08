@@ -122,7 +122,7 @@ class StudyChatTest {
     private fun visitor(): Cookie = fakes.knownVisitor().first
 
     private fun predict(cookie: Cookie, order: Int, text: String = StudyFixture.PREDICTION) {
-        val body = mapOf("prediction_id" to UUID.randomUUID().toString(), "topic" to TOPIC, "section_order" to order, "prediction" to text)
+        val body = mapOf("prediction_id" to UUID.randomUUID().toString(), "topic" to TOPIC, "section_id" to StudyFixture.sectionsOf(fakes.notes.current.getValue(SUMMARY_PATH))[order].id, "prediction" to text)
         val response = mockMvc.perform(MockMvcRequestBuilders.post("/api/study/predictions").contentType(MediaType.APPLICATION_JSON)
             .content(SseReading.json.writeValueAsString(body)).cookie(cookie)).andReturn().response
         assertEquals(200, response.status, "준비: 차례 $order 의 예측이 저장되지 않았다: ${response.getContentAsString(Charsets.UTF_8)}")

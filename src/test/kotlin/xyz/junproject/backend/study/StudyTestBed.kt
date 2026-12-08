@@ -251,9 +251,16 @@ class StudyTestBed(
     fun rawPost(path: String, body: String, vararg cookies: Cookie): MockHttpServletResponse =
         perform(MockMvcRequestBuilders.post(path).contentType(MediaType.APPLICATION_JSON).content(body.toByteArray(Charsets.UTF_8)).withCookies(cookies))
 
-    fun predictionBody(order: Any?, prediction: Any? = StudyFixture.PREDICTION, topic: Any? = StudyFixture.TOPIC,
+    fun predictionBody(sectionId: Any?, prediction: Any? = StudyFixture.PREDICTION, topic: Any? = StudyFixture.TOPIC,
                        predictionId: Any? = UUID.randomUUID().toString()): Map<String, Any?> =
-        linkedMapOf("prediction_id" to predictionId, "topic" to topic, "section_order" to order, "prediction" to prediction)
+        linkedMapOf("prediction_id" to predictionId, "topic" to topic, "section_id" to sectionId, "prediction" to prediction)
+
+    /**
+     * 지금 판(작업 트리)의 그 주제 정리 글에서 차례 [order] 의 절 id — 공개된 정리 글을 나눠 알 수 있다(잠긴 절을 겨냥하는 테스트도 이것으로).
+     * 그 차례가 없으면 어느 절의 id 도 아닌 `deadbeef`
+     */
+    fun sectionIdAt(order: Int, topic: String = StudyFixture.TOPIC): String =
+        notes.current["$topic/2-summary.md"]?.let { DocumentSections.of(it).getOrNull(order)?.id } ?: "deadbeef"
 
     fun contrastBody(sectionId: Any?, verdict: Any? = "DIFFERENT", explanation: Any? = StudyFixture.EXPLANATION, topic: Any? = StudyFixture.TOPIC,
                      contrastId: Any? = UUID.randomUUID().toString()): Map<String, Any?> =
@@ -261,7 +268,7 @@ class StudyTestBed(
 
     fun predict(order: Int, vararg cookies: Cookie, prediction: String = StudyFixture.PREDICTION, topic: String = StudyFixture.TOPIC,
                 predictionId: UUID = UUID.randomUUID()): MockHttpServletResponse =
-        post("/api/study/predictions", predictionBody(order, prediction, topic, predictionId.toString()), *cookies)
+        post("/api/study/predictions", predictionBody(sectionIdAt(order, topic), prediction, topic, predictionId.toString()), *cookies)
 
     fun contrast(sectionId: String, vararg cookies: Cookie, verdict: String = "DIFFERENT", explanation: String? = StudyFixture.EXPLANATION,
                  topic: String = StudyFixture.TOPIC, contrastId: UUID = UUID.randomUUID()): MockHttpServletResponse =
@@ -322,8 +329,8 @@ class StudyTestBed(
             ?.substringAfter("=")?.substringBefore(";")?.takeIf { it.isNotEmpty() }?.let { Cookie(VISITOR_COOKIE, it) }
 
     /**
-     * 닫힌 절의 표지가 [raw](응답의 글 전체 · 로그 등)에 없다 — 차례 [closedOrders] 의 제목 표지 · 본문 표지 · 절 id.
-     * [lockedOrders](PREDICT 가 아닌 닫힌 절)는 읽기 전 질문의 표지도 없다.
+     * 닫힌 절의 표지가 [raw](응답의 글 전체 · 로그 등)에 없다 — 차례 [closedOrders] 의 제목 표지 · 본문 표지.
+     * [lockedOrders](PREDICT 가 아닌 닫힌 절)는 절 id 와 읽기 전 질문의 표지도 없다(PREDICT 에는 id · 읽기 전 질문이 실린다).
      * 그린 위장을 막는다: 표지가 원래 정리 글에 실제로 있는지 먼저 본다.
      */
     fun assertClosedHidden(raw: String, closedOrders: Collection<Int>, lockedOrders: Collection<Int> = closedOrders, what: String = "") {
@@ -333,7 +340,9 @@ class StudyTestBed(
             val marks = listOf(part.titleMark, part.bodyMark)
             marks.forEach { mark -> assertTrue(StudyFixture.SUMMARY.contains(mark), "준비: 정리 글에 $mark 가 없다") }
             marks.forEach { mark -> assertFalse(raw.contains(mark), "$what 닫힌 절(차례 $order)의 $mark 가 실렸다: ${raw.take(2_000)}") }
-            assertFalse(raw.contains(sections[order].id), "$what 닫힌 절(차례 $order)의 id ${sections[order].id} 가 실렸다: ${raw.take(2_000)}")
+            if (order in lockedOrders) {
+                assertFalse(raw.contains(sections[order].id), "$what 잠긴 절(차례 $order)의 id ${sections[order].id} 가 실렸다: ${raw.take(2_000)}")
+            }
             if (order in lockedOrders && part.staged) {
                 assertTrue(StudyFixture.STUDY.contains(part.preMark), "준비: 학습 콘텐츠에 ${part.preMark} 가 없다")
                 assertFalse(raw.contains(part.preMark), "$what 잠긴 절(차례 $order)의 읽기 전 질문이 실렸다: ${raw.take(2_000)}")

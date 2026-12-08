@@ -28,8 +28,8 @@ import xyz.junproject.backend.study.domain.StudyContentReading
 /**
  * 단계 학습의 주제 상태 `GET /api/study/topic` — 명세 "조각 3a 의 계약" backend 2 · 8 과 "고침 1"(열린 절과 닫힌 절 · 차례 · 판의 변화 ·
  * API 는 셋 · 코드 · 캐시). 상태 기계: 네 단계 절 LOCKED → PREDICT → CONTRAST → CONTRASTED · 읽기만 절은 LOCKED → OPEN.
- * 열린 절(CONTRAST · CONTRASTED · OPEN)에만 `id` · `title` · `markdown` · 닫힌 절(LOCKED · PREDICT)은 `order` · `kind` · `state`
- * (PREDICT 는 + `pre_reading_question`)만. 열린 절은 늘 정리 글 차례(`DocumentSections.of`)의 앞쪽 연속.
+ * 열린 절(CONTRAST · CONTRASTED · OPEN)에만 `title` · `markdown` · 닫힌 절(LOCKED · PREDICT)은 `order` · `kind` · `state`
+ * (PREDICT 는 + `id` · `pre_reading_question` — 고침 1 의 덧붙임)만. 열린 절은 늘 정리 글 차례(`DocumentSections.of`)의 앞쪽 연속.
  * 실제 컨트롤러 · 서비스 위에 가짜 저장소 · 가짜 글 저장소([StudyTestBed]) — HTTP 로만 본다.
  */
 class StudyTopicApiTest {
@@ -100,7 +100,7 @@ class StudyTopicApiTest {
     }
 
     @Test
-    fun `열린 절에는 id 제목 글이 정리 글 그대로 실리고 닫힌 절에는 차례 갈래 상태만 있으며 PREDICT 에는 읽기 전 질문만 더해진다`() {
+    fun `열린 절에는 id 제목 글이 정리 글 그대로 실리고 잠긴 절에는 차례 갈래 상태만 있으며 PREDICT 에는 id 와 읽기 전 질문만 더해진다`() {
         val data = bed.data(bed.topic(TOPIC))
         val sections = StudyFixture.sectionsOf()
         listOf(0, 1).forEach { order ->
@@ -109,7 +109,8 @@ class StudyTopicApiTest {
             assertEquals(sections[order].title, section["title"], "차례 $order 의 제목")
             assertEquals(sections[order].markdown, section["markdown"], "차례 $order 의 글이 정리 글의 그 절 그대로가 아니다")
         }
-        assertEquals(setOf("order", "kind", "state", "pre_reading_question"), bed.sectionAt(data, ALPHA.order).keys, "PREDICT 절의 칸")
+        assertEquals(setOf("order", "kind", "state", "id", "pre_reading_question"), bed.sectionAt(data, ALPHA.order).keys, "PREDICT 절의 칸")
+        assertEquals(sections[ALPHA.order].id, bed.sectionAt(data, ALPHA.order)["id"], "PREDICT 절의 id 가 정리 글의 절 id 가 아니다")
         assertEquals(StudyFixture.preReadingOf(ALPHA), bed.sectionAt(data, ALPHA.order)["pre_reading_question"], "읽기 전 질문")
         (3..7).forEach { order -> assertEquals(setOf("order", "kind", "state"), bed.sectionAt(data, order).keys, "잠긴 절(차례 $order)의 칸") }
     }
@@ -326,6 +327,21 @@ class StudyTopicApiTest {
             "뒤 절의 옛 예측이 차례가 와도 쓰이지 않았다")
         @Suppress("UNCHECKED_CAST")
         assertEquals(bravoPrediction, (bed.sectionAt(data, 5)["prediction"] as Map<String, Any?>)["text"])
+    }
+
+    @Test
+    fun `읽은 뒤 판이 바뀌어 그 id 가 지금 절이 아니면 예측은 409 not_current 이고 다른 절에 붙지 않는다`() {
+        val cookie = bed.knownVisitor()
+        val alphaId = bed.idAt(bed.data(bed.topic(TOPIC, cookie)), ALPHA.order)
+        val files = StudyFixture.topicFiles(TOPIC)
+        bed.commit("b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7", files.mapValues { (_, text) -> renamed(text) })
+        val response = bed.post("/api/study/predictions", bed.predictionBody(alphaId), cookie)
+        assertEquals(409, response.status, bed.text(response))
+        assertEquals("not_current", bed.errorCode(response))
+        assertFalse(bed.text(response).contains("NEWALPHA-TITLE-MARK"), "오류에 새 판의 닫힌 절 제목이 실렸다")
+        val data = bed.data(bed.topic(TOPIC, cookie))
+        assertEquals(initial, bed.states(data), "옛 id 의 예측이 새 판의 절에 붙었다")
+        assertNotEquals(alphaId, bed.idAt(data, ALPHA.order), "준비: 제목이 바뀌었는데 id 가 같다")
     }
 
     @Test
