@@ -16,7 +16,13 @@ import xyz.junproject.backend.progress.infra.ProgressStore
 import xyz.junproject.backend.study.ReviewFixture
 import xyz.junproject.backend.study.ReviewFixture.PLAIN_TOPIC
 import xyz.junproject.backend.study.ReviewFixture.STAGED_TOPIC
+import xyz.junproject.backend.study.ReviewFixture.december
 import xyz.junproject.backend.study.ReviewFixture.november
+import xyz.junproject.backend.study.RetrieveFixture
+import xyz.junproject.backend.study.answer
+import xyz.junproject.backend.study.confirm
+import xyz.junproject.backend.study.hint
+import xyz.junproject.backend.study.visitorAtAlphaQuiz
 import xyz.junproject.backend.study.StudyTestBed
 import xyz.junproject.backend.study.answerItem
 import xyz.junproject.backend.study.dueToday
@@ -29,6 +35,7 @@ import xyz.junproject.backend.study.seedCorrectOn
 import xyz.junproject.backend.study.todayData
 import xyz.junproject.backend.study.visitorIdOf
 import xyz.junproject.backend.study.wikiStatus
+import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
@@ -172,5 +179,60 @@ class ReviewEngineTest {
         assertTrue(responses.all { it.status == 200 || it.status == 409 }, "동시 답의 응답: ${responses.map { it.status }}")
         assertEquals(20, count("SELECT count(DISTINCT a.question_number) FROM review_attempt r JOIN quiz_attempt a USING (attempt_id)"),
             "오늘 시작한 문제가 상한을 넘었다")
+    }
+
+    // ── ASSISTED 는 learn 만(고침 1 의 7) ──────────────────────
+
+    @Test
+    fun `학습 흐름에서 힌트를 쓰고 맞힌 질문은 1일 단계이고 다음 날 복습에서 도움 없이 맞히면 3일 단계로 오른다`() {
+        StudyTestBed(records = store, start = december(7)).use { dayBefore ->
+            dayBefore.installReview()
+            val cookie = dayBefore.visitorAtAlphaQuiz()
+            assertEquals(200, dayBefore.hint("Q1", RetrieveFixture.draft(1), cookie).status, "준비: 힌트")
+            val learnId = UUID.randomUUID()
+            assertEquals(200, dayBefore.answer("Q1", cookie, attemptId = learnId).status, "준비: 학습 답")
+            assertEquals(200, dayBefore.confirm(learnId, List(RetrieveFixture.ELEMENT_COUNTS.getValue(1)) { true }, cookie).status, "준비: 확정")
+            assertEquals(1, count("SELECT count(*) FROM study_attempt WHERE attempt_id = ? AND round = 'learn' AND hints_used > 0", learnId), "준비: 힌트를 쓴 학습 시도")
+            assertEquals("ONE_DAY", dayBefore.wikiStatus(cookie, RetrieveFixture.TOPIC, 1)?.get("stage"), "학습 흐름의 힌트 맞음은 도움 받은 맞음 — 1일 단계")
+            assertEquals("2026-12-08", dayBefore.wikiStatus(cookie, RetrieveFixture.TOPIC, 1)?.get("next_review_on"))
+
+            dayBefore.clock.advance(Duration.ofDays(1))                     // 12-08 — 1일 단계의 복습일
+            dayBefore.finishReview(cookie, RetrieveFixture.TOPIC, "Q1")
+            assertEquals("THREE_DAYS", dayBefore.wikiStatus(cookie, RetrieveFixture.TOPIC, 1)?.get("stage"),
+                "복습에서 도움 없이 맞혔는데 학습 흐름의 힌트 때문에 도움 받은 맞음으로 셌다")
+        }
+    }
+
+    @Test
+    fun `학습 흐름에서 RETRY 인 질문을 다음 날 복습에서 도움 없이 맞히면 3일 단계로 오른다`() {
+        StudyTestBed(records = store, start = december(7)).use { dayBefore ->
+            dayBefore.installReview()
+            val cookie = dayBefore.visitorAtAlphaQuiz()
+            val learnId = UUID.randomUUID()
+            assertEquals(200, dayBefore.answer("Q1", cookie, attemptId = learnId).status, "준비: 학습 답")
+            assertEquals(200, dayBefore.confirm(learnId, List(RetrieveFixture.ELEMENT_COUNTS.getValue(1)) { false }, cookie).status, "준비: 확정(틀림 → RETRY)")
+            assertEquals(1, count("SELECT count(*) FROM study_attempt WHERE attempt_id = ? AND round = 'learn' AND ordinal = 1", learnId), "준비: 첫 학습 시도")
+
+            dayBefore.clock.advance(Duration.ofDays(1))
+            dayBefore.finishReview(cookie, RetrieveFixture.TOPIC, "Q1")
+            assertEquals("THREE_DAYS", dayBefore.wikiStatus(cookie, RetrieveFixture.TOPIC, 1)?.get("stage"))
+        }
+    }
+
+    @Test
+    fun `도움을 받았는가는 round learn 의 학습 시도만 보고 review 의 줄에 힌트 표시가 있어도 도움 받은 맞음이 아니다`() {
+        // 지금의 쓰기 길은 복습 시도를 ordinal 1 · hints_used 0 으로 넣어 HTTP 로는 이 규칙이 드러나지 않는다 —
+        // 읽기 규칙(ASSISTED)이 round 를 보는지를 표의 줄로 직접 고정한다
+        val cookie = bed.knownVisitor()
+        bed.dueToday(cookie, STAGED_TOPIC, 1)
+        val reviewId = UUID.randomUUID()
+        assertEquals(200, bed.answerItem(reviewItem(bed.todayData(cookie), STAGED_TOPIC, "Q1"), cookie, attemptId = reviewId).status)
+        assertEquals(200, bed.reviewConfirm(reviewId, listOf(true, true, true), cookie).status)
+        assertEquals("THREE_DAYS", bed.wikiStatus(cookie, STAGED_TOPIC, 1)?.get("stage"), "준비: 복습의 맞음")
+
+        assertEquals(1, jdbc.update("UPDATE study_attempt SET hints_used = 2, ordinal = 2 WHERE attempt_id = ? AND round = 'review'", reviewId),
+            "준비: round review 의 학습 시도 줄")
+        assertEquals("THREE_DAYS", bed.wikiStatus(cookie, STAGED_TOPIC, 1)?.get("stage"), "review 의 줄을 도움 받은 시도로 셌다")
+        assertEquals("2026-12-11", bed.wikiStatus(cookie, STAGED_TOPIC, 1)?.get("next_review_on"))
     }
 }
