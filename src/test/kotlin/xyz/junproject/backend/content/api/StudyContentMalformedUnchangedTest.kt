@@ -34,8 +34,8 @@ class StudyContentMalformedUnchangedTest {
         val SUMMARY = "# 커널과 사용자 모드\n\n머리말\n\n## 1. 두 모드\n\n두 모드 본문\n\n### 정리\n\n첫 정리\n\n## 2. 모드 전환\n\n전환 본문\n"
         val QUESTIONS = "# 질문\n\n## 질문\n\n1. 커널 모드는 왜 있는가?\n"
         val ANSWERS = "## 정답\n\n### 1. 보호\n\n지킨다.\n"
-        /** 꼴이 어긋난 콘텐츠 — 없는 절 · 없는 번호 · 힌트 둘 · 통합 없음 · 닫히지 않은 울타리 */
-        val MALFORMED_STUDY = "# 학습\n\n## 절\n\n### 없는 절\n- 퀴즈: 99\n\n## 힌트\n\n### 99\n1. 하나\n2. 둘\n\n```\n### 닫히지 않은 울타리\n"
+        /** 꼴이 어긋난 콘텐츠 — 옛 꼴의 이름 · 없는 절 · 없는 번호 · 힌트 둘 · 통합 없음 · 닫히지 않은 울타리 */
+        val MALFORMED_STUDY = "# $TOPIC — 학습\n\n## 절\n\n### 없는 절\n- 퀴즈: 99, Q99\n\n## 힌트\n\n### 99\n1. 하나\n2. 둘\n\n```\n### 닫히지 않은 울타리\n"
     }
 
     @Autowired private lateinit var context: WebApplicationContext

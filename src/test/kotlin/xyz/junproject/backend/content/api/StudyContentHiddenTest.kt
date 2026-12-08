@@ -118,7 +118,11 @@ class StudyContentHiddenTest {
     fun prepare() {
         repoDir.mkdirs()
         PUBLIC.forEach { path -> write(path, "# public $path\n\n## 질문\n\n1. 무엇인가?\n") }
-        HIDDEN.forEach { path -> write(path, "# 학습\n\n## 절\n\n### 1. 개요\n- 읽기 전 질문: $STUDY_SECRET\n") }
+        HIDDEN.forEach { path ->
+            write(path, "# ${path.substringBeforeLast("/", "")} — 학습\n\n## 절\n\n### 1. 개요\n- 읽기 전 질문: $STUDY_SECRET\n\n" +
+                "## 힌트\n\n### Q1\n1. $STUDY_SECRET 힌트 1\n2. 힌트 2\n3. 힌트 3\n\n## 정답의 요소\n\n### Q1\n- 요소 1.\n- 요소 2.\n\n" +
+                "## 바꾼 질문\n\n### Q1\n- 바꾼 질문 — 답: $STUDY_SECRET\n\n## 통합\n- 연결 쓰기: 잇기.\n- 퀴즈: Q1\n")
+        }
         SIMILAR.forEach { path -> write(path, "# similar $path\n") }
         recentFile.writeText(
             commitOutput(COMMIT_ONLY_STUDY, "study only", listOf("A", "$TOPIC/4-study.md")) +
