@@ -12,6 +12,11 @@ enum class SectionKind { STAGED, READ_ONLY }
  */
 enum class SectionState(val open: Boolean) {
     LOCKED(false), PREDICT(false), CONTRAST(true), QUIZ(true), CONTRASTED(true), OPEN(true),
+    /**
+     * 오늘의 복습이 남아 잠긴 새 절(S4 — 조각 4 의 계약 backend 4 · 고침 1 의 10) — 이 계산([StudySectionStates])은 내지 않는다. 응답을 만들 때 PREDICT 를
+     * 이것으로 바꾼다(`id` 만 싣는다 — 읽기 전 질문도 없다)
+     */
+    REVIEW_LOCKED(false),
 }
 
 /** 정리 글의 차례 [order] 의 절과 그 상태 — [staged] 는 네 단계 절일 때 학습 콘텐츠의 그 절(읽기 전 질문) */

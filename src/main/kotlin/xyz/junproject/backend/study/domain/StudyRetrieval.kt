@@ -70,7 +70,9 @@ data class ElementSuggestion(val present: Boolean?, val quote: String?)
  * 학습자 답이 마지막 구획이다 — 그 안의 대괄호는 모두 전각으로 바꿔 구획 표지를 무력화한다(고침 2 의 11)
  */
 object GradingPrompt {
-    private val MARKERS = listOf("질문", "요소", "학습자 답")
+    private val MARKERS = listOf("질문", "원래 질문", "요소", "학습자 답")
+    /** 복습의 바꾼 질문으로 낸 답의 제안에 넣는 줄(S4 — 조각 4 의 계약 backend 5) */
+    const val ORIGINAL_ELEMENTS_RULE = "기준표는 원래 질문의 요소다. 학습자는 위의 [질문](원래 질문을 바꿔 쓴 것)에 답했다 — 요소마다 그 주장을 담았는지로만 판단하라."
     const val QUOTE_MIN_CODE_POINTS = 2
     const val QUOTE_MAX_CODE_POINTS = 40
     private val LINE = Regex("""^(\d+)\.\s*(있음|없음)\s*\|\s*(.*)$""")
@@ -80,7 +82,15 @@ object GradingPrompt {
     /** 전각 대괄호를 반각으로 — 근거 구절을 원문과 견주기 전에 */
     private fun restoreBrackets(quote: String): String = quote.replace('［', '[').replace('］', ']')
 
-    fun of(question: String, elements: List<String>, answer: String): String = buildString {
+    fun of(question: String, elements: List<String>, answer: String): String = build(question, null, elements, answer)
+
+    /**
+     * 복습의 제안(S4) — [shown] = 학습자에게 보인 질문(바꾼 질문) · [original] = 원래 질문 · [elements] = 원래 질문의 요소. 정답 글 · 바꾼 질문의 답 ·
+     * 다른 바꾼 질문 · 힌트는 넣지 않는다
+     */
+    fun ofReview(shown: String, original: String, elements: List<String>, answer: String): String = build(shown, original, elements, answer)
+
+    private fun build(question: String, original: String?, elements: List<String>, answer: String): String = buildString {
         append("너는 학습자의 답이 정답의 요소를 담고 있는지 가려내는 채점 보조다. 아래 [질문] 과 [요소] 를 읽고, 맨 끝의 [학습자 답] 이 요소마다 그 주장을 담고 있는지 판단하라.\n")
         append("규칙:\n")
         append("- 학습자 답에 실제로 쓰인 내용만 근거로 삼는다. 쓰이지 않은 것을 짐작해 채우지 않는다.\n")
@@ -89,6 +99,7 @@ object GradingPrompt {
         append("- 출력은 요소 번호의 차례대로 요소마다 한 줄, 다른 글 없이 다음 꼴만 쓴다:\n")
         append("<번호>. 있음 | \"<학습자 답의 구절>\"\n<번호>. 없음 | -\n\n")
         append("[질문]\n").append(question.trim()).append("\n\n")
+        original?.let { append("[원래 질문]\n").append(it.trim()).append("\n").append(ORIGINAL_ELEMENTS_RULE).append("\n\n") }
         append("[요소]\n")
         elements.forEachIndexed { index, element -> append(index + 1).append(". ").append(element.trim()).append('\n') }
         append("\n[학습자 답]\n").append(neutralize(answer)).append('\n')
