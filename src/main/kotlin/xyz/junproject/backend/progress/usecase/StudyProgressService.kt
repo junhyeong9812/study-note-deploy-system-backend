@@ -35,6 +35,8 @@ sealed interface SubmitOutcome {
 sealed interface GradeOutcome {
     data class Graded(val attempt: StoredAttempt) : GradeOutcome
     data object AttemptNotFound : GradeOutcome
+    /** 학습 흐름(S3b)의 시도 — 채점은 확정(`POST /api/study/confirmations`)으로만(고침 1 의 2) */
+    data object StudyAttempt : GradeOutcome
     data object VisitorUnknown : GradeOutcome
     data object StorageUnavailable : GradeOutcome
 }
@@ -144,6 +146,10 @@ class StudyProgressService(
         /** 방문자 하나가 한국 날짜 하루에 내는 예측 · 대조(모든 주제를 함께 센다)의 상한 — 갈래마다 따로 */
         const val DAILY_PREDICTION_LIMIT = 300
         const val DAILY_CONTRAST_LIMIT = 300
+        /** 인출(S3b)의 하루 상한 — 힌트 칸 · 확정한 학습 시도 · 연결 쓰기의 줄(답 · 포기는 [DAILY_ATTEMPT_LIMIT] 을 위키와 함께 쓴다) */
+        const val DAILY_HINT_LIMIT = 300
+        const val DAILY_CONFIRMATION_LIMIT = 300
+        const val DAILY_CONNECTION_LIMIT = 300
     }
 
     private fun today() = ReviewSchedule.dateOf(clock.instant())
@@ -327,7 +333,7 @@ class StudyProgressService(
         readFor(requestId, presentedToken, "list study records") { visitor -> VisitorStudyRecords(visitor.id, records.studyRecordsOf(visitor.id, topicPath)) }
 
     /** 그날(한국 날짜)의 시작과 끝 */
-    private fun dayOf(now: Instant): Pair<Instant, Instant> {
+    fun dayOf(now: Instant): Pair<Instant, Instant> {
         val today = ReviewSchedule.dateOf(now)
         return today.atStartOfDay(ReviewSchedule.ZONE).toInstant() to today.plusDays(1).atStartOfDay(ReviewSchedule.ZONE).toInstant()
     }
@@ -419,6 +425,12 @@ class StudyProgressService(
             return StudyWriteOutcome.StorageUnavailable
         }
     }
+
+    /** 이 방문자의 그 학습 시도(S3b) — 방문자는 [identify] 로 이미 찾은 것. DataAccessException 은 부르는 쪽이 503 으로 */
+    fun studyAttemptOf(visitorId: Long, attemptId: UUID): StudyAttemptRecord? = records.studyAttemptOf(visitorId, attemptId)
+
+    /** 인출(S3b)의 쓰기 묶음([ProgressRecords.inStudyLock]) — 판정은 부르는 쪽이 잠금 아래의 기록으로. DataAccessException 은 부르는 쪽이 503 으로 */
+    fun <T> inStudyLock(visitorId: Long, topicPath: String, work: (StudyRetrieveSession) -> T): T = records.inStudyLock(visitorId, topicPath, work)
 
     /** 방문자의 시도 목록(낸 시각 차례) — 쿠키 없음 · 모르는 토큰은 빈 목록이고 방문자를 만들지 않는다. DB 오류는 결과로(명세 15) */
     fun attempts(requestId: String, presentedToken: String?): AttemptsOutcome {
@@ -537,6 +549,10 @@ class StudyProgressService(
             VisitorLookup.Unavailable -> return GradeOutcome.StorageUnavailable
         }
         return try {
+            if (records.studyAttemptOf(visitor.id, attemptId) != null) {
+                requestLog.log(requestId, "progress grade rejected(study attempt)", "warning")
+                return GradeOutcome.StudyAttempt
+            }
             val graded = records.recordGrade(visitor.id, attemptId, grade, clock.instant())
                 ?: return GradeOutcome.AttemptNotFound
             requestLog.log(requestId, "progress graded topic=${graded.topicPath} question=${graded.questionNumber} grade=${graded.grade}")

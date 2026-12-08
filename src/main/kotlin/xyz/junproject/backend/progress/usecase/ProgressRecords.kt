@@ -43,9 +43,11 @@ data class AttemptSummary(
     val submittedAt: Instant,
     val grade: Grade?,
     val gradedAt: Instant?,
+    /** 학습 흐름에서 도움을 받은 시도인가(S3b 고침 1 의 16 — 힌트를 씀 · 포기 · 둘째 시도). 위키의 시도는 늘 거짓 */
+    val assisted: Boolean = false,
 ) {
     /** 복습 단계 계산([xyz.junproject.backend.progress.domain.ReviewSchedule.progressOf])에 넘기는 꼴 */
-    fun reviewed(): ReviewedAttempt = ReviewedAttempt(submittedAt, grade)
+    fun reviewed(): ReviewedAttempt = ReviewedAttempt(submittedAt, grade, assisted)
 }
 
 /**
@@ -116,11 +118,104 @@ data class StudyContrast(
     val submittedAt: Instant,
 )
 
-/** 한 방문자 · 한 주제의 예측과 대조 — 절의 상태는 이것과 지금 판의 글로 계산한다 */
-data class StudyTopicRecords(val predictions: List<StudyPrediction>, val contrasts: List<StudyContrast>) {
+/**
+ * 한 방문자 · 한 주제의 학습 기록 — 절의 상태는 이것과 지금 판의 글로 계산한다.
+ * 예측 · 대조(S3a)와 인출의 기록(S3b — 힌트 · 학습 시도 · 요소 확인 · 연결 쓰기). 인출의 기록은 학습 흐름(`round = 'learn'`)의 것만
+ */
+data class StudyTopicRecords(
+    val predictions: List<StudyPrediction>,
+    val contrasts: List<StudyContrast>,
+    val hints: List<StudyHint> = emptyList(),
+    val attempts: List<StudyAttemptRecord> = emptyList(),
+    val checks: List<StudyElementCheck> = emptyList(),
+    val connections: List<StudyConnection> = emptyList(),
+) {
     companion object {
         val EMPTY = StudyTopicRecords(emptyList(), emptyList())
     }
+}
+
+// ── 인출(S3b)의 기록 ───────────────────────────────────────
+
+/** 학습 시도의 갈래 — 답 · 포기(표에는 이름 그대로) */
+enum class StudyAttemptKind { ANSWER, GIVE_UP }
+
+/**
+ * 학습 흐름의 시도 하나(`study_attempt` + 그 `quiz_attempt` · `quiz_grade`). [answer] 는 학습자의 글(로그에 남기지 않는다) ·
+ * [studySha] 는 그 시도가 읽은 글 저장소의 판(확정은 그 판의 요소로) · [elementCount] 는 그때 그 질문의 요소 수(옛 판을 읽지 못할 때 견준다 — 없으면 null)
+ */
+data class StudyAttemptRecord(
+    val attemptId: UUID,
+    val topicPath: String,
+    val questionNumber: Int,
+    val answer: String,
+    val kind: StudyAttemptKind,
+    val ordinal: Int,
+    val hintsUsed: Int,
+    val studySha: String,
+    val elementCount: Int?,
+    val submittedAt: Instant,
+    val grade: Grade?,
+    val gradedAt: Instant?,
+)
+
+/** 연 힌트 한 칸 — [draft] 는 그 칸을 열 때 쓴 초안(학습자의 글) */
+data class StudyHint(val hintId: UUID, val topicPath: String, val questionNumber: Int, val slot: Int, val draft: String, val openedAt: Instant)
+
+/** 요소 확인을 낸 쪽 — 표에는 [word] */
+enum class ElementCheckSource(val word: String) { CLAUDE("claude"), LEARNER("learner") }
+
+/**
+ * 요소 하나의 확인 — Claude 의 제안 또는 학습자의 확정. [elementNo] 0 은 표지 줄이다:
+ * Claude 쪽은 제안의 실패(present 없음) · 학습자 쪽은 RETRY 에서의 포기(그 첫 시도에 — 새 시도 줄 없이 끝낸다)
+ */
+data class StudyElementCheck(
+    val attemptId: UUID,
+    val source: ElementCheckSource,
+    val elementNo: Int,
+    val present: Boolean?,
+    val quote: String?,
+    val createdAt: Instant,
+)
+
+/** 통합의 연결 쓰기 한 칸 */
+data class StudyConnection(val connectionId: UUID, val topicPath: String, val slot: Int, val text: String, val submittedAt: Instant)
+
+/** 그 번호의 줄의 주인 — 방문자 · 주제 · 질문 번호(연결 쓰기는 null) · 학습 흐름의 시도인가(시도 번호만 — 위키의 시도는 거짓) */
+data class StudyRowOwner(val visitorId: Long, val topicPath: String, val questionNumber: Int?, val study: Boolean = true)
+
+/** 하루 상한을 세는 것 — 힌트 칸 · 시도(위키 · 학습 함께 — `quiz_attempt`) · 확정한 학습 시도 · 연결 쓰기의 줄 */
+enum class StudyDailyCount { HINTS, ATTEMPTS, CONFIRMATIONS, CONNECTIONS }
+
+/** 넣을 학습 시도 — `quiz_attempt`([submission]) + `study_attempt` 를 함께. [grade] 가 있으면 `quiz_grade` 도(포기의 틀림) */
+data class NewStudyAttempt(
+    val submission: AnswerSubmission,
+    val kind: StudyAttemptKind,
+    val ordinal: Int,
+    val hintsUsed: Int,
+    val elementCount: Int,
+    val submittedAt: Instant,
+    val grade: Grade?,
+)
+
+/**
+ * 인출(S3b)의 쓰기 묶음 하나 — 방문자 줄을 잠근(FOR UPDATE) 트랜잭션 안의 읽기 · 넣기. 같은 방문자의 인출 쓰기는 여기서 한 줄로 선다.
+ * 판정(지금 상태 · 하루 상한)은 부르는 쪽이 이것으로 읽어 한다. 넣기만 한다(고치거나 지우는 SQL 이 없다) — 예외면 묶음 전체가 되돌려진다
+ */
+interface StudyRetrieveSession {
+    /** 잠금 아래에서 읽은 그 주제의 기록(넣은 뒤에 다시 부르면 넣은 것까지) */
+    fun records(): StudyTopicRecords
+    fun attemptOwner(attemptId: UUID): StudyRowOwner?
+    fun hintOwner(hintId: UUID): StudyRowOwner?
+    fun connectionOwner(connectionId: UUID): StudyRowOwner?
+    /** 이 방문자가 [dayStart, dayEnd) 에 남긴 수 */
+    fun count(what: StudyDailyCount, dayStart: Instant, dayEnd: Instant): Int
+    fun insertHint(hint: StudyHint)
+    fun insertAttempt(attempt: NewStudyAttempt)
+    /** 요소 확인 줄들 — 같은 (시도, 쪽, 번호)가 이미 있으면 그 줄은 넣지 않는다(처음 것이 남는다). 넣은 줄의 수 */
+    fun insertChecks(checks: List<StudyElementCheck>): Int
+    fun insertGrade(attemptId: UUID, grade: Grade, gradedAt: Instant)
+    fun insertConnections(connections: List<StudyConnection>)
 }
 
 /** 저장된 예측 · 대조의 갈래 — 새로 넣음 · 같은 번호의 재전송(처음 결과) · 이미 낸 절(다른 번호 — 처음 것이 그대로) */
@@ -143,6 +238,8 @@ sealed interface StudyWrite {
 /**
  * 방문자 · 시도 · 채점 · 읽음 표시의 저장소. DB 오류는 예외(스프링의 DataAccessException)로 던진다 — "없음"과 "확인 불가"를 가른다.
  * 시도와 채점 · 읽음 표시는 덧붙이기만 한다(어느 줄도 고치지 않는다 — 지워지는 것은 방문자의 삭제에 딸려서뿐).
+ * 학습 흐름의 확정 전 시도(`study_attempt` 에 있고 채점이 없는 시도 — S3b 고침 1 의 3)는 시도를 읽는 모든 길(상태 · 복습 · 다시 보기 · 끝냄 · 히스토리)에서 빠진다.
+ * 세는 길(하루 상한 · 지울 수)과 시도 하나의 조회([findAttempt] · [recordGrade])는 그대로 본다. 학습 흐름의 시도는 [AttemptSummary.assisted] 를 싣는다.
  */
 interface ProgressRecords {
     /** 표 만들기 — 여러 번 · 두 자리가 동시에 돌아도 안전하다 */
@@ -239,4 +336,15 @@ interface ProgressRecords {
     /** 대조를 덧붙인다 — [recordPrediction] 과 같은 묶음 · 같은 차례([isCurrent] 는 "그 절이 지금 CONTRAST 인가" · 상한은 그날의 대조 수) */
     fun recordContrast(visitorId: Long, contrast: StudyContrast, isCurrent: (StudyTopicRecords) -> Boolean,
                        dayStart: Instant, dayEnd: Instant, dailyLimit: Int): StudyWrite
+    /**
+     * 이 방문자의 그 학습 시도(S3b) — 없거나 남의 것이거나 위키의 시도면 null.
+     * 기본(인출의 기록을 두지 않는 저장소): 학습 시도가 없다
+     */
+    fun studyAttemptOf(visitorId: Long, attemptId: UUID): StudyAttemptRecord? = null
+    /**
+     * 인출(S3b)의 쓰기 묶음 — 방문자 줄을 잠근 트랜잭션에서 [work] 를 돈다([StudyRetrieveSession]). 방문자 줄이 없으면(그 사이 지워짐) DataAccessException.
+     * 기본(인출의 기록을 두지 않는 저장소): 쓸 수 없음(DataAccessException — 학습 API 는 503)
+     */
+    fun <T> inStudyLock(visitorId: Long, topicPath: String, work: (StudyRetrieveSession) -> T): T =
+        throw org.springframework.dao.DataAccessResourceFailureException("this progress store keeps no study retrieve records")
 }
