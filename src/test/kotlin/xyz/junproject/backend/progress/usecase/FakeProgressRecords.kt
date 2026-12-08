@@ -17,6 +17,11 @@ data class StoredReadingMark(val markId: Long, val visitorId: Long, val topicPat
  */
 class FakeProgressRecords : ProgressRecords {
     val failing = mutableSetOf<String>()
+    /**
+     * 참이면 모든 함수가 DB 오류로 실패한다 — 함수 이름에 기대지 않고 "DB 를 쓸 수 없음"을 만든다(단계 학습 S3a 의 테스트).
+     * 새로 더하는 함수도 [call] 을 먼저 부른다(그래야 이 값과 [failing] 이 듣는다)
+     */
+    @Volatile var failingAll = false
     val calls = mutableListOf<String>()
     val visitorsByHash = linkedMapOf<String, Visitor>()
     val attemptOwners = linkedMapOf<UUID, Long>()
@@ -30,7 +35,7 @@ class FakeProgressRecords : ProgressRecords {
 
     private fun call(name: String) {
         calls += name
-        if (name in failing) throw DataAccessResourceFailureException("connection refused (fake)")
+        if (failingAll || name in failing) throw DataAccessResourceFailureException("connection refused (fake)")
     }
 
     override fun createSchema() = call("createSchema")
