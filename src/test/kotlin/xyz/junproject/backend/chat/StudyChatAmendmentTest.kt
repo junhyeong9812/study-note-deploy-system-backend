@@ -177,7 +177,7 @@ class StudyChatAmendmentTest {
     fun `학습 채팅의 기록 키는 그 주제의 정리 글과 학습 콘텐츠를 이은 글의 sha256 앞 8자를 판으로 단다`() {
         assertDone(chat(question = "KEY-QUESTION-MARK 처음 물은 것"), "학습 채팅")
         val key = StudyFixture.studyHistoryKey(SESSION, TOPIC, StudyFixture.SUMMARY, fakes.notes.current.getValue(STUDY_PATH))
-        assertTrue(Regex("^chat:$SESSION:study:${Regex.escape(TOPIC)}/[0-9a-f]{8}$").matches(key), "준비: 키 꼴 $key")
+        assertTrue(Regex("^chat:$SESSION:study:${Regex.escape(TOPIC)}/[0-9a-f]{8}/anon$").matches(key), "준비: 키 꼴 $key")
         assertEquals(2, fakes.redis.lists[key]?.size, "기록이 판의 키($key)에 없다: ${fakes.redis.lists.keys}")
         assertFalse(fakes.redis.lists.containsKey("chat:$SESSION:study:$TOPIC/"), "판 없는 옛 키에 썼다")
     }
@@ -222,12 +222,12 @@ class StudyChatAmendmentTest {
                 val longPre = "PRE-LONG-MARK " + "질".repeat(preLength)
                 val staged = StudyFixture.PARTS.filter { it.staged }.map { it.title to (if (it == BRAVO) longPre else StudyFixture.preReadingOf(it)) }
                 SectionTestFakes.install(StudyFixture.allFiles() + (STUDY_PATH to StudyFixture.studyMarkdown(TOPIC, staged)))
-                val cookie = fakes.knownVisitor().first
+                val (cookie, known) = fakes.knownVisitor()
                 val alphaId = StudyFixture.sectionsOf()[ALPHA.order].id
                 val prediction = "PRED-KEEP-MARK " + "예".repeat(970) + " PRED-END-MARK"
                 predict(cookie, alphaId, prediction)
                 contrast(cookie, alphaId)                     // ALPHA 는 열린 절 · BRAVO 가 지금 절(PREDICT)
-                if (withHistory) fakes.redis.lists[StudyFixture.studyHistoryKey(SESSION, TOPIC, StudyFixture.SUMMARY, fakes.notes.current.getValue(STUDY_PATH))] =
+                if (withHistory) fakes.redis.lists[StudyFixture.studyHistoryKey(SESSION, TOPIC, StudyFixture.SUMMARY, fakes.notes.current.getValue(STUDY_PATH), known.id.toString())] =
                     Collections.synchronizedList((1..10).map { SectionTestFakes.historyItem(if (it % 2 == 1) "user" else "assistant", "H$it " + "나".repeat(800)) }.toMutableList())
 
                 assertDone(chat(cookie, question = question, sectionId = alphaId), what)

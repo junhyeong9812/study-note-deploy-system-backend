@@ -15,6 +15,7 @@
 
 | `src/test/kotlin/.../study/api/StudyAmendmentApiTest.kt` | 고침 2 의 2(같은 id 의 처음 결과 · 다른 주제 · 다른 절의 id_taken) · 3(공백 · 제어 글자 · 서로게이트) · 7(WARN 한 줄) · 하루 상한의 한국 날짜 경계 | 8 | 고침 2 아래 |
 | `src/test/kotlin/.../chat/StudyChatAmendmentTest.kt` | 고침 2 의 1(판마다의 기록 키) · 4(예측을 잘라 싣기) · Claude 프롬프트의 학습자의 예측 · 기록 읽기에 두 칸이 같이 올 때 · 닫는 쪽 실패의 intro 만(시범 콘텐츠 리소스 `src/test/resources/study/10-paging-and-tlb/`) | 6 | 고침 2 아래 |
+| `src/test/kotlin/.../chat/StudyChatHistoryVisitorTest.kt` | 고침 3 의 1(방문자마다의 기록 키 · anon · 물러선 상태의 기록 없음 · 판이 없으면 기록 없음 · 위키 키에 쓰지 않음) · 예측의 앞 1,000(MB1) | 6 | 고침 3 아래 |
 
 바꾼 테스트 지원(기존 파일): `FakeProgressRecords.failingAll`(참이면 모든 함수가 DB 오류 — 새 함수도 `call(이름)` 을 먼저 부른다) · `TopicAgentFakes.reset` 이 그것을 거짓으로.
 
@@ -83,6 +84,12 @@
 - 고른 열린 절의 예측은 잘라서라도 싣는다(`(예측이 길어 뒤는 싣지 못했다)`) · 차례 = 예측 → 읽기 전 질문 · 메시지 ≤ 4,000.
 - `available=false` 의 GET 은 WARN 한 줄.
 - 받아들인 한계(테스트 없음 — 고침 2 의 5): 쿠키 없는 첫 예측을 여러 탭에서 동시에 내면 방문자 · 기록이 탭마다 생긴다(퀴즈의 첫 답과 같은 관례).
+
+## 고침 3(듀얼 리뷰 루프 2회차 뒤) — 테스트가 기대하는 것
+- 학습 채팅의 기록 키 = `chat:{session}:study:{topic}/{판}/{방문자}`(`StudyFixture.studyHistoryKey`) — 방문자 = 상태를 계산한 방문자의 번호(`study_visitor.id` 의 10진) · 쿠키 없음 · 모르는 토큰 · 지운 방문자 = `anon`. 기록 GET 도 요청의 방문자 쿠키로 같은 키를 읽는다.
+- 물러선 상태(꼴 어긋남 · 질문 파일 없음 · 학습 콘텐츠 읽기 장애 · DB 실패)에서는 기록을 싣지도(로컬 · 단추 · 자동 넘김) 쓰지도 않고 기록 GET 은 `messages: []`.
+- 학습 콘텐츠가 없거나 정리 글을 읽지 못하면 판이 없다 — 기록 GET 은 빈 목록 · 채팅은 어느 키(위키의 `…/2-summary.md` 키 포함)에도 쓰지 않는다.
+- 고른 열린 절의 예측은 몫에 다 들어도 앞 1,000 코드 포인트까지 · 넘으면 자름 표지 · 1,000 이하는 표지 없이 다.
 
 ## 계약에서 정해지지 않아 테스트가 정한 것
 - JSON 칸 이름(`order` · `kind` · `state` · `pre_reading_question` · `prediction.text` · `contrast.verdict` · `contrast.explanation` · `already` · `thinking_prompts` · `unavailable_reason` 의 값 `no_content` · `malformed`) · 상태 · 갈래는 대문자.

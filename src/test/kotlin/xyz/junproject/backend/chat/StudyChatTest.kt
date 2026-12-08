@@ -116,8 +116,8 @@ class StudyChatTest {
             .andReturn().response
 
     /** 지금 판(작업 트리의 정리 글 + 학습 콘텐츠)의 학습 채팅 기록 키 — 고침 2 의 1 */
-    private fun studyKey(): String = StudyFixture.studyHistoryKey(SESSION, TOPIC, fakes.notes.current.getValue(SUMMARY_PATH),
-        fakes.notes.current.getValue("$TOPIC/4-study.md"))
+    private fun studyKey(visitor: String = StudyFixture.ANONYMOUS): String = StudyFixture.studyHistoryKey(SESSION, TOPIC,
+        fakes.notes.current.getValue(SUMMARY_PATH), fakes.notes.current.getValue("$TOPIC/4-study.md"), visitor)
 
     private fun lastSystem(): String = systemOf(SectionTestFakes.lastMessages())
     private fun lastAll(): String = SectionTestFakes.lastMessages().joinToString("\n") { it["content"].orEmpty() }
@@ -399,12 +399,12 @@ class StudyChatTest {
     fun `학습 채팅의 메시지는 긴 절 긴 예측 긴 질문 긴 기록의 어느 조합에서도 4000 코드 포인트 이하이고 지시와 질문이 남는다`() {
         val longSummary = StudyFixture.SUMMARY.replace("ALPHA-BODY-MARK 첫 절의 글", "ALPHA-BODY-MARK 첫 절의 글\n" + "다".repeat(5_000))
         SectionTestFakes.install(StudyFixture.allFiles() + (SUMMARY_PATH to longSummary))
-        val cookie = visitor()
+        val (cookie, known) = fakes.knownVisitor()
         predict(cookie, ALPHA.order, "PRED-HEAD-MARK " + "예".repeat(3_900))
         val alphaId = StudyFixture.sectionsOf(longSummary)[ALPHA.order].id
         for (question in listOf(QUESTION, "q".repeat(2_000))) for (withHistory in listOf(false, true)) for (chosen in listOf(null, alphaId)) {
             fakes.redis.clear()
-            if (withHistory) fakes.redis.lists[studyKey()] = Collections.synchronizedList((1..10).map { number ->
+            if (withHistory) fakes.redis.lists[studyKey(known.id.toString())] = Collections.synchronizedList((1..10).map { number ->
                 SectionTestFakes.historyItem(if (number % 2 == 1) "user" else "assistant", "H$number-" + "나".repeat(1_500))
             }.toMutableList())
             val what = "질문 ${question.length} · 기록 $withHistory · 절 ${chosen != null}"
