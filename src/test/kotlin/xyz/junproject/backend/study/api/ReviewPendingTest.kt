@@ -195,30 +195,53 @@ class ReviewPendingTest {
 
     // ── 4: 잠금 안에서 다시 판정 ──────────────────────────────
 
+    /**
+     * 같은 준비(복습일인 plain Q1 하나)의 다른 시험대에서 [request] 가 잠금을 몇 번 쥐는지 센다 — 끼워 넣기는 그 마지막(쓰기의 잠금) 직전에.
+     * 앞의 잠금(재전송 확인 등) 앞에 끼우면 그 뒤의 잠금 밖 목록이 이미 바뀐 채점을 보아 잠금 안의 판정을 증명하지 못한다
+     */
+    private fun writeLockOrdinal(request: StudyTestBed.(Cookie, Map<String, Any?>) -> Unit): Int = StudyTestBed().use { dry ->
+        dry.installReview()
+        val cookie = dry.knownVisitor()
+        dry.dueToday(cookie, PLAIN_TOPIC, 1)
+        val item = reviewItem(dry.todayData(cookie), PLAIN_TOPIC, "Q1")
+        val before = dry.fake.studyLockCount
+        dry.request(cookie, item)
+        (dry.fake.studyLockCount - before).also { check(it >= 1) { "준비: 요청이 방문자 잠금(inStudyLock)을 쥐지 않았다" } }
+    }
+
+    /** 그 요청의 쓰기 잠금 직전에 위키에서 맞힌다(3일 단계 · 다음 12-11) — 끼워 넣기 전 목록 읽기는 모두 복습일로 본다 */
+    private fun interleaveWikiCorrect(cookie: Cookie, lockOrdinal: Int): () -> Boolean {
+        var done = false
+        bed.fake.interleaveBeforeStudyLock(lockOrdinal) {
+            bed.seedAttempt(cookie, PLAIN_TOPIC, 1, bed.clock.instant(), Grade.CORRECT)
+            done = true
+        }
+        return { done }
+    }
+
     @Test
     fun `목록을 받은 뒤 위키 채점으로 복습일이 아니게 된 질문의 답은 잠금 안에서 409 not_in_today 이다`() {
+        val ordinal = writeLockOrdinal { cookie, item -> assertEquals(200, answerItem(item, cookie).status, "준비: 끼우지 않은 답") }
         val cookie = bed.knownVisitor()
         bed.dueToday(cookie, PLAIN_TOPIC, 1)
         val item = itemOf(cookie, PLAIN_TOPIC, "Q1")
-        var interleaved = false
-        bed.fake.beforeStudyLock = {                                         // 잠금 밖 판정과 잠금 사이 — 위키에서 맞혀 3일 단계(다음 12-11)
-            bed.seedAttempt(cookie, PLAIN_TOPIC, 1, bed.clock.instant(), Grade.CORRECT)
-            interleaved = true
-        }
+        val interleaved = interleaveWikiCorrect(cookie, ordinal)
         val response = bed.answerItem(item, cookie)
+        assertTrue(interleaved(), "준비: 쓰기의 잠금 직전에 끼우지 못했다")
         assertEquals(409, response.status, bed.text(response))
         assertEquals("not_in_today", bed.errorCode(response))
-        assertTrue(interleaved, "준비: 답이 방문자 잠금([inStudyLock])을 쥐지 않았다")
         assertEquals(2, bed.fake.attempts.values.count { it.topicPath == PLAIN_TOPIC && it.questionNumber == 1 }, "복습 시도가 저장됐다")
     }
 
     @Test
     fun `목록을 받은 뒤 위키 채점으로 복습일이 아니게 된 질문의 포기도 409 not_in_today 이다`() {
+        val ordinal = writeLockOrdinal { cookie, item -> assertEquals(200, reviewGiveUp(item, cookie).status, "준비: 끼우지 않은 포기") }
         val cookie = bed.knownVisitor()
         bed.dueToday(cookie, PLAIN_TOPIC, 1)
         val item = itemOf(cookie, PLAIN_TOPIC, "Q1")
-        bed.fake.beforeStudyLock = { bed.seedAttempt(cookie, PLAIN_TOPIC, 1, bed.clock.instant(), Grade.CORRECT) }
+        val interleaved = interleaveWikiCorrect(cookie, ordinal)
         val response = bed.reviewGiveUp(item, cookie)
+        assertTrue(interleaved(), "준비: 쓰기의 잠금 직전에 끼우지 못했다")
         assertEquals(409, response.status, bed.text(response))
         assertEquals("not_in_today", bed.errorCode(response))
         assertEquals("THREE_DAYS", bed.wikiStatus(cookie, PLAIN_TOPIC, 1)?.get("stage"), "포기가 위키의 맞음을 덮었다")

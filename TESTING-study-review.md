@@ -52,7 +52,7 @@
 ### 고침 2(테스트 `ReviewPendingTest` · `ReviewModeTest` · 표본)
 - `give_up_only` 항목 = `topic` · `question` · `question_hash`(대기 시도의 해시) · `text`(지금 판의 원래 질문 글) · `variant`(대기 시도의 값) · `mode` · `stage` · `next_review_on` · `state`(CONFIRM | GRADE) · `attempt_id` · `give_up_only: true`. 요소 · 제안 · 정답 글 · 바꾼 질문의 답은 없다.
 - DONE 끼리의 차례 = `next_review_on` 오름차순 · 익힘(날짜 없음)은 맨 끝(표본).
-- 잠금 안 다시 판정은 가짜의 `FakeProgressRecords.beforeStudyLock`(다음 `inStudyLock` 이 잠금을 쥐기 직전에 한 번)으로 위키 채점을 끼워 넣어 본다.
+- 잠금 안 다시 판정은 가짜의 `FakeProgressRecords.interleaveBeforeStudyLock(n)`(n 번째 `inStudyLock` 직전에 한 번 — n 은 같은 요청을 다른 시험대에서 돌려 센 마지막 잠금 = 쓰기의 잠금)으로 위키 채점을 끼워 넣어 본다.
 - "요소가 0개" = 그 질문의 `## 정답의 요소` 가 비어 학습 콘텐츠가 검사를 통과하지 못하는 경우(검사를 통과한 콘텐츠의 요소는 2 ~ 6).
 
 ## 계약에서 정해지지 않아 테스트가 정한 것

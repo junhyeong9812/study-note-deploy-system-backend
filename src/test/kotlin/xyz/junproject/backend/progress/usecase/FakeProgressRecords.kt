@@ -411,15 +411,31 @@ class FakeProgressRecords : ProgressRecords {
     }
 
     /**
-     * 다음 [inStudyLock] 이 잠금을 쥐기 직전에 한 번 부른다(그 뒤 비운다) — 잠금 밖에서 읽은 것과 잠금 사이에 다른 쓰기(위키 채점 등)를 끼워 넣는다
-     * (S4 고침 2 의 4: 잠금 안에서 다시 판정)
+     * 잠금 밖에서 읽은 것과 잠금 사이에 다른 쓰기(위키 채점 등)를 끼워 넣는다(S4 고침 2 의 4: 잠금 안에서 다시 판정).
+     * [interleaveBeforeStudyLock] 뒤 [inStudyLock] 을 센다 — [lockOrdinal] 번째 잠금을 쥐기 직전에 [work] 를 한 번 부른다.
+     * 한 요청이 잠금을 여러 번 쥐면(재전송 확인 · 쓰기) 쓰기의 잠금 = 그 요청의 마지막 잠금이다 — 몇 번인지는 [studyLockCount] 로 미리 센다
      */
-    @Volatile var beforeStudyLock: (() -> Unit)? = null
+    private var lockCountdown = 0
+    @Volatile private var interleaved: (() -> Unit)? = null
+    /** 지금까지 [inStudyLock] 을 부른 수 */
+    val studyLockCount: Int get() = calls.count { it == "inStudyLock" }
+
+    fun interleaveBeforeStudyLock(lockOrdinal: Int, work: () -> Unit) {
+        require(lockOrdinal >= 1)
+        synchronized(this) { lockCountdown = lockOrdinal; interleaved = work }
+    }
+
+    private fun interleaveIfDue() {
+        val work = synchronized(this) {
+            if (interleaved == null) null else if (--lockCountdown == 0) interleaved.also { interleaved = null } else null
+        }
+        work?.invoke()
+    }
 
     /** 방문자 줄 잠금 대신 [studyPredictions] 의 잠금 하나(S3a 의 쓰기와 같은 줄에 선다). [work] 가 실패하면 그 묶음에서 넣은 것을 모두 되돌린다 */
     override fun <T> inStudyLock(visitorId: Long, topicPath: String, work: (StudyRetrieveSession) -> T): T {
         call("inStudyLock")
-        beforeStudyLock?.also { beforeStudyLock = null }?.invoke()
+        interleaveIfDue()
         return synchronized(studyPredictions) {
             if (visitorsByHash.values.none { it.id == visitorId }) throw DataAccessResourceFailureException("visitor gone (fake)")
             val session = FakeStudySession(visitorId, topicPath)
