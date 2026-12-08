@@ -545,6 +545,43 @@ class StudyRetrieveFlowTest {
         assertEquals(listOf(firstText), connections.map { it["text"] }, "다른 번호의 연결 쓰기가 처음 글을 바꿨다")
     }
 
+    // ── 고침 3 의 5 · 7 ───────────────────────────────────
+
+    @Test
+    fun `확정이 content_changed 인 CONFIRM 에서는 포기를 받아 틀림의 DONE 이 된다`() {
+        val cookie = bed.visitorAtAlphaQuiz()
+        val attemptId = UUID.randomUUID()
+        bed.answer("Q1", cookie, attemptId = attemptId)
+        val attemptSha = bed.notes.head
+        bed.commit("6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b", mapOf("$TOPIC/4-study.md" to RetrieveFixture.study(elementTag = "-V3", q1Elements = 2)))
+        bed.notes.forget(attemptSha)
+        assertEquals("content_changed", bed.errorCode(bed.confirm(attemptId, listOf(true, true), cookie)), "준비: 확정이 content_changed 가 아니다")
+        val gaveUp = bed.giveUp("Q1", cookie)
+        assertEquals(200, gaveUp.status, "확정할 수 없는 CONFIRM 에서 포기를 받지 않았다(빠져나갈 길이 없다): ${bed.text(gaveUp)}")
+        val question = q1(data(gaveUp))
+        assertEquals("DONE", question["state"])
+        assertEquals("WRONG", question["grade"])
+        assertEquals(true, question["gave_up"])
+    }
+
+    @Test
+    fun `인출 중인 범위의 DONE 질문에는 힌트 글도 없고 범위의 인출이 끝나면 다시 실린다`() {
+        bed.install(RetrieveFixture.allFiles() + RetrieveFixture.files(twoQuestionsTopic, twoQuestionsStudy()))
+        val cookie = bed.knownVisitor()
+        bed.predictAndContrast(ALPHA.order, cookie, twoQuestionsTopic)
+        assertEquals(200, bed.hint("Q1", RetrieveFixture.draft(1), cookie, topic = twoQuestionsTopic).status, "준비: Q1 의 힌트")
+        bed.passQuestion("Q1", cookie, twoQuestionsTopic)
+        val retrieving = bed.retrieveTopic(cookie, twoQuestionsTopic)
+        val doneQ1 = bed.questionOf(data(retrieving), ALPHA.order, "Q1")
+        assertEquals("DONE", doneQ1["state"], "준비")
+        assertFalse(doneQ1.containsKey("hint_texts"), "인출 중인 절의 DONE 질문에 힌트 글이 있다: $doneQ1")
+        assertFalse(bed.text(retrieving).contains("HINT-Q1-1-MARK"), "인출 중인 절의 DONE 질문의 힌트 글이 실렸다")
+
+        bed.passQuestion("Q3", cookie, twoQuestionsTopic)
+        val after = bed.questionOf(data(bed.retrieveTopic(cookie, twoQuestionsTopic)), ALPHA.order, "Q1")
+        assertEquals(listOf(RetrieveFixture.hintText(1, 1)), after["hint_texts"], "절의 인출이 끝났는데 힌트 글이 돌아오지 않았다")
+    }
+
     // ── 새 질문 N(고침 1 의 17) ─────────────────────────
 
     @Test

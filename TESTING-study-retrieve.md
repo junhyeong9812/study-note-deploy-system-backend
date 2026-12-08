@@ -1,6 +1,6 @@
 # 단계 학습의 인출 → 통합(S3b) — 테스트
 
-명세: study-note 저장소 `docs/cross-cutting/plans/2026-12-07/section-study-process/requirement-spec.md` 의 "조각 3b 의 계약 (S3b)" · "고침 1" · "고침 2"(뒤의 것이 이긴다). S3a(TESTING-study-predict.md) 위에 쌓는다.
+명세: study-note 저장소 `docs/cross-cutting/plans/2026-12-07/section-study-process/requirement-spec.md` 의 "조각 3b 의 계약 (S3b)" · "고침 1" · "고침 2" · "고침 3"(뒤의 것이 이긴다). S3a(TESTING-study-predict.md) 위에 쌓는다.
 테스트는 구현보다 먼저 썼다(3b 의 구현은 없다 — main 은 컴파일만 되는 껍데기). 아래 "기대하는 꼴"은 계약에 없던 것을 테스트가 정한 것이다. 구현은 이 꼴을 따른다.
 
 ## 테스트
@@ -87,6 +87,14 @@
 - 제안의 차례: CONFIRM 이 아니면 Claude · 방문자 한도 모두 쓰지 않는다 → 러너가 없으면(`grader.available = false`) 한도를 쓰지 않고 manual → 방문자 한도 → 점유(`GradingClaimPort.tryClaim(attemptId)` — 거짓이면 409 `in_progress` 이고 Claude 를 부르지 않는다) → Claude. 한도에 걸린 것도 실패로 저장해 다음 날에도 manual 이다.
 - 표지 무력화: 학습자 답의 `[` · `]` 를 모두 전각 `［` · `］` 로 바꿔 싣는다. 근거 구절은 전각을 반각으로 되돌려 견준다. 견줌은 유니코드 공백을 지운 **뒤** NFC 다. 표지 낱말(`[질문]` · `[요소]` · `[학습자 답]`)만인 구절은 받지 않는다(표지 낱말에 다른 글이 붙은 구절은 받는다).
 - 껍데기: `study/usecase/GradingQuota.kt` 의 `GradingClaimPort`(`tryClaim(attemptId: UUID): Boolean` · 기본 `NONE` = 늘 쥔다)와 `StudyService` 생성자의 마지막 `gradingClaim`. Redis 판(`SET NX` · 기한 120초)과 조립은 구현이 쓴다.
+
+## 고침 3(구현 리뷰 루프 2 의 판정)
+- 인출 국면의 기록 키는 가린 범위마다 다르다 — 키에 `retrieve:<가린 절 id 를 정렬해 이은 것의 짧은 해시>`. 절 C 인출 중의 대화는 통합 인출 때 기록 GET · 모델 문맥에 없다(테스트는 `retrieve:` 가 든 키가 범위마다 하나씩인지만 본다 — 해시의 꼴은 보지 않는다).
+- 제안의 차례: CONFIRM → 저장된 제안 → 러너 → **점유** → 점유 뒤 다시 잠금 아래에서 아직 CONFIRM 이고 저장된 제안이 없는지 → **방문자 한도**(점유를 쥔 쪽만) → Claude. 점유를 못 쥔 탭은 한도를 쓰지 않는다. 다른 탭이 한도에 걸려도 성공한 제안이 manual 로 가려지지 않는다(claude 요소 줄이 있으면 표지 줄을 넣지 않고, 화면은 요소 줄을 앞세운다). 점유 뒤 이미 확정된 시도는 한도 · Claude 를 쓰지 않는다.
+- 포트의 장애: `GradingAccess { GRANTED, REFUSED, UNAVAILABLE }` · `GradingQuotaPort.use(visitorId)` · `GradingClaimPort.claim(attemptId)`. UNAVAILABLE 이면 표지 줄 없이 503 `unavailable` · `error.manual: true` 이고, 풀리면 다시 부를 수 있다. 점유의 장애에서는 한도를 쓰지 않는다. 껍데기: 두 함수의 기본은 옛 `tryUse` · `tryClaim` 을 GRANTED · REFUSED 로 옮길 뿐이다 — 구현이 Redis 판에서 장애를 가르고 이 함수들을 부른다.
+- 확정이 409 `content_changed` 인 CONFIRM 은 포기를 받는다(DONE · WRONG · `gave_up`). 그 밖의 CONFIRM 의 포기는 지금처럼 409.
+- 괄호: 근거 구절과 원문 모두 전각 괄호를 반각으로 맞춘 뒤 견준다(원문의 `［메모］` 를 `［메모］` 로도 `[메모]` 로도 인용할 수 있다).
+- 가리는 범위의 DONE 에는 `hint_texts` 도 없다(`elements` · `answer_text` 와 함께). 표본 JSON 도 그렇게 고쳤다.
 
 ## 계약에서 정해지지 않아 테스트가 정한 것
 - 위 JSON 칸의 이름: `quiz` · `text` · `hints_opened` · `hint_texts` · `attempt_ordinal` · `answer_text` · `gave_up` · `suggestion.elements[].present/quote` · `suggestion.manual` · `integration.state` 의 낱말 `CONNECT` 등.

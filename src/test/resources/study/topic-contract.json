@@ -288,10 +288,6 @@
             {
               "gave_up": false,
               "grade": "CORRECT",
-              "hint_texts": [
-                "질문 1 의 힌트 1",
-                "질문 1 의 힌트 2"
-              ],
               "hints_opened": 2,
               "question": "Q1",
               "state": "DONE",
@@ -300,7 +296,6 @@
             {
               "gave_up": true,
               "grade": "PARTIAL",
-              "hint_texts": [],
               "hints_opened": 0,
               "question": "Q2",
               "state": "DONE",
@@ -309,7 +304,6 @@
             {
               "gave_up": false,
               "grade": "PARTIAL",
-              "hint_texts": [],
               "hints_opened": 0,
               "question": "Q3",
               "state": "DONE",
@@ -318,7 +312,6 @@
             {
               "gave_up": false,
               "grade": "CORRECT",
-              "hint_texts": [],
               "hints_opened": 0,
               "question": "Q4",
               "state": "DONE",
@@ -327,7 +320,6 @@
             {
               "gave_up": false,
               "grade": "CORRECT",
-              "hint_texts": [],
               "hints_opened": 0,
               "question": "Q5",
               "state": "DONE",
@@ -336,7 +328,6 @@
             {
               "gave_up": false,
               "grade": "CORRECT",
-              "hint_texts": [],
               "hints_opened": 0,
               "question": "Q6",
               "state": "DONE",
@@ -345,7 +336,6 @@
             {
               "gave_up": true,
               "grade": "WRONG",
-              "hint_texts": [],
               "hints_opened": 0,
               "question": "Q7",
               "state": "DONE",
@@ -553,7 +543,6 @@
             {
               "gave_up": false,
               "grade": "CORRECT",
-              "hint_texts": [],
               "hints_opened": 0,
               "question": "Q6",
               "state": "DONE",
@@ -562,7 +551,6 @@
             {
               "gave_up": true,
               "grade": "WRONG",
-              "hint_texts": [],
               "hints_opened": 0,
               "question": "Q7",
               "state": "DONE",

@@ -157,4 +157,48 @@ class StudyChatRetrieveTest {
         assertTrue(afterChat.contains("BEFORE-RETRIEVE-MARK"), "인출 뒤의 모델 문맥에 옛 기록이 없다")
         assertFalse(afterChat.contains("DURING-RETRIEVE-MARK"), "인출 뒤의 모델 문맥에 인출 중의 대화가 실렸다")
     }
+
+    // ── 고침 3 의 1: 인출 국면의 키는 가린 범위마다 ─────
+
+    private fun predictAndContrast(cookie: Cookie, order: Int) {
+        val id = StudyFixture.sectionsOf()[order].id
+        assertEquals(200, post("/api/study/predictions", mapOf("prediction_id" to UUID.randomUUID().toString(), "topic" to TOPIC, "section_id" to id,
+            "prediction" to StudyFixture.PREDICTION), cookie), "준비: 차례 $order 예측")
+        assertEquals(200, post("/api/study/contrasts", mapOf("contrast_id" to UUID.randomUUID().toString(), "topic" to TOPIC, "section_id" to id,
+            "verdict" to "SAME", "explanation" to null), cookie), "준비: 차례 $order 대조")
+    }
+
+    private fun pass(cookie: Cookie, question: String, elements: Int) {
+        val attemptId = UUID.randomUUID()
+        assertEquals(200, post("/api/study/answers", mapOf("attempt_id" to attemptId.toString(), "topic" to TOPIC, "question" to question,
+            "answer" to RetrieveFixture.ANSWER_TEXT), cookie), "준비: $question 의 답")
+        assertEquals(200, post("/api/study/confirmations", mapOf("attempt_id" to attemptId.toString(), "elements" to List(elements) { true }), cookie),
+            "준비: $question 의 확정")
+    }
+
+    @Test
+    fun `절 인출 중의 대화는 통합 인출 때 기록 GET 과 모델 문맥에 없다 - 가린 범위마다 다른 키`() {
+        val cookie = fakes.knownVisitor().first
+        val alphaId = StudyFixture.sectionsOf()[ALPHA.order].id
+        predictAndContrast(cookie, ALPHA.order)
+        pass(cookie, "Q1", 3)
+        predictAndContrast(cookie, RetrieveFixture.BRAVO.order)
+        predictAndContrast(cookie, RetrieveFixture.CHARLIE.order)             // CHARLIE 의 Q2 인출 중 — CHARLIE 만 가린다
+        val sectionPhase = chatKeeping(cookie, "SECTION-PHASE-MARK 절 C 인출 중에 물은 것", alphaId)
+        assertTrue(sectionPhase.contains(ALPHA.bodyMark), "준비: 절 C 인출 중에는 ALPHA 의 글이 모델에 실린다")
+        assertTrue(history(cookie).any { it.contains("SECTION-PHASE-MARK") }, "준비: 절 C 인출 중의 대화가 기록되지 않았다")
+
+        pass(cookie, "Q2", 2)
+        assertEquals(200, post("/api/study/connections", mapOf("connection_id" to UUID.randomUUID().toString(), "topic" to TOPIC,
+            "texts" to listOf("CONNECTION-TEXT-MARK 두 모드와 인터럽트는 전환으로 이어진다")), cookie), "준비: 연결 쓰기")
+        // 통합 퀴즈 Q3 ANSWER — 모든 네 단계 절을 가린다(다른 범위)
+        assertFalse(history(cookie).any { it.contains("SECTION-PHASE-MARK") }, "통합 인출 중의 기록 GET 에 절 인출 때의 대화가 있다")
+        val integrationPhase = chatKeeping(cookie, "INTEGRATION-PHASE-MARK 통합 인출 중에 물은 것")
+        assertFalse(integrationPhase.contains(ALPHA.bodyMark), "준비: 통합 인출 중에는 ALPHA 의 글이 없다")
+        assertFalse(integrationPhase.contains("SECTION-PHASE-MARK"), "통합 인출 중의 모델 문맥에 절 인출 때의 대화가 실렸다")
+        assertTrue(history(cookie).any { it.contains("INTEGRATION-PHASE-MARK") }, "통합 인출 중의 대화가 쌓이지 않았다")
+
+        val retrieveKeys = fakes.redis.lists.keys.filter { it.contains("retrieve:") }.toSet()
+        assertEquals(2, retrieveKeys.size, "가린 범위마다 다른 키(표지 retrieve:<짧은 해시>)가 아니다: ${fakes.redis.lists.keys}")
+    }
 }

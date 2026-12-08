@@ -8,11 +8,20 @@ import java.time.Clock
 import java.time.Instant
 
 /**
+ * 한도 · 점유 포트의 답(S3b 고침 3 의 4) — 받음 · 거절(한도에 걸림 · 남이 쥠) · 장애(Redis 를 쓸 수 없음 — 거절이 아니다:
+ * 제안은 표지 줄 없이 503 `unavailable` · manual 이고 장애가 풀리면 다시 부를 수 있다)
+ */
+enum class GradingAccess { GRANTED, REFUSED, UNAVAILABLE }
+
+/**
  * 채점 제안의 방문자 한도(S3b 고침 1 의 12) — 방문자(`study_visitor.id`) · 한국 날짜 하루 [RedisGradingQuota.DAILY_LIMIT].
  * 채팅 넘김의 방문자 한도(주소)와 따로 센다. 참이면 이미 센 것이다(되돌리지 않는다) · 계수가 실패하면 거짓(닫는다)
  */
 interface GradingQuotaPort {
     fun tryUse(visitorId: Long): Boolean
+
+    /** 장애를 따로 돌려주는 판(고침 3 의 4). 껍데기: 기본은 [tryUse] 를 받음 · 거절로 옮길 뿐 — 구현 워커가 Redis 판에서 장애를 가른다 */
+    fun use(visitorId: Long): GradingAccess = if (tryUse(visitorId)) GradingAccess.GRANTED else GradingAccess.REFUSED
 
     companion object {
         /** 한도가 없는 곳 — 늘 닫는다 */
@@ -58,6 +67,9 @@ class RedisGradingQuota(
  */
 interface GradingClaimPort {
     fun tryClaim(attemptId: java.util.UUID): Boolean
+
+    /** 장애를 따로 돌려주는 판(고침 3 의 4). 껍데기: 기본은 [tryClaim] 을 받음 · 거절로 옮길 뿐 — 구현 워커가 Redis 판에서 장애를 가른다 */
+    fun claim(attemptId: java.util.UUID): GradingAccess = if (tryClaim(attemptId)) GradingAccess.GRANTED else GradingAccess.REFUSED
 
     companion object {
         /** 점유를 두지 않는 곳 — 늘 쥔다 */

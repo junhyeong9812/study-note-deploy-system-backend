@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.springframework.mock.web.MockHttpServletResponse
 import xyz.junproject.backend.chat.usecase.EscalatePort
 import xyz.junproject.backend.chat.usecase.EscalateResult
+import xyz.junproject.backend.study.usecase.GradingAccess
 import xyz.junproject.backend.study.usecase.GradingClaimPort
 import xyz.junproject.backend.study.usecase.GradingQuotaPort
 import java.time.Instant
@@ -117,11 +118,16 @@ class FakeGrader : EscalatePort {
     }
 }
 
-/** 채점 제안의 방문자 한도 가짜 — [allow] 가 거짓이면 닫는다 · 물은 방문자를 남긴다 */
+/** 채점 제안의 방문자 한도 가짜 — [allow] 가 거짓이면 닫는다 · [outage] 면 장애(고침 3 의 4) · 물은 방문자를 남긴다(두 판 어느 것으로 물어도 한 번) */
 class FakeGradingQuota : GradingQuotaPort {
     @Volatile var allow = true
+    @Volatile var outage = false
     val asked: MutableList<Long> = Collections.synchronizedList(mutableListOf())
-    override fun tryUse(visitorId: Long): Boolean { asked += visitorId; return allow }
+    override fun use(visitorId: Long): GradingAccess {
+        asked += visitorId
+        return when { outage -> GradingAccess.UNAVAILABLE; allow -> GradingAccess.GRANTED; else -> GradingAccess.REFUSED }
+    }
+    override fun tryUse(visitorId: Long): Boolean = use(visitorId) == GradingAccess.GRANTED
 }
 
 /** 채점 제안의 점유 가짜(고침 2 의 10) — [heldElsewhere] 의 시도는 다른 인스턴스가 쥐고 있다 · 한 번 쥔 시도는 다시 쥐지 못한다 · 물은 시도를 남긴다 */
@@ -129,7 +135,18 @@ class FakeGradingClaim : GradingClaimPort {
     val heldElsewhere: MutableSet<UUID> = Collections.synchronizedSet(mutableSetOf())
     private val claimed: MutableSet<UUID> = Collections.synchronizedSet(mutableSetOf())
     val asked: MutableList<UUID> = Collections.synchronizedList(mutableListOf())
-    override fun tryClaim(attemptId: UUID): Boolean { asked += attemptId; return attemptId !in heldElsewhere && claimed.add(attemptId) }
+    /** 참이면 장애(고침 3 의 4) — 쥐지 않는다 */
+    @Volatile var outage = false
+    /** 쥔 직후에 돈다(점유와 Claude 사이에 일어나는 일을 만든다) */
+    @Volatile var afterClaim: (UUID) -> Unit = {}
+    override fun claim(attemptId: UUID): GradingAccess {
+        asked += attemptId
+        if (outage) return GradingAccess.UNAVAILABLE
+        if (attemptId in heldElsewhere || !claimed.add(attemptId)) return GradingAccess.REFUSED
+        afterClaim(attemptId)
+        return GradingAccess.GRANTED
+    }
+    override fun tryClaim(attemptId: UUID): Boolean = claim(attemptId) == GradingAccess.GRANTED
 }
 
 // ── 시험대의 부르기(S3b) ─────────────────────────────────

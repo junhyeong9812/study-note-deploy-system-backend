@@ -301,6 +301,117 @@ class StudySuggestionTest {
         assertEquals(listOf(null, null, true), suggested(bed.suggest(attemptId, cookie)).map { it.first }, "표지 낱말만인 구절을 받았거나 표지가 든 구절을 버렸다")
     }
 
+    // ── 고침 3 의 3 · 4 · 6 ─────────────────────────────
+
+    @Test
+    fun `두 탭에서 점유를 못 쥔 쪽은 방문자 한도를 쓰지 않는다`() {
+        val (cookie, attemptId) = answered()
+        claudeSays("1. 있음 | \"둘로 나눠 지키고\"", "2. 없음 | -", "3. 없음 | -")
+        bed.grader.hold()
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val first = executor.submit(Callable { bed.suggest(attemptId, cookie) })
+            assertTrue(bed.grader.entered.await(10, TimeUnit.SECONDS), "준비: 첫 탭이 Claude 에 닿지 않았다")
+            val second = bed.suggest(attemptId, cookie)
+            assertEquals(409, second.status, bed.text(second))
+            assertEquals("in_progress", bed.errorCode(second))
+            bed.grader.release()
+            assertEquals(200, first.get(30, TimeUnit.SECONDS).status)
+        } finally {
+            bed.grader.release()
+            executor.shutdownNow()
+        }
+        assertEquals(1, bed.gradingQuota.asked.size, "한 시도의 제안에 방문자 한도를 ${bed.gradingQuota.asked.size} 번 썼다(점유를 쥔 쪽만 쓴다)")
+        assertEquals(1, bed.grader.calls.get())
+    }
+
+    @Test
+    fun `마지막 한도를 첫 탭이 쓴 뒤 둘째 탭이 와도 첫 탭의 성공한 제안이 manual 로 가려지지 않는다`() {
+        val (cookie, attemptId) = answered()
+        claudeSays("1. 있음 | \"둘로 나눠 지키고\"", "2. 없음 | -", "3. 없음 | -")
+        bed.grader.hold()
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val first = executor.submit(Callable { bed.suggest(attemptId, cookie) })
+            assertTrue(bed.grader.entered.await(10, TimeUnit.SECONDS), "준비: 첫 탭이 Claude 에 닿지 않았다")
+            bed.gradingQuota.allow = false                       // 첫 탭이 그날의 마지막 한도를 썼다
+            val second = bed.suggest(attemptId, cookie)
+            assertNotEquals(200, second.status, "준비: 둘째 탭이 제안을 받았다: ${bed.text(second)}")
+            bed.grader.release()
+            assertEquals(200, first.get(30, TimeUnit.SECONDS).status)
+        } finally {
+            bed.grader.release()
+            executor.shutdownNow()
+        }
+        val topic = bed.retrieveTopic(cookie)
+        assertNotEquals(true, suggestionOf(topic)["manual"], "Claude 가 성공했는데 화면의 제안이 manual 이다: ${suggestionOf(topic)}")
+        assertEquals(listOf(true to "둘로 나눠 지키고", false to null, false to null), suggested(topic))
+        assertEquals(listOf(true to "둘로 나눠 지키고", false to null, false to null), suggested(bed.suggest(attemptId, cookie)), "다시 부른 제안이 성공한 것이 아니다")
+    }
+
+    @Test
+    fun `점유를 쥔 뒤 그 시도가 이미 확정되었으면 방문자 한도도 Claude 도 쓰지 않는다`() {
+        val (cookie, attemptId) = answered()
+        claudeSays("1. 있음 | \"둘로 나눠 지키고\"", "2. 없음 | -", "3. 없음 | -")
+        // 점유와 Claude 사이에 다른 탭이 확정한다(다른 스레드 — 점유 중에는 DB 잠금을 쥐지 않는다)
+        val other = Executors.newSingleThreadExecutor()
+        bed.gradingClaim.afterClaim = { claimed ->
+            bed.gradingClaim.afterClaim = {}
+            val confirmed = other.submit(Callable { bed.confirm(claimed, listOf(true, true, false), cookie).status }).get(10, TimeUnit.SECONDS)
+            assertEquals(200, confirmed, "준비: 점유와 Claude 사이의 확정")
+        }
+        val response = try { bed.suggest(attemptId, cookie) } finally { other.shutdownNow() }
+        assertFalse(bed.text(response).contains("\"present\""), "확정된 시도에 제안이 실렸다: ${bed.text(response)}")
+        assertEquals(0, bed.grader.calls.get(), "점유 뒤 확정된 시도에 Claude 를 불렀다")
+        assertEquals(emptyList<Long>(), bed.gradingQuota.asked, "점유 뒤 확정된 시도에 방문자 한도를 썼다")
+        assertEquals("PARTIAL", bed.questionOf(bed.data(bed.retrieveTopic(cookie)), ALPHA.order, "Q1")["grade"])
+    }
+
+    @Test
+    fun `방문자 한도의 장애는 한도 초과가 아니라 표지 줄 없는 503 unavailable 이고 풀리면 다시 부를 수 있다`() {
+        val (cookie, attemptId) = answered()
+        claudeSays("1. 있음 | \"둘로 나눠 지키고\"", "2. 없음 | -", "3. 없음 | -")
+        bed.gradingQuota.outage = true
+        val failed = bed.suggest(attemptId, cookie)
+        assertEquals(503, failed.status, bed.text(failed))
+        assertEquals("unavailable", bed.errorCode(failed))
+        assertEquals(true, errorManual(failed))
+        assertEquals(0, bed.grader.calls.get())
+        assertFalse(bed.questionOf(bed.data(bed.retrieveTopic(cookie)), ALPHA.order, "Q1").containsKey("suggestion"), "장애가 실패로 저장되었다(표지 줄)")
+
+        bed.gradingQuota.outage = false
+        val again = bed.suggest(attemptId, cookie)
+        assertEquals(200, again.status, "장애가 풀린 뒤 다시 부르지 못했다: ${bed.text(again)}")
+        assertEquals(listOf(true to "둘로 나눠 지키고", false to null, false to null), suggested(again))
+        assertEquals(1, bed.grader.calls.get())
+    }
+
+    @Test
+    fun `점유 포트의 장애는 표지 줄 없는 503 unavailable 이고 방문자 한도를 쓰지 않으며 풀리면 다시 부를 수 있다`() {
+        val (cookie, attemptId) = answered()
+        claudeSays("1. 있음 | \"둘로 나눠 지키고\"", "2. 없음 | -", "3. 없음 | -")
+        bed.gradingClaim.outage = true
+        val failed = bed.suggest(attemptId, cookie)
+        assertEquals(503, failed.status, bed.text(failed))
+        assertEquals("unavailable", bed.errorCode(failed))
+        assertEquals(true, errorManual(failed))
+        assertEquals(0, bed.grader.calls.get())
+        assertEquals(emptyList<Long>(), bed.gradingQuota.asked, "점유를 못 쥐었는데 방문자 한도를 썼다")
+        assertFalse(bed.questionOf(bed.data(bed.retrieveTopic(cookie)), ALPHA.order, "Q1").containsKey("suggestion"), "장애가 실패로 저장되었다(표지 줄)")
+
+        bed.gradingClaim.outage = false
+        val again = bed.suggest(attemptId, cookie)
+        assertEquals(200, again.status, "장애가 풀린 뒤 다시 부르지 못했다: ${bed.text(again)}")
+        assertEquals(1, bed.grader.calls.get())
+    }
+
+    @Test
+    fun `원문에 전각 괄호로 쓴 구절도 양쪽을 반각으로 맞춰 견준다`() {
+        val (cookie, attemptId) = answered("LEARNER-ANSWER-MARK ［메모］ 둘로 나눠 지키고 끝")
+        claudeSays("1. 있음 | \"［메모］ 둘로\"", "2. 있음 | \"[메모] 둘로\"", "3. 없음 | -")
+        assertEquals(listOf(true, true, false), suggested(bed.suggest(attemptId, cookie)).map { it.first }, "원문의 전각 괄호 구절을 받지 않았다")
+    }
+
     @Test
     fun `같은 시도의 제안을 두 탭이 동시에 불러도 Claude 는 한 번이다`() {
         val (cookie, attemptId) = answered()
