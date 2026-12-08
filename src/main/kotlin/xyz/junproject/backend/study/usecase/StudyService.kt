@@ -50,7 +50,6 @@ import xyz.junproject.backend.study.domain.StudyIntegration
 import xyz.junproject.backend.study.domain.StudyQuestion
 import xyz.junproject.backend.study.domain.StudyRetrieval
 import java.io.FileNotFoundException
-import java.util.concurrent.ConcurrentHashMap
 import java.time.Clock
 import java.util.UUID
 
@@ -151,7 +150,7 @@ class StudyService(
     private val grader: xyz.junproject.backend.chat.usecase.EscalatePort = UnavailableGrader,
     /** 채점 제안의 방문자 한도(S3b 고침 1 의 12 — 방문자 · 한국 날짜 하루 60) */
     private val gradingQuota: GradingQuotaPort = GradingQuotaPort.CLOSED,
-    /** 채점 제안의 점유(S3b 고침 2 의 10 — 시도마다 · 인스턴스가 둘이어도 한 번). 껍데기: 구현 워커가 쓴다 */
+    /** 채점 제안의 점유(S3b 고침 2 의 10 — 시도마다 · 인스턴스가 둘이어도 한 번) */
     private val gradingClaim: GradingClaimPort = GradingClaimPort.NONE,
 ) : StudyChatPort {
     companion object {
@@ -217,12 +216,18 @@ class StudyService(
 
         /** 질문의 꼴 `Q<n>`(S3b) */
         private val QUESTION_LABEL = Regex("Q[1-9][0-9]{0,3}")
+        /** 정답 글을 질문마다 나눌 수 없음(malformed 의 로그 갈래) */
+        private const val ANSWERS_UNSPLITTABLE = "ANSWERS_UNSPLITTABLE"
+        /** 인출 중의 학습 채팅 기록 키의 국면 표지(고침 2 의 3) */
+        const val RETRIEVE_PHASE = "retrieve"
+        /** 학습 답의 하한(공백을 뺀 코드 포인트 — 위키 퀴즈와 같다 · 고침 2 의 5) */
+        const val ANSWER_MIN_CODE_POINTS = 1
         /** 질문마다의 힌트 칸 */
         const val HINT_SLOTS = 3
         /** 포기의 시도에 남기는 답의 글(고침 1 의 15) */
         const val GIVE_UP_ANSWER = "(포기)"
         /** 채점 제안을 기다리는 기한 */
-        val SUGGESTION_TIMEOUT: java.time.Duration = java.time.Duration.ofSeconds(90)
+        val SUGGESTION_TIMEOUT: java.time.Duration = java.time.Duration.ofSeconds(60)
     }
 
     // ── 내용 읽기 ──────────────────────────────────────────
@@ -237,7 +242,9 @@ class StudyService(
         data class Unavailable(val reason: UnavailableReason, val problem: String? = null) : TopicContent
         /** [sha] = 읽은 판 · [sections] = 정리 글을 한 번 나눈 절 · [staged] = 학습 콘텐츠의 네 단계 절 · [integration] = 통합 · [questions] = 질문 파일의 글 */
         data class Available(val sha: String, val sections: List<DocumentSection>, val staged: List<StudySection>,
-                             val integration: StudyIntegration = StudyIntegration(emptyList(), emptyList()), val questions: String = "") : TopicContent
+                             val integration: StudyIntegration = StudyIntegration(emptyList(), emptyList()), val questions: String = "",
+                             /** 정답 글을 질문마다 나눈 것(S3b 고침 2 의 2 — 퀴즈의 질문마다 정답이 있다) */
+                             val answers: QuizSplitResult.Split? = null) : TopicContent
     }
 
     private fun readAt(sha: String, path: String): String? =
@@ -267,11 +274,16 @@ class StudyService(
         val questions = readAt(head, "$topic/1-question.md") ?: return TopicContent.NotFound
         val summary = known?.summary ?: readAt(head, summaryPath(topic))
         val study = known?.study ?: readAt(head, studyPath(topic)) ?: return TopicContent.Unavailable(UnavailableReason.NO_CONTENT)
-        return when (val reading = StudyContentReader.read(study, questions, summary.orEmpty())) {
-            is StudyContentReading.Read -> TopicContent.Available(head, DocumentSections.of(summary.orEmpty()), reading.content.sections,
-                reading.content.integration, questions)
-            is StudyContentReading.Malformed -> TopicContent.Unavailable(UnavailableReason.MALFORMED, reading.problem.name)
+        val content = when (val reading = StudyContentReader.read(study, questions, summary.orEmpty())) {
+            is StudyContentReading.Read -> reading.content
+            is StudyContentReading.Malformed -> return TopicContent.Unavailable(UnavailableReason.MALFORMED, reading.problem.name)
         }
+        // 정답 글을 질문마다 나눌 수 없거나 퀴즈의 질문의 정답이 빠지면 3a 의 malformed 와 같다(고침 2 의 2)
+        val answers = readAt(head, "$topic/3-answer.md")?.let { QuizSplitter.split(questions, it) as? QuizSplitResult.Split }
+            ?: return TopicContent.Unavailable(UnavailableReason.MALFORMED, ANSWERS_UNSPLITTABLE)
+        val quizNumbers = (content.sections.flatMap { it.questions } + content.integration.questions).mapNotNull(StudyRetrieval::numberOf)
+        if (quizNumbers.any { answers.answerOf(it) == null }) return TopicContent.Unavailable(UnavailableReason.MALFORMED, ANSWERS_UNSPLITTABLE)
+        return TopicContent.Available(head, DocumentSections.of(summary.orEmpty()), content.sections, content.integration, questions, answers)
     }
 
     private fun studyPath(topic: String) = "$topic/4-study.md"
@@ -352,38 +364,49 @@ class StudyService(
      */
     private inner class Versions(private val topic: String, private val current: TopicContent.Available) {
         private val read = HashMap<String, TopicContent>()
-        private var answersRead = false
-        private var answers: QuizSplitResult.Split? = null
 
         private fun questionIn(content: TopicContent.Available, number: Int): StudyQuestion? =
             (content.staged.flatMap { it.questions } + content.integration.questions).firstOrNull { StudyRetrieval.numberOf(it) == number }
 
+        private fun contentAt(sha: String): TopicContent = if (sha == current.sha) current else read.getOrPut(sha) { contentOf(topic, sha) }
+
+        /** 판정(확정 · 제안)의 질문 — 글 저장소의 장애는 [ContentUnavailable] */
         fun questionOf(attempt: StudyAttemptRecord): VersionQuestion {
-            val content = if (attempt.studySha == current.sha) current
-            else read.getOrPut(attempt.studySha) { contentOf(topic, attempt.studySha) }
+            val content = contentAt(attempt.studySha)
             (content as? TopicContent.Available)?.let { questionIn(it, attempt.questionNumber) }?.let { return VersionQuestion.Found(it) }
             val now = questionIn(current, attempt.questionNumber) ?: return VersionQuestion.Changed
             return if (attempt.elementCount == null || attempt.elementCount == now.answerElements.size) VersionQuestion.Found(now) else VersionQuestion.Changed
         }
 
-        /** 정답 글(`3-answer.md` 의 그 질문 — 지금 판) · 없거나 나누지 못하면 null */
-        fun answerTextOf(number: Int): String? {
-            if (!answersRead) {
-                answers = readAt(current.sha, "$topic/3-answer.md")?.let { QuizSplitter.split(current.questions, it) as? QuizSplitResult.Split }
-                answersRead = true
+        /**
+         * 화면의 요소와 정답 글(고침 2 의 8) — CONFIRM · RETRY 는 그 시도의 판, DONE 은 지금 판. 시도의 판을 읽지 못하면(장애 포함) 지금 판으로 물러선다(503 아님)
+         */
+        fun shownOf(status: QuestionStatus): Pair<List<String>, String?> {
+            val attempt = status.attempt
+            val version = if (attempt == null || status.state == QuestionState.DONE) current else try {
+                (contentAt(attempt.studySha) as? TopicContent.Available)?.takeIf { questionIn(it, status.number) != null } ?: current
+            } catch (_: ContentUnavailable) {
+                current
             }
-            return answers?.answerOf(number)?.text
+            val question = questionIn(version, status.number) ?: status.question
+            return question.answerElements to version.answers?.answerOf(status.number)?.text
         }
     }
 
-    private fun viewOf(status: QuestionStatus, versions: Versions, records: StudyTopicRecords): QuizQuestionView {
+    /**
+     * 질문 하나의 보일 꼴 — [retrievingScope]: 그 질문이 글을 가리는 범위(그 절 · 통합이면 모든 네 단계 절과 통합) 안인가.
+     * 범위 안의 DONE 은 요소 · 정답 글을 싣지 않는다(고침 2 의 4) · RETRY 는 자기 정답 글을 싣는다
+     */
+    private fun viewOf(status: QuestionStatus, versions: Versions, records: StudyTopicRecords, retrievingScope: Boolean): QuizQuestionView {
         val attempt = status.attempt
-        val shown = status.state != QuestionState.LOCKED && status.state != QuestionState.ANSWER && attempt != null
-        val elements = if (!shown) null else when (val version = versions.questionOf(attempt!!)) {
-            is VersionQuestion.Found -> version.question.answerElements
-            VersionQuestion.Changed -> status.question.answerElements
+        val shown = when (status.state) {
+            QuestionState.LOCKED, QuestionState.ANSWER -> false
+            QuestionState.DONE -> !retrievingScope
+            QuestionState.CONFIRM, QuestionState.RETRY -> attempt != null
         }
-        val answerText = if (status.state == QuestionState.RETRY || status.state == QuestionState.DONE) versions.answerTextOf(status.number) else null
+        val (shownElements, shownAnswer) = if (shown) versions.shownOf(status) else null to null
+        val elements = shownElements
+        val answerText = if (status.state == QuestionState.RETRY || status.state == QuestionState.DONE) shownAnswer else null
         val suggestion = if (status.state != QuestionState.CONFIRM || attempt == null) null else {
             val claude = records.checks.filter { it.attemptId == attempt.attemptId && it.source == ElementCheckSource.CLAUDE }
             when {
@@ -401,10 +424,11 @@ class StudyService(
                              already: Boolean? = null): StudyTopicState {
         val computed = computeOf(content, records)
         val versions = Versions(topic, content)
-        val quiz = computed.sectionQuestions.mapValues { (_, questions) -> questions.map { viewOf(it, versions, records) } }
+        val quiz = computed.sectionQuestions.mapValues { (sectionId, questions) -> questions.map { viewOf(it, versions, records, sectionId in computed.hidden) } }
+        val integrationRetrieving = computed.integrationQuestions.any { it.state.retrieving }
         val integration = IntegrationView(computed.integrationState,
             if (computed.integrationState == IntegrationState.LOCKED) emptyList() else content.integration.connectingQuestions,
-            records.connections, computed.integrationQuestions.map { viewOf(it, versions, records) })
+            records.connections, computed.integrationQuestions.map { viewOf(it, versions, records, integrationRetrieving) })
         return StudyTopicState(topic, null, computed.statuses, records, cookieToken, already, RetrieveView(quiz, integration, computed.hidden))
     }
 
@@ -592,12 +616,12 @@ class StudyService(
     }
 
     /** 학습자의 글(초안 · 답 · 연결 쓰기)이 받을 수 없는 까닭 — 공백을 뺀 10 ~ 4,000 코드 포인트 · 제어 글자 · 홀로 선 서로게이트. 받으면 null */
-    private fun learnerTextProblem(text: String): String? {
+    private fun learnerTextProblem(text: String, minCodePoints: Int = PREDICTION_MIN_CODE_POINTS): String? {
         val length = codePointsOf(text)
         return when {
             hasForbiddenCharacters(text) -> "control or lone surrogate length=$length"
             length > PREDICTION_MAX_CODE_POINTS -> "too long length=$length"
-            text.codePoints().filter { !isWhiteSpace(it) }.count() < PREDICTION_MIN_CODE_POINTS -> "too short length=$length"
+            text.codePoints().filter { !isWhiteSpace(it) }.count() < minCodePoints -> "too short length=$length"
             else -> null
         }
     }
@@ -647,7 +671,7 @@ class StudyService(
         return retrieveWrite(requestId, action, subject, target.visitorId, target.topic, target.content) { session, computed, records ->
             session.hintOwner(hintId)?.let { owner ->
                 return@retrieveWrite if (owner.visitorId == target.visitorId && owner.topicPath == target.topic && owner.questionNumber == target.number)
-                    Locked.Stored(records, already = true) else Locked.Refused(StudyRejection.ID_TAKEN, "hint id")
+                    Locked.Stored(records, already = false) else Locked.Refused(StudyRejection.ID_TAKEN, "hint id")
             }
             val status = computed.questionOf(target.number) ?: return@retrieveWrite Locked.Refused(StudyRejection.NOT_FOUND, "question")
             when {
@@ -674,7 +698,7 @@ class StudyService(
             ?: return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "attempt id")
         if (request.malformed) return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "give up or answer")
         val text = if (request.giveUp) GIVE_UP_ANSWER else request.answer ?: return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "answer")
-        if (!request.giveUp) learnerTextProblem(text)?.let { return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "answer $it") }
+        if (!request.giveUp) learnerTextProblem(text, ANSWER_MIN_CODE_POINTS)?.let { return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "answer $it") }
         val target = when (val read = targetOf(requestId, action, presentedToken, request.topic, request.question)) {
             is StudyOutcome.Done -> read.value
             else -> return read as StudyOutcome.Rejected
@@ -685,7 +709,7 @@ class StudyService(
         return retrieveWrite(requestId, action, subject, target.visitorId, target.topic, target.content) { session, computed, records ->
             session.attemptOwner(attemptId)?.let { owner ->
                 val mine = owner.visitorId == target.visitorId && owner.study && owner.topicPath == target.topic && owner.questionNumber == target.number
-                return@retrieveWrite if (mine) Locked.Stored(records, already = true) else Locked.Refused(StudyRejection.ID_TAKEN, "attempt id")
+                return@retrieveWrite if (mine) Locked.Stored(records, already = false) else Locked.Refused(StudyRejection.ID_TAKEN, "attempt id")
             }
             val status = computed.questionOf(target.number) ?: return@retrieveWrite Locked.Refused(StudyRejection.NOT_FOUND, "question")
             fun insert(kind: StudyAttemptKind, grade: Grade?): Locked {
@@ -705,7 +729,6 @@ class StudyService(
                     session.insertChecks(listOf(StudyElementCheck(status.attempt!!.attemptId, ElementCheckSource.LEARNER, 0, null, null, now)))
                     Locked.Stored(session.records(), already = false)
                 }
-                status.state == QuestionState.DONE && status.gaveUp -> Locked.Stored(records, already = true)
                 else -> Locked.Refused(StudyRejection.NOT_CURRENT, "state=${status.state}")
             }
         }
@@ -785,20 +808,14 @@ class StudyService(
         }
     }
 
-    /** 진행 중인 채점 제안의 시도 — 단순화: 인스턴스 안에서만 막는다. 무중단 교체 동안 두 자리가 함께 뜨면 둘이 같은 시도를 부를 수 있다(처음 저장한 줄이 남는다 — ON CONFLICT DO NOTHING) */
-    private val suggesting: MutableSet<UUID> = ConcurrentHashMap.newKeySet()
-
-    /** 그 시도의 Claude 쪽 줄이 있나 — 잠금 아래에서 읽는다 */
-    private fun hasSuggestion(visitorId: Long, attempt: StudyAttemptRecord): Pair<Boolean, StudyTopicRecords> =
-        progress.inStudyLock(visitorId, attempt.topicPath) { session ->
-            val records = session.records()
-            records.checks.any { it.attemptId == attempt.attemptId && it.source == ElementCheckSource.CLAUDE } to records
-        }
+    /** 잠금 아래에서 본 제안의 자리 — [STORED] = 그 시도의 CONFIRM 이고 저장된 제안(실패 포함)이 있다 · [OPEN] = CONFIRM 이고 제안이 없다 */
+    private enum class SuggestionGate { NOT_CONFIRMING, STORED, OPEN }
 
     /**
-     * 채점 제안(고침 1 의 11 · 12 · 13) — CONFIRM 의 자기 시도만(아니면 Claude 를 부르지 않고 409) · 시도마다 Claude 를 한 번(실패도 표지 줄로 저장 —
-     * 다시 부르면 저장된 결과) · 진행 중이면 409 in_progress · Claude 를 부르는 동안 DB 잠금을 쥐지 않는다 · 확정 뒤에 도착한 제안은 저장만 한다.
-     * 방문자 한도(하루 60)가 닫히면 부르지 않고 429 manual(표지 줄을 남기지 않는다 — 다음 날 다시 부를 수 있다)
+     * 채점 제안(고침 1 의 11 · 13 · 고침 2 의 10) — 차례: 잠금 아래에서 계산한 상태가 그 시도의 CONFIRM 일 때만(아니면 Claude · 한도를 쓰지 않고 409) →
+     * 저장된 제안이 있으면 그것(실패였으면 manual · 부르지 않는다) → 러너가 설정되어 있을 때만(아니면 한도를 쓰지 않고 503 manual) → 방문자 한도
+     * (걸리면 실패로 저장하고 429 manual) → 점유(`GradingClaimPort` — 못 쥐면 409 in_progress) → Claude(잠금 없이 · 기한 60초) → 저장.
+     * 확정 뒤에 도착한 제안은 저장만 한다(화면의 상태가 CONFIRM 이 아니어서 싣지 않는다)
      */
     fun suggest(requestId: String, presentedToken: String?, attemptIdValue: String?): StudyOutcome<StudyTopicState> {
         val action = "suggestion"
@@ -812,8 +829,8 @@ class StudyService(
             is StudyOutcome.Done -> read.value
             else -> return read as StudyOutcome.Rejected
         }
-        if (attempt.kind != StudyAttemptKind.ANSWER || attempt.grade != null) return rejected(requestId, action, StudyRejection.NOT_CURRENT, "not confirming")
         val topic = attempt.topicPath
+        val subject = "topic=$topic question=${attempt.questionNumber}"
         val content = when (val read = availableContentOf(requestId, action, topic)) {
             is StudyOutcome.Done -> read.value
             else -> return read as StudyOutcome.Rejected
@@ -827,63 +844,79 @@ class StudyService(
             requestLog.log(requestId, "study $action storage failed: ${error.javaClass.simpleName}", "error")
             return StudyOutcome.Rejected(StudyRejection.STORAGE_UNAVAILABLE)
         }
-        try {
-            hasSuggestion(visitorId, attempt).let { (stored, records) -> if (stored) return respondWith(records).also { requestLog.log(requestId, "study $action stored") } }
+        fun store(rows: List<StudyElementCheck>): StudyTopicRecords = progress.inStudyLock(visitorId, topic) { session -> session.insertChecks(rows); session.records() }
+        fun marker() = listOf(StudyElementCheck(attemptId, ElementCheckSource.CLAUDE, 0, null, null, clock.instant()))
+
+        val (gate, records) = try {
+            progress.inStudyLock(visitorId, topic) { session ->
+                val records = session.records()
+                val status = computeOf(content, records).questionOf(attempt.questionNumber)
+                val gate = when {
+                    status?.state != QuestionState.CONFIRM || status.attempt?.attemptId != attemptId -> SuggestionGate.NOT_CONFIRMING
+                    records.checks.any { it.attemptId == attemptId && it.source == ElementCheckSource.CLAUDE } -> SuggestionGate.STORED
+                    else -> SuggestionGate.OPEN
+                }
+                gate to records
+            }
         } catch (error: DataAccessException) {
             return storageFailed(error)
         }
-        if (!suggesting.add(attemptId)) return rejected(requestId, action, StudyRejection.IN_PROGRESS, "topic=$topic question=${attempt.questionNumber}")
-        try {
-            try {
-                // 점유를 쥔 뒤 한 번 더 — 앞 요청이 그 사이 저장했으면 부르지 않는다
-                hasSuggestion(visitorId, attempt).let { (stored, records) -> if (stored) return respondWith(records) }
-            } catch (error: DataAccessException) {
-                return storageFailed(error)
-            }
-            val question = when (val read = versionQuestionOf(requestId, action, attempt, content)) {
-                is StudyOutcome.Done -> read.value
-                else -> return read as StudyOutcome.Rejected
-            }
-            if (!gradingQuota.tryUse(visitorId)) {
-                requestLog.log(requestId, "study $action rejected(daily_limit) topic=$topic question=${attempt.questionNumber}", "warning")
-                return StudyOutcome.Manual("daily_limit", tooMany = true)
-            }
-            val count = question.answerElements.size
-            val result = try {
-                grader.ask(requestId, GradingPrompt.of(question.text, question.answerElements, attempt.answer), clock.instant().plus(SUGGESTION_TIMEOUT))
-            } catch (error: Exception) {
-                requestLog.log(requestId, "study $action grader failed: ${error.javaClass.simpleName}", "error")
-                EscalateResult.Refused(EscalateRefusal.UNAVAILABLE)
-            }
-            val now = clock.instant()
-            val failure: StudyOutcome.Manual?
-            val rows: List<StudyElementCheck>
-            when (result) {
-                is EscalateResult.Answered -> {
-                    val parsed = GradingPrompt.parse(result.text, count, attempt.answer, ::isWhiteSpace)
-                    failure = if (parsed == null) StudyOutcome.Manual("malformed", tooMany = false) else null
-                    rows = parsed?.mapIndexed { index, element -> StudyElementCheck(attemptId, ElementCheckSource.CLAUDE, index + 1, element.present, element.quote, now) }
-                        ?: listOf(StudyElementCheck(attemptId, ElementCheckSource.CLAUDE, 0, null, null, now))
-                    requestLog.log(requestId, "study $action answered topic=$topic question=${attempt.questionNumber} elements=$count " +
-                        if (parsed == null) "malformed" else "present=${parsed.count { it.present == true }} absent=${parsed.count { it.present == false }} " +
-                            "unquoted=${parsed.count { it.present == null }}")
-                }
-                is EscalateResult.Refused -> {
-                    val tooMany = result.reason == EscalateRefusal.BUSY || result.reason == EscalateRefusal.LIMIT_REACHED
-                    failure = StudyOutcome.Manual(result.reason.name.lowercase(), tooMany)
-                    rows = listOf(StudyElementCheck(attemptId, ElementCheckSource.CLAUDE, 0, null, null, now))
-                    requestLog.log(requestId, "study $action refused(${result.reason.name.lowercase()}) topic=$topic question=${attempt.questionNumber}", "warning")
-                }
-            }
-            val records = try {
-                progress.inStudyLock(visitorId, topic) { session -> session.insertChecks(rows); session.records() }
-            } catch (error: DataAccessException) {
-                return storageFailed(error)
-            }
-            return failure ?: respondWith(records)
-        } finally {
-            suggesting.remove(attemptId)
+        when (gate) {
+            SuggestionGate.NOT_CONFIRMING -> return rejected(requestId, action, StudyRejection.NOT_CURRENT, "$subject not confirming")
+            SuggestionGate.STORED -> return respondWith(records).also { requestLog.log(requestId, "study $action stored $subject") }
+            SuggestionGate.OPEN -> Unit
         }
+        val question = when (val read = versionQuestionOf(requestId, action, attempt, content)) {
+            is StudyOutcome.Done -> read.value
+            else -> return read as StudyOutcome.Rejected
+        }
+        if (!grader.available) {
+            requestLog.log(requestId, "study $action rejected(unavailable) no runner $subject", "warning")
+            return StudyOutcome.Manual("unavailable", tooMany = false)
+        }
+        if (!gradingQuota.tryUse(visitorId)) {
+            requestLog.log(requestId, "study $action rejected(daily_limit) $subject", "warning")
+            try {
+                store(marker())
+            } catch (error: DataAccessException) {
+                return storageFailed(error)
+            }
+            return StudyOutcome.Manual("daily_limit", tooMany = true)
+        }
+        if (!gradingClaim.tryClaim(attemptId)) return rejected(requestId, action, StudyRejection.IN_PROGRESS, subject)
+        val count = question.answerElements.size
+        val result = try {
+            grader.ask(requestId, GradingPrompt.of(question.text, question.answerElements, attempt.answer), clock.instant().plus(SUGGESTION_TIMEOUT))
+        } catch (error: Exception) {
+            requestLog.log(requestId, "study $action grader failed: ${error.javaClass.simpleName}", "error")
+            EscalateResult.Refused(EscalateRefusal.UNAVAILABLE)
+        }
+        val now = clock.instant()
+        val failure: StudyOutcome.Manual?
+        val rows: List<StudyElementCheck>
+        when (result) {
+            is EscalateResult.Answered -> {
+                val parsed = GradingPrompt.parse(result.text, count, attempt.answer, ::isWhiteSpace)
+                failure = if (parsed == null) StudyOutcome.Manual("malformed", tooMany = false) else null
+                rows = parsed?.mapIndexed { index, element -> StudyElementCheck(attemptId, ElementCheckSource.CLAUDE, index + 1, element.present, element.quote, now) }
+                    ?: marker()
+                requestLog.log(requestId, "study $action answered $subject elements=$count " +
+                    if (parsed == null) "malformed" else "present=${parsed.count { it.present == true }} absent=${parsed.count { it.present == false }} " +
+                        "unquoted=${parsed.count { it.present == null }}")
+            }
+            is EscalateResult.Refused -> {
+                val tooMany = result.reason == EscalateRefusal.BUSY || result.reason == EscalateRefusal.LIMIT_REACHED
+                failure = StudyOutcome.Manual(result.reason.name.lowercase(), tooMany)
+                rows = marker()
+                requestLog.log(requestId, "study $action refused(${result.reason.name.lowercase()}) $subject", "warning")
+            }
+        }
+        val stored = try {
+            store(rows)
+        } catch (error: DataAccessException) {
+            return storageFailed(error)
+        }
+        return failure ?: respondWith(stored)
     }
 
     /**
@@ -915,10 +948,12 @@ class StudyService(
         }
         return retrieveWrite(requestId, action, "topic=$topic texts=${texts.size}", visitorId, topic, content) { session, computed, records ->
             session.connectionOwner(connectionId)?.let { owner ->
-                return@retrieveWrite if (owner.visitorId == visitorId && owner.topicPath == topic) Locked.Stored(records, already = true)
+                return@retrieveWrite if (owner.visitorId == visitorId && owner.topicPath == topic) Locked.Stored(records, already = false)
                 else Locked.Refused(StudyRejection.ID_TAKEN, "connection id")
             }
             when {
+                // 이미 낸 연결 쓰기를 다른 번호로 다시 내면 처음 글 그대로 already(고침 2 의 9 · 덧붙임 가)
+                records.connections.isNotEmpty() -> Locked.Stored(records, already = true)
                 computed.integrationState != IntegrationState.CONNECT -> Locked.Refused(StudyRejection.NOT_CURRENT, "integration=${computed.integrationState}")
                 session.count(StudyDailyCount.CONNECTIONS, dayStart, dayEnd) + rows.size > StudyProgressService.DAILY_CONNECTION_LIMIT ->
                     Locked.Refused(StudyRejection.DAILY_LIMIT, "connections")
@@ -996,7 +1031,8 @@ class StudyService(
             openSections = open.map { it.section },
             preReadingQuestion = statuses.firstOrNull { it.state == SectionState.PREDICT }?.staged?.preReadingQuestion,
             predictions = records.predictions.filter { it.sectionId in openIds }.associate { it.sectionId to it.text },
-            historyKey = historyKey,
+            // 인출 중(어느 절이든 글을 가리는 동안)의 대화는 국면 표지를 더한 따로의 기록(고침 2 의 3) — 끝나면 옛 기록이 돌아온다
+            historyKey = historyKey?.let { if (computed.hidden.isNotEmpty()) "$it/$RETRIEVE_PHASE" else it },
         )
     }
 }

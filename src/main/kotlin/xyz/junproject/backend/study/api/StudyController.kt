@@ -153,7 +153,7 @@ class StudyController(
             QuestionState.CONFIRM -> {
                 put("attempt_id", status.attempt?.attemptId?.toString())
                 put("attempt_ordinal", status.attempt?.ordinal)
-                put("elements", view.elements)
+                view.elements?.let { put("elements", it) }
                 when (val suggestion = view.suggestion) {
                     null -> Unit
                     SuggestionView.Manual -> put("suggestion", mapOf("manual" to true))
@@ -161,8 +161,9 @@ class StudyController(
                 }
             }
             QuestionState.RETRY, QuestionState.DONE -> {
-                put("elements", view.elements)
-                put("answer_text", view.answerText)
+                // 범위가 인출 중인 DONE 에는 요소 · 정답 글이 없다(고침 2 의 4) — null 로 싣지 않는다
+                view.elements?.let { put("elements", it) }
+                view.answerText?.let { put("answer_text", it) }
                 put("grade", status.grade?.name)
                 if (status.state == QuestionState.DONE) put("gave_up", status.gaveUp)
             }
