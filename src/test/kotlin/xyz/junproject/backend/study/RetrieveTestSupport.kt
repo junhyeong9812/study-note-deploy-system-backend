@@ -172,9 +172,9 @@ fun StudyTestBed.visitorAtAlphaQuiz(): Cookie {
 }
 
 /** 그 질문을 첫 답 · 모두 있음으로 확정해 DONE 으로 */
-fun StudyTestBed.passQuestion(question: String, cookie: Cookie) {
+fun StudyTestBed.passQuestion(question: String, cookie: Cookie, topic: String = RetrieveFixture.TOPIC) {
     val attemptId = UUID.randomUUID()
-    val answered = answer(question, cookie, attemptId = attemptId)
+    val answered = answer(question, cookie, attemptId = attemptId, topic = topic)
     assertEquals(200, answered.status, "준비: $question 의 답이 저장되지 않았다: ${text(answered)}")
     val count = RetrieveFixture.ELEMENT_COUNTS.getValue(question.drop(1).toInt())
     val confirmed = confirm(attemptId, List(count) { true }, cookie)

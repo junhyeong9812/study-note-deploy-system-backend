@@ -222,6 +222,29 @@ class StudyRetrieveEngineTest {
     }
 
     @Test
+    fun `하루 확정 300 은 그날 확정한 시도의 수이고 넘으면 429 daily_limit 이다`() {
+        val cookie = bed.visitorAtAlphaQuiz()
+        val visitorId = visitorIdOf(cookie)
+        // 그날 확정한 학습 시도 300 — 시도 · 채점 · 학습 시도 · 학습자의 요소 줄을 함께 심는다
+        (1..300).forEach { number ->
+            val attemptId = UUID.randomUUID()
+            jdbc.update("INSERT INTO quiz_attempt (attempt_id, visitor_id, topic_path, question_number, answer, content_sha, question_hash, submitted_at) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", attemptId, visitorId, "cs/os/seeded-$number", 1, "심어 둔 답", StudyTestBed.HEAD, "0".repeat(64), now())
+            jdbc.update("INSERT INTO quiz_grade (attempt_id, grade, graded_at) VALUES (?, 'CORRECT', ?)", attemptId, now())
+            jdbc.update("INSERT INTO study_attempt (attempt_id, kind, ordinal, hints_used, study_sha, submitted_at) VALUES (?, 'ANSWER', 1, 0, ?, ?)",
+                attemptId, StudyTestBed.HEAD, now())
+            jdbc.update("INSERT INTO study_element_check (attempt_id, source, element_no, present, quote, created_at) VALUES (?, 'learner', 1, true, null, ?)",
+                attemptId, now())
+        }
+        val attemptId = UUID.randomUUID()
+        assertEquals(200, bed.answer("Q1", cookie, attemptId = attemptId).status, "준비: 답(시도 300 은 1,000 아래)")
+        val limited = bed.confirm(attemptId, listOf(true, true, true), cookie)
+        assertEquals(429, limited.status, bed.text(limited))
+        assertEquals("daily_limit", bed.errorCode(limited))
+        assertEquals(0, count("SELECT count(*) FROM quiz_grade WHERE attempt_id = ?", attemptId), "상한을 넘은 확정이 채점을 남겼다")
+    }
+
+    @Test
     fun `답과 포기는 기존 시도의 하루 1000 을 함께 쓴다`() {
         val cookie = bed.visitorAtAlphaQuiz()
         val visitorId = visitorIdOf(cookie)

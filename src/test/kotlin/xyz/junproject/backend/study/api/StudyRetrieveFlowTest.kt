@@ -338,6 +338,47 @@ class StudyRetrieveFlowTest {
         assertEquals("DONE", integrationOf(data(bed.retrieveTopic(cookie)))["state"])
     }
 
+    // ── 고침 1 의 덧붙임: 앞쪽 연속 · 한 절의 질문은 함께 ──
+
+    @Test
+    fun `앞 절의 퀴즈가 DONE 이 아니면 뒤 절은 예측이 있어도 LOCKED 이고 그 글이 없다`() {
+        // 앞선 판: ALPHA 에 퀴즈가 없다(Q1 은 통합) — 그 판에서 ALPHA 를 대조하고 BRAVO 를 예측한다
+        val noQuizAtAlpha = RetrieveFixture.study().replace("- 퀴즈: Q1\n", "").replace("- 퀴즈: Q3\n", "- 퀴즈: Q1, Q3\n")
+        bed.commit("7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c", mapOf("$TOPIC/4-study.md" to noQuizAtAlpha))
+        val cookie = bed.knownVisitor()
+        bed.predictAndContrast(ALPHA.order, cookie, TOPIC)
+        assertEquals(200, bed.predict(BRAVO.order, cookie, topic = TOPIC, prediction = "BRAVO-PREDICTION-MARK 앞선 판에서 낸 예측").status, "준비: BRAVO 예측")
+        // 지금 판: ALPHA 에 Q1 — ALPHA 의 퀴즈가 끝나지 않았다
+        bed.commit("8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d", mapOf("$TOPIC/4-study.md" to RetrieveFixture.study()))
+        val response = bed.retrieveTopic(cookie)
+        assertEquals("QUIZ", bed.sectionAt(data(response), ALPHA.order)["state"], "준비: ALPHA 의 퀴즈가 남았다")
+        assertEquals("LOCKED", bed.sectionAt(data(response), BRAVO.order)["state"], "앞 절의 퀴즈가 남았는데 예측이 있는 뒤 절이 열렸다")
+        listOf(BRAVO.titleMark, BRAVO.bodyMark, "BRAVO-PREDICTION-MARK").forEach { assertFalse(bed.text(response).contains(it), "닫힌 뒤 절의 $it 가 실렸다") }
+        bed.passQuestion("Q1", cookie)
+        assertEquals("CONTRAST", bed.sectionAt(data(bed.retrieveTopic(cookie)), BRAVO.order)["state"], "앞 절의 퀴즈가 끝난 뒤 뒤 절의 예측이 다시 쓰이지 않았다")
+    }
+
+    @Test
+    fun `한 절의 질문은 대조 뒤에 함께 ANSWER 이고 모두 DONE 이 되어야 다음 절이 열린다`() {
+        val twoQuestions = RetrieveFixture.study("cs/os/97-two-questions").replace("- 퀴즈: Q2\n", "").replace("- 퀴즈: Q3\n", "- 퀴즈: Q2\n")
+            .replace("- 퀴즈: Q1\n", "- 퀴즈: Q1, Q3\n")
+        val reading = StudyContentReader.read(twoQuestions, RetrieveFixture.QUESTIONS, StudyFixture.SUMMARY)
+        assertEquals(listOf(2, 0, 0), (reading as? StudyContentReading.Read)?.content?.sections?.map { it.questions.size } ?: fail("준비: 표본이 읽히지 않는다: $reading"))
+        val topic = "cs/os/97-two-questions"
+        bed.install(RetrieveFixture.allFiles() + RetrieveFixture.files(topic, twoQuestions))
+        val cookie = bed.knownVisitor()
+        bed.predictAndContrast(ALPHA.order, cookie, topic)
+        val both = data(bed.retrieveTopic(cookie, topic))
+        assertEquals(listOf("Q1" to "ANSWER", "Q3" to "ANSWER"), bed.quizOf(both, ALPHA.order).map { it["question"] to it["state"] }, "한 절의 질문이 함께 ANSWER 가 아니다")
+
+        bed.passQuestion("Q1", cookie, topic)
+        val oneLeft = data(bed.retrieveTopic(cookie, topic))
+        assertEquals("QUIZ", bed.sectionAt(oneLeft, ALPHA.order)["state"], "질문이 남았는데 절의 퀴즈가 끝났다")
+        assertEquals("LOCKED", bed.sectionAt(oneLeft, BRAVO.order)["state"], "질문이 남았는데 다음 절이 열렸다")
+        bed.passQuestion("Q3", cookie, topic)
+        assertEquals("PREDICT", bed.sectionAt(data(bed.retrieveTopic(cookie, topic)), BRAVO.order)["state"])
+    }
+
     // ── 새 질문 N(고침 1 의 17) ─────────────────────────
 
     @Test
