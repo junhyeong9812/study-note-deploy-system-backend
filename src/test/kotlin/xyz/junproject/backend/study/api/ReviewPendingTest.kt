@@ -5,6 +5,8 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import xyz.junproject.backend.progress.domain.Grade
+import xyz.junproject.backend.quiz.domain.QuizSplitResult
+import xyz.junproject.backend.quiz.domain.QuizSplitter
 import xyz.junproject.backend.study.ReviewFixture
 import xyz.junproject.backend.study.ReviewFixture.PLAIN_TOPIC
 import xyz.junproject.backend.study.ReviewFixture.STAGED_TOPIC
@@ -18,6 +20,8 @@ import xyz.junproject.backend.study.reviewConfirm
 import xyz.junproject.backend.study.reviewGiveUp
 import xyz.junproject.backend.study.reviewItem
 import xyz.junproject.backend.study.reviewItems
+import xyz.junproject.backend.study.reviewAnswer
+import xyz.junproject.backend.study.reviewAnswerBody
 import xyz.junproject.backend.study.reviewToday
 import xyz.junproject.backend.study.seedAttempt
 import xyz.junproject.backend.study.todayData
@@ -245,5 +249,77 @@ class ReviewPendingTest {
         assertEquals(409, response.status, bed.text(response))
         assertEquals("not_in_today", bed.errorCode(response))
         assertEquals("THREE_DAYS", bed.wikiStatus(cookie, PLAIN_TOPIC, 1)?.get("stage"), "포기가 위키의 맞음을 덮었다")
+    }
+
+    // ── 고침 3 의 1: 같은 번호는 하루 한 자리 ─────────────────────
+
+    @Test
+    fun `해시가 바뀐 대기가 있으면 새 판의 같은 번호는 오늘 한 자리뿐이고 포기 뒤에도 들지 않으며 다음 날 나온다`() {
+        val cookie = bed.knownVisitor()
+        (1..21).forEach { bed.dueToday(cookie, PLAIN_TOPIC, it) }
+        val pendingId = UUID.randomUUID()
+        assertEquals(200, bed.answerItem(itemOf(cookie, PLAIN_TOPIC, "Q1"), cookie, attemptId = pendingId).status, "준비: 대기")
+        val changed = plainQuestionsWithChanged(1)
+        val newHash = (QuizSplitter.split(changed, ReviewFixture.PLAIN_ANSWERS) as QuizSplitResult.Split).questions.single { it.number == 1 }.hash
+        // 새 판의 Q1 도 오늘이 복습일 — 위키에서 어제 맞힌 기록
+        bed.seedAttempt(cookie, PLAIN_TOPIC, 1, ReviewFixture.daysFrom(bed.clock.instant(), -1), Grade.CORRECT, questionHash = newHash)
+        bed.commit("f3".repeat(20), mapOf("$PLAIN_TOPIC/1-question.md" to changed))
+
+        val before = bed.todayData(cookie)
+        val q1 = reviewItems(before).filter { it["topic"] == PLAIN_TOPIC && it["question"] == "Q1" }
+        assertEquals(1, q1.size, "같은 번호가 두 자리: $q1")
+        assertGiveUpOnly(q1.single(), "GRADE")
+        assertEquals(20, reviewItems(before).size, "상한은 (주제 · 번호)로 한 자리 — Q1 하나 + Q2 ~ Q20")
+        assertEquals(1, (before["remaining"] as Number).toInt(), "상한 밖은 Q21 하나")
+
+        assertEquals(200, bed.reviewGiveUp(q1.single(), cookie).status)
+        val after = bed.todayData(cookie)
+        assertFalse(reviewItems(after).any { it["topic"] == PLAIN_TOPIC && it["question"] == "Q1" && it["state"] != "DONE" },
+            "포기 뒤 새 판의 Q1 이 오늘 들어왔다: ${reviewItems(after).filter { it["question"] == "Q1" }}")
+        val newItem = mapOf("topic" to PLAIN_TOPIC, "question" to "Q1", "question_hash" to newHash, "variant" to null)
+        val refused = bed.reviewAnswer(reviewAnswerBody(newItem, UUID.randomUUID(), "새 판의 답"), cookie)
+        assertEquals(409, refused.status, bed.text(refused))
+        assertEquals("not_in_today", bed.errorCode(refused))
+
+        bed.clock.advance(Duration.ofDays(1))
+        val tomorrow = itemOf(cookie, PLAIN_TOPIC, "Q1")
+        assertEquals("ANSWER", tomorrow["state"], "다음 날 새 판의 Q1 이 나오지 않는다")
+        assertEquals(newHash, tomorrow["question_hash"])
+    }
+
+    // ── 고침 3 의 3: 번호의 종류 ──────────────────────────────
+
+    @Test
+    fun `답 시도의 번호로 포기를 보내면 처음 결과가 아니라 409 id_taken 이다`() {
+        val cookie = bed.knownVisitor()
+        bed.dueToday(cookie, PLAIN_TOPIC, 1)
+        val attemptId = UUID.randomUUID()
+        assertEquals(200, bed.answerItem(itemOf(cookie, PLAIN_TOPIC, "Q1"), cookie, attemptId = attemptId).status)
+        val response = bed.reviewGiveUp(itemOf(cookie, PLAIN_TOPIC, "Q1"), cookie, attemptId)
+        assertEquals(409, response.status, bed.text(response))
+        assertEquals("id_taken", bed.errorCode(response))
+        assertNull(bed.fake.attempts.getValue(attemptId).grade, "대기 시도가 채점됐다")
+    }
+
+    @Test
+    fun `포기의 번호로 답을 보내면 409 id_taken 이다`() {
+        val cookie = bed.knownVisitor()
+        bed.dueToday(cookie, PLAIN_TOPIC, 1)
+        bed.dueToday(cookie, PLAIN_TOPIC, 2)
+        bed.dueToday(cookie, PLAIN_TOPIC, 3)
+        // 답 전의 포기(새 시도 줄)의 번호
+        val giveUpBefore = UUID.randomUUID()
+        assertEquals(200, bed.reviewGiveUp(itemOf(cookie, PLAIN_TOPIC, "Q1"), cookie, giveUpBefore).status)
+        val first = bed.answerItem(itemOf(cookie, PLAIN_TOPIC, "Q2"), cookie, attemptId = giveUpBefore)
+        assertEquals(409, first.status, bed.text(first))
+        assertEquals("id_taken", bed.errorCode(first))
+        // 대기 시도의 포기(give_up_id)의 번호
+        assertEquals(200, bed.answerItem(itemOf(cookie, PLAIN_TOPIC, "Q2"), cookie).status)
+        val giveUpPending = UUID.randomUUID()
+        assertEquals(200, bed.reviewGiveUp(itemOf(cookie, PLAIN_TOPIC, "Q2"), cookie, giveUpPending).status)
+        val second = bed.answerItem(itemOf(cookie, PLAIN_TOPIC, "Q3"), cookie, attemptId = giveUpPending)
+        assertEquals(409, second.status, bed.text(second))
+        assertEquals("id_taken", bed.errorCode(second))
+        assertEquals("ANSWER", itemOf(cookie, PLAIN_TOPIC, "Q3")["state"])
     }
 }

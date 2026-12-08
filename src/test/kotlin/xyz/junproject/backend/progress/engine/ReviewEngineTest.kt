@@ -12,6 +12,7 @@ import org.junit.jupiter.api.TestInstance
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+import xyz.junproject.backend.progress.domain.Grade
 import xyz.junproject.backend.progress.infra.ProgressStore
 import xyz.junproject.backend.study.ReviewFixture
 import xyz.junproject.backend.study.ReviewFixture.PLAIN_TOPIC
@@ -29,6 +30,8 @@ import xyz.junproject.backend.study.dueToday
 import xyz.junproject.backend.study.finishReview
 import xyz.junproject.backend.study.installReview
 import xyz.junproject.backend.study.reviewConfirm
+import xyz.junproject.backend.study.reviewGiveUp
+import xyz.junproject.backend.study.seedAttempt
 import xyz.junproject.backend.study.reviewItem
 import xyz.junproject.backend.study.reviewItems
 import xyz.junproject.backend.study.seedCorrectOn
@@ -234,5 +237,81 @@ class ReviewEngineTest {
             "준비: round review 의 학습 시도 줄")
         assertEquals("THREE_DAYS", bed.wikiStatus(cookie, STAGED_TOPIC, 1)?.get("stage"), "review 의 줄을 도움 받은 시도로 셌다")
         assertEquals("2026-12-11", bed.wikiStatus(cookie, STAGED_TOPIC, 1)?.get("next_review_on"))
+    }
+
+    // ── 고침 2 를 실제 PostgreSQL 에서(고침 3 의 4) ────────────────
+
+    @Test
+    fun `어제 답하고 오늘 확정한 복습은 오늘 목록에 DONE 으로 남는다`() {
+        val cookie = bed.knownVisitor()
+        val now = bed.clock.instant()
+        bed.seedAttempt(cookie, STAGED_TOPIC, 1, now.minus(Duration.ofDays(2)), Grade.CORRECT)
+        bed.clock.instant = now.minus(Duration.ofDays(1))
+        val attemptId = UUID.randomUUID()
+        assertEquals(200, bed.answerItem(reviewItem(bed.todayData(cookie), STAGED_TOPIC, "Q1"), cookie, attemptId = attemptId).status)
+        bed.clock.instant = now
+        assertEquals(200, bed.reviewConfirm(attemptId, listOf(true, true, true), cookie).status)
+        val item = reviewItem(bed.todayData(cookie), STAGED_TOPIC, "Q1")
+        assertEquals("DONE", item["state"])
+        assertEquals(attemptId.toString(), item["attempt_id"])
+        assertEquals("CORRECT", item["grade"])
+    }
+
+    @Test
+    fun `대기 시도의 포기를 같은 번호로 다시 보내면 200 already 이고 다른 질문이나 남의 방문자가 그 번호를 쓰면 409 id_taken 이다`() {
+        val cookie = bed.knownVisitor()
+        bed.dueToday(cookie, STAGED_TOPIC, 1)
+        bed.dueToday(cookie, PLAIN_TOPIC, 2)
+        val attemptId = UUID.randomUUID()
+        assertEquals(200, bed.answerItem(reviewItem(bed.todayData(cookie), STAGED_TOPIC, "Q1"), cookie, attemptId = attemptId).status)
+        val pending = reviewItem(bed.todayData(cookie), STAGED_TOPIC, "Q1")
+        val giveUpId = UUID.randomUUID()
+        assertEquals(200, bed.reviewGiveUp(pending, cookie, giveUpId).status)
+        assertEquals(giveUpId, jdbc.queryForObject("SELECT give_up_id FROM review_attempt WHERE attempt_id = ?", UUID::class.java, attemptId))
+
+        val again = bed.reviewGiveUp(pending, cookie, giveUpId)
+        assertEquals(200, again.status, bed.text(again))
+        assertEquals(true, bed.data(again)["already"])
+        assertEquals(1, count("SELECT count(*) FROM quiz_grade WHERE attempt_id = ?", attemptId))
+
+        val other = bed.reviewGiveUp(reviewItem(bed.todayData(cookie), PLAIN_TOPIC, "Q2"), cookie, giveUpId)
+        assertEquals(409, other.status, bed.text(other))
+        assertEquals("id_taken", bed.errorCode(other))
+
+        val stranger = bed.knownVisitor()
+        bed.dueToday(stranger, STAGED_TOPIC, 1)
+        val strangerTry = bed.reviewGiveUp(reviewItem(bed.todayData(stranger), STAGED_TOPIC, "Q1"), stranger, giveUpId)
+        assertEquals(409, strangerTry.status, bed.text(strangerTry))
+        assertEquals("id_taken", bed.errorCode(strangerTry))
+    }
+
+    @Test
+    fun `위키 채점은 elements 와 self 의 복습 시도를 409 study_attempt 로 거절하고 위키의 시도는 받는다`() {
+        val cookie = bed.knownVisitor()
+        bed.dueToday(cookie, STAGED_TOPIC, 1)
+        bed.dueToday(cookie, PLAIN_TOPIC, 1)
+        val staged = UUID.randomUUID()
+        val plain = UUID.randomUUID()
+        assertEquals(200, bed.answerItem(reviewItem(bed.todayData(cookie), STAGED_TOPIC, "Q1"), cookie, attemptId = staged).status)
+        assertEquals(200, bed.answerItem(reviewItem(bed.todayData(cookie), PLAIN_TOPIC, "Q1"), cookie, attemptId = plain).status)
+        listOf(staged, plain).forEach { id ->
+            val response = bed.post("/api/quiz/grades", mapOf("attempt_id" to id.toString(), "grade" to "CORRECT"), cookie)
+            assertEquals(409, response.status, bed.text(response))
+            assertEquals("study_attempt", bed.errorCode(response))
+            assertEquals(0, count("SELECT count(*) FROM quiz_grade WHERE attempt_id = ?", id))
+        }
+        val wiki = bed.seedAttempt(cookie, PLAIN_TOPIC, 3, bed.clock.instant(), null)
+        assertEquals(200, bed.post("/api/quiz/grades", mapOf("attempt_id" to wiki.toString(), "grade" to "CORRECT"), cookie).status)
+    }
+
+    @Test
+    fun `give_up_id 가 없는 옛 review_attempt 에 표 준비를 두 번 돌리면 그 칸과 UNIQUE 가 하나씩 생긴다`() {
+        jdbc.execute("ALTER TABLE review_attempt DROP COLUMN give_up_id")
+        store.createSchema()
+        store.createSchema()
+        assertEquals(1, count("SELECT count(*) FROM information_schema.columns WHERE table_schema = ? AND table_name = 'review_attempt' AND column_name = 'give_up_id'", schema))
+        val indexes = jdbc.queryForList("SELECT indexdef FROM pg_indexes WHERE schemaname = ? AND tablename = 'review_attempt'", String::class.java, schema).map { it!! }
+        assertEquals(1, indexes.count { it.contains("(give_up_id)") }, "give_up_id 의 색인: $indexes")
+        assertTrue(indexes.single { it.contains("(give_up_id)") }.contains("UNIQUE"), "$indexes")
     }
 }
