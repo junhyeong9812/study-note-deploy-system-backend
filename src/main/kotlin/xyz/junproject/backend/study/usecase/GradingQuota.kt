@@ -42,6 +42,7 @@ class RedisGradingQuota(
 ) : GradingQuotaPort {
     companion object {
         const val DAILY_LIMIT = 60
+        private val log = org.slf4j.LoggerFactory.getLogger(RedisGradingQuota::class.java)
         private const val KEY_PREFIX = "study-grading:"
         private val TIME_TO_LIVE: java.time.Duration = java.time.Duration.ofDays(2)
     }
@@ -54,7 +55,12 @@ class RedisGradingQuota(
             val date = clock.instant().atZone(xyz.junproject.backend.progress.domain.ReviewSchedule.ZONE).toLocalDate().toString()
             val key = "$KEY_PREFIX$date:$visitorId"
             val count = redis.opsForValue().increment(key) ?: return GradingAccess.UNAVAILABLE
-            redis.expire(key, TIME_TO_LIVE)
+            // 만료 설정의 실패는 장애가 아니다 — 센 값으로 판정하고 기록만(고침 4 의 4 · 키에 날짜가 있어 계수에는 영향이 없다)
+            try {
+                redis.expire(key, TIME_TO_LIVE)
+            } catch (error: Exception) {
+                log.warn("study grading quota expire failed: {}", error.javaClass.simpleName)
+            }
             if (count <= dailyLimit) GradingAccess.GRANTED else GradingAccess.REFUSED
         } catch (_: Exception) {
             GradingAccess.UNAVAILABLE
@@ -107,25 +113,37 @@ class RedisGradingClaim(private val redis: StringRedisTemplate) : GradingClaimPo
     companion object {
         private const val KEY_PREFIX = "study-grading-claim:"
         val TIME_TO_LIVE: java.time.Duration = java.time.Duration.ofSeconds(120)
+        private val RELEASE_SCRIPT = org.springframework.data.redis.core.script.DefaultRedisScript(
+            "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end",
+            java.lang.Long::class.java,
+        )
     }
 
-    override fun tryClaim(attemptId: java.util.UUID): Boolean = claim(attemptId) == GradingAccess.GRANTED
+    override fun tryClaim(attemptId: java.util.UUID): Boolean = acquire(attemptId).access == GradingAccess.GRANTED
 
-    override fun claim(attemptId: java.util.UUID): GradingAccess =
-        try {
-            when (redis.opsForValue().setIfAbsent("$KEY_PREFIX$attemptId", "1", TIME_TO_LIVE)) {
-                true -> GradingAccess.GRANTED
-                false -> GradingAccess.REFUSED
-                null -> GradingAccess.UNAVAILABLE      // 파이프라인 · 트랜잭션 밖에서는 오지 않는다 — 답을 모르면 장애
+    override fun claim(attemptId: java.util.UUID): GradingAccess = acquire(attemptId).access
+
+    /** 점유 값 = 요청마다의 토큰(고침 4 의 2) */
+    override fun acquire(attemptId: java.util.UUID): GradingClaim {
+        val token = java.util.UUID.randomUUID().toString()
+        return try {
+            when (redis.opsForValue().setIfAbsent("$KEY_PREFIX$attemptId", token, TIME_TO_LIVE)) {
+                true -> GradingClaim(GradingAccess.GRANTED, token)
+                false -> GradingClaim(GradingAccess.REFUSED)
+                null -> GradingClaim(GradingAccess.UNAVAILABLE)      // 파이프라인 · 트랜잭션 밖에서는 오지 않는다 — 답을 모르면 장애
             }
         } catch (_: Exception) {
-            GradingAccess.UNAVAILABLE
+            GradingClaim(GradingAccess.UNAVAILABLE)
         }
+    }
 
-    /** 풀기의 실패는 던지지 않는다 — 기한(120초)이 지나면 풀린다 */
-    override fun release(attemptId: java.util.UUID) {
+    /**
+     * 값이 [token] 일 때만 지운다 — 견줌과 지움을 한 스크립트로(원자적 · 기한이 지나 다른 요청이 쥔 점유를 지우지 않는다).
+     * 풀기의 실패는 던지지 않는다 — 기한(120초)이 지나면 풀린다. 옛 판 `release(attemptId)`(값을 보지 않는 지움)는 재정의하지 않는다(아무것도 하지 않음)
+     */
+    override fun release(attemptId: java.util.UUID, token: String) {
         try {
-            redis.delete("$KEY_PREFIX$attemptId")
+            redis.execute(RELEASE_SCRIPT, listOf("$KEY_PREFIX$attemptId"), token)
         } catch (_: Exception) {
         }
     }

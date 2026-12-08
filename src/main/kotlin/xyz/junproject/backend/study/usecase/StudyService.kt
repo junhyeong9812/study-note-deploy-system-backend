@@ -901,7 +901,8 @@ class StudyService(
             return StudyOutcome.Manual("unavailable", tooMany = false)
         }
         // 점유 — DB 잠금을 쥐지 않고. 장애는 표지 줄 없이 503(풀리면 다시 부를 수 있다)
-        when (gradingClaim.claim(attemptId)) {
+        val claimed = gradingClaim.acquire(attemptId)
+        when (claimed.access) {
             GradingAccess.GRANTED -> Unit
             GradingAccess.REFUSED -> return rejected(requestId, action, StudyRejection.IN_PROGRESS, subject)
             GradingAccess.UNAVAILABLE -> {
@@ -909,11 +910,14 @@ class StudyService(
                 return StudyOutcome.Manual("unavailable", tooMany = false)
             }
         }
+        /** 점유 뒤 제안 줄을 남기지 못하고 일찍 끝나는 길 — 이 요청의 점유만 풀어 바로 다시 부를 수 있게(고침 4 의 3) */
+        fun releaseClaim() = claimed.token?.let { gradingClaim.release(attemptId, it) }
         // 점유 뒤 다시 — 그 사이 확정되었거나 다른 곳이 저장했으면 한도 · Claude 를 쓰지 않는다
         try {
             val (gate, records) = gateOf()
             passed(gate, records)?.let { return it }
         } catch (error: DataAccessException) {
+            releaseClaim()
             return storageFailed(error)
         }
         // 방문자 한도 — 점유를 쥔 쪽만 쓴다. 걸리면 실패로 저장(manual) · 장애는 저장하지 않고 503
@@ -924,13 +928,14 @@ class StudyService(
                 try {
                     store(marker())
                 } catch (error: DataAccessException) {
+                    releaseClaim()
                     return storageFailed(error)
                 }
                 return StudyOutcome.Manual("daily_limit", tooMany = true)
             }
             GradingAccess.UNAVAILABLE -> {
                 requestLog.log(requestId, "study $action rejected(unavailable) quota outage $subject", "warning")
-                gradingClaim.release(attemptId)
+                releaseClaim()
                 return StudyOutcome.Manual("unavailable", tooMany = false)
             }
         }
