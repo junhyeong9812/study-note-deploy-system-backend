@@ -31,6 +31,8 @@ class ClaudeRunnerClient(
     private val objectMapper: ObjectMapper,
     private val clock: Clock = Clock.systemUTC(),
     private val connectTimeout: Duration = Duration.ofSeconds(3),
+    /** 러너의 용도 — 채팅 `chat` · 채점 제안 `grading`(S3b 고침 1 의 12). 껍데기: 몸은 아직 이 값을 싣지 않는다 */
+    private val purpose: String = PURPOSE,
 ) : EscalatePort {
     private val baseUrl = runnerUrl.trim().trimEnd('/')
 

@@ -75,6 +75,10 @@ class StudyService(
     private val requestLog: RequestLog,
     /** 새 방문자의 분당 상한 — 퀴즈의 첫 답 · 첫 읽음 표시와 같은 빈 하나를 함께 쓴다 */
     private val newVisitorLimit: NewVisitorLimit,
+    /** 채점 제안을 묻는 Claude(S3b — 러너의 용도 `grading`). 껍데기: S3b 의 구현 워커가 쓴다 */
+    private val grader: xyz.junproject.backend.chat.usecase.EscalatePort = UnavailableGrader,
+    /** 채점 제안의 방문자 한도(S3b 고침 1 의 12 — 방문자 · 한국 날짜 하루 60) */
+    private val gradingQuota: GradingQuotaPort = GradingQuotaPort.CLOSED,
 ) : StudyChatPort {
     companion object {
         /** 공통의 "생각의 실마리"(명세 0절 — 모든 절 공통) */

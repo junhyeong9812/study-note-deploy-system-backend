@@ -181,4 +181,25 @@ class StudyController(
             body.text("explanation"), explanationMalformed = explanationNode != null && !explanationNode.isNull && !explanationNode.isString)
         return respond(studyService.contrast(requestId, visitorToken, contrast))
     }
+    // ── S3b(인출 → 통합) — 껍데기: 길만 두고 늘 던진다(S3b 의 구현 워커가 채운다 · 꼴은 TESTING-study-retrieve.md) ──
+
+    @PostMapping("/hints")
+    fun hint(request: HttpServletRequest, @CookieValue(VisitorCookie.NAME, required = false) visitorToken: String?,
+             @RequestHeader("X-Request-Id", required = false) incomingId: String?): ResponseEntity<Map<String, Any?>> = TODO("S3b: 힌트")
+
+    @PostMapping("/answers")
+    fun answer(request: HttpServletRequest, @CookieValue(VisitorCookie.NAME, required = false) visitorToken: String?,
+               @RequestHeader("X-Request-Id", required = false) incomingId: String?): ResponseEntity<Map<String, Any?>> = TODO("S3b: 답 · 포기")
+
+    @PostMapping("/suggestions")
+    fun suggest(request: HttpServletRequest, @CookieValue(VisitorCookie.NAME, required = false) visitorToken: String?,
+                @RequestHeader("X-Request-Id", required = false) incomingId: String?): ResponseEntity<Map<String, Any?>> = TODO("S3b: 채점 제안")
+
+    @PostMapping("/confirmations")
+    fun confirm(request: HttpServletRequest, @CookieValue(VisitorCookie.NAME, required = false) visitorToken: String?,
+                @RequestHeader("X-Request-Id", required = false) incomingId: String?): ResponseEntity<Map<String, Any?>> = TODO("S3b: 확정")
+
+    @PostMapping("/connections")
+    fun connect(request: HttpServletRequest, @CookieValue(VisitorCookie.NAME, required = false) visitorToken: String?,
+                @RequestHeader("X-Request-Id", required = false) incomingId: String?): ResponseEntity<Map<String, Any?>> = TODO("S3b: 연결 쓰기")
 }

@@ -10,8 +10,11 @@ enum class Grade { CORRECT, PARTIAL, WRONG }
 /** 복습 단계 — 다음 복습까지의 날 수. 익힘은 복습 목록에서 빠진다 */
 enum class ReviewStage(val intervalDays: Long?) { ONE_DAY(1), THREE_DAYS(3), SEVEN_DAYS(7), MASTERED(null) }
 
-/** 상태 계산에 드는 시도 하나 — grade 가 null 이면 채점하지 않고 떠난 시도 */
-data class ReviewedAttempt(val submittedAt: Instant, val grade: Grade?)
+/**
+ * 상태 계산에 드는 시도 하나 — grade 가 null 이면 채점하지 않고 떠난 시도.
+ * [assisted]: 학습 흐름에서 도움을 받은 시도(힌트를 씀 · 포기 · 정답을 본 뒤의 둘째 시도 — S3b 고침 1 의 16). 껍데기: 계산은 아직 이 칸을 보지 않는다
+ */
+data class ReviewedAttempt(val submittedAt: Instant, val grade: Grade?, val assisted: Boolean = false)
 
 /**
  * 질문 하나의 지금 상태 — 저장하지 않고 시도에서 계산한다(명세 2.2).

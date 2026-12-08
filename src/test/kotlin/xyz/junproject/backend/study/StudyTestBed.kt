@@ -225,7 +225,11 @@ class StudyTestBed(
     })
     val newVisitorLimit = NewVisitorLimit(clock, newVisitorsPerMinute)
     val quizService = QuizService(notes, progress, chatHistory, clock, logs.requestLog, newVisitorLimit = newVisitorLimit)
-    val studyService = StudyService(notes, progress, clock, logs.requestLog, newVisitorLimit)
+    /** 채점 제안의 Claude(S3b) — 부른 수 · 받은 프롬프트 · 답을 정한다 */
+    val grader = FakeGrader()
+    /** 채점 제안의 방문자 한도(S3b) — 기본은 늘 받는다 */
+    val gradingQuota = FakeGradingQuota()
+    val studyService = StudyService(notes, progress, clock, logs.requestLog, newVisitorLimit, grader, gradingQuota)
 
     val mockMvc: MockMvc = MockMvcBuilders.standaloneSetup(StudyController(studyService, logs.requestLog), QuizController(quizService, logs.requestLog))
         .setControllerAdvice(GlobalErrorHandler(logs.requestLog)).build()
