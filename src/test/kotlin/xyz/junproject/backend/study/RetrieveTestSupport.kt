@@ -147,6 +147,9 @@ class FakeGradingClaim : GradingClaimPort {
         return GradingAccess.GRANTED
     }
     override fun tryClaim(attemptId: UUID): Boolean = claim(attemptId) == GradingAccess.GRANTED
+    /** 푼 시도(고침 3 의 4 — 한도 장애 뒤 다시 부를 수 있게) */
+    val released: MutableList<UUID> = Collections.synchronizedList(mutableListOf())
+    override fun release(attemptId: UUID) { released += attemptId; claimed.remove(attemptId) }
 }
 
 // ── 시험대의 부르기(S3b) ─────────────────────────────────

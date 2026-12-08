@@ -378,6 +378,7 @@ class StudySuggestionTest {
         assertEquals(true, errorManual(failed))
         assertEquals(0, bed.grader.calls.get())
         assertFalse(bed.questionOf(bed.data(bed.retrieveTopic(cookie)), ALPHA.order, "Q1").containsKey("suggestion"), "장애가 실패로 저장되었다(표지 줄)")
+        assertEquals(listOf(attemptId), bed.gradingClaim.released, "한도 장애 뒤 점유를 풀지 않았다")
 
         bed.gradingQuota.outage = false
         val again = bed.suggest(attemptId, cookie)
