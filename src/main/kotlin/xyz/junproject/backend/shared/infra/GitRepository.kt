@@ -215,8 +215,15 @@ class GitRepository(
                 throw ShaUnresolvableException("prev=$prevSha (shallow 경계 밖 추정)")
             else throw error
         }
-        // 숨김(denylist docs·templates · 실습 폴더)은 색인·트리 입력에서 제외 (PathGuard.isHidden)
-        return parseNameStatus(output).filter { !PathGuard.isHidden(it.second) }
+        // 학습용 파일(PathGuard.isStudyFile)의 변경은 상태와 상관없이 지움 — 숨김이 뒤늦게 적용돼도 색인에 남은 글이 지워진다(다시 넣지 않는다).
+        // 그 밖의 숨김(denylist docs·templates · 실습 폴더)은 색인·트리 입력에서 제외 (PathGuard.isHidden)
+        return parseNameStatus(output).mapNotNull { (state, path) ->
+            when {
+                PathGuard.isStudyFile(path) -> 'D' to path
+                PathGuard.isHidden(path) -> null
+                else -> state to path
+            }
+        }
     }
 
     override fun allMarkdown(): List<String> =
