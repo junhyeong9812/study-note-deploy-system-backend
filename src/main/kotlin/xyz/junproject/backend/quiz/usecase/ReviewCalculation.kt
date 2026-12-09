@@ -15,8 +15,11 @@ data class ReviewProgress(val items: List<ReviewItem>, val missingTopics: Int, v
  * 저장하지 않고 시도 기록에서 매번 계산한다([ReviewSchedule.progressOf]).
  */
 object ReviewCalculation {
-    /** 복습할 것의 차례 — 다음 복습일 · 주제 · 번호 */
-    val ORDER: Comparator<ReviewItem> = compareBy({ it.progress.nextReviewOn }, { it.topic }, { it.question.number })
+    /**
+     * 복습할 것의 차례 — 다음 복습일 · 주제 · 기존 질문의 번호순 뒤에 새 질문(저장 번호가 음수 — 오늘의 복습에만 있다)의 수의 차례
+     * (조각 5 의 계약(새 질문 N) 고침 1 의 5 — 기존 질문만이면 번호순 그대로)
+     */
+    val ORDER: Comparator<ReviewItem> = compareBy({ it.progress.nextReviewOn }, { it.topic }, { it.question.number < 0 }, { kotlin.math.abs(it.question.number) })
 
     /**
      * [attempts] 를 주제마다 [splitOf] 로 읽은 지금 판의 질문에 대어 같은 번호 · 같은 해시의 시도로만 일정을 계산한다. 저장된 주제 경로도 꼴을 본 뒤에만
@@ -45,19 +48,23 @@ object ReviewCalculation {
     }
 }
 
-/**
- * (판의 SHA, 주제) → 쪼갠 결과의 기억(명세 23) — 판으로 읽은 글은 바뀌지 않아 기억해도 틀릴 수 없다. 상한([capacity])을 넘으면 오래 안 쓴 것부터 버린다(접근 순서).
- * 넣고 꺼내기만 잠금 안에서 한다 — 읽는 동안(git) 잠금을 쥐지 않는다. 같은 키를 둘이 함께 읽으면 둘 다 읽는다(결과는 같다). 읽기가 던지면(장애) 기억하지 않는다
- */
-class QuizSplitMemory(private val capacity: Int) {
-    /** 기억한 쪼갠 결과 — [content] 가 null 이면 그 판에 그 주제가 없다 */
-    private class Remembered(val content: QuizSplitResult?)
+/** (판의 SHA, 주제) → 쪼갠 결과의 기억(명세 23) — [ShaTopicMemory] 의 쪼갠 결과판 */
+typealias QuizSplitMemory = ShaTopicMemory<QuizSplitResult>
 
-    private val remembered = object : LinkedHashMap<Pair<String, String>, Remembered>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, Remembered>?): Boolean = size > capacity
+/**
+ * (판의 SHA, 주제) → 그 판의 글로 만든 결과의 기억(명세 23 — 퀴즈의 쪼갠 결과 · 학습 콘텐츠) — 판으로 읽은 글은 바뀌지 않아 기억해도 틀릴 수 없다.
+ * 상한([capacity])을 넘으면 오래 안 쓴 것부터 버린다(접근 순서). 넣고 꺼내기만 잠금 안에서 한다 — 읽는 동안(git) 잠금을 쥐지 않는다.
+ * 같은 키를 둘이 함께 읽으면 둘 다 읽는다(결과는 같다). 읽기가 던지면(장애) 기억하지 않는다
+ */
+class ShaTopicMemory<T : Any>(private val capacity: Int) {
+    /** 기억한 결과 — [content] 가 null 이면 그 판에 그 주제가 없다 */
+    private class Remembered<T>(val content: T?)
+
+    private val remembered = object : LinkedHashMap<Pair<String, String>, Remembered<T>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, Remembered<T>>?): Boolean = size > capacity
     }
 
-    fun at(sha: String, topic: String, read: () -> QuizSplitResult?): QuizSplitResult? {
+    fun at(sha: String, topic: String, read: () -> T?): T? {
         val key = sha to topic
         synchronized(remembered) { remembered[key] }?.let { return it.content }
         val content = read()

@@ -343,9 +343,10 @@ interface ProgressRecords {
     fun answersOf(visitorId: Long, attemptIds: Collection<UUID>): List<StoredAttempt>
     /**
      * 이 방문자의 가장 최근 시도 [limit] 줄까지(명세 18.2 — 복습 목록의 읽는 줄 수 상한, 넘으면 최근 것부터).
-     * 돌려주는 차례는 낸 시각 오름차순 — 답 본문 없이.
+     * 돌려주는 차례는 낸 시각 오름차순 — 답 본문 없이. [existingQuestionsOnly] 면 새 질문의 줄(저장 번호가 음수)을 [limit] 을 세기 **전에** 뺀다
+     * (위키의 오늘 복습할 것 — 조각 5 의 계약(새 질문 N) 고침 1 의 1 · 2: 새 질문의 줄이 창을 먹거나 없는 질문으로 세어지지 않게)
      */
-    fun recentAttemptsOf(visitorId: Long, limit: Int): List<AttemptSummary>
+    fun recentAttemptsOf(visitorId: Long, limit: Int, existingQuestionsOnly: Boolean = false): List<AttemptSummary>
     /**
      * 이 방문자의 시도를 (주제, 질문 번호, 질문 해시)마다 한 줄로 접어 [limit] 줄까지([QuestionAttempts]) — 주제 · 번호 · 해시의 차례.
      * 답 본문 칸을 읽지 않는다(명세 16)

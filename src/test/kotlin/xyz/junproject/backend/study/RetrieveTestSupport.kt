@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 object RetrieveFixture {
     const val TOPIC = "cs/os/95-retrieve-sample"
-    /** ALPHA 의 퀴즈가 새 질문 N1 뿐인 주제(이 조각은 N 을 받지 않는다 — 퀴즈 목록에서 빠진다) */
+    /** ALPHA 의 퀴즈가 새 질문 N1 뿐인 주제(조각 5 부터 N 을 받는다 — 기존 질문과 같은 퀴즈로) */
     const val NEW_QUESTION_TOPIC = "cs/os/96-new-question"
 
     val ALPHA = StudyFixture.ALPHA

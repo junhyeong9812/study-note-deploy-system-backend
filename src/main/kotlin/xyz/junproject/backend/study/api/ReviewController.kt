@@ -16,6 +16,7 @@ import tools.jackson.databind.JsonNode
 import xyz.junproject.backend.progress.api.VisitorCookie
 import xyz.junproject.backend.shared.api.Envelope
 import xyz.junproject.backend.shared.infra.RequestLog
+import xyz.junproject.backend.study.domain.QuestionName
 import xyz.junproject.backend.study.usecase.ConfirmationRequest
 import xyz.junproject.backend.study.usecase.ReviewAnswerRequest
 import xyz.junproject.backend.study.usecase.ReviewToday
@@ -63,7 +64,7 @@ class ReviewController(
     /** 항목 하나 — 없는 칸은 싣지 않는다(`variant` 만 null 을 싣는다) */
     private fun itemJson(item: ReviewTodayItem): Map<String, Any?> = buildMap {
         put("topic", item.topic)
-        put("question", "Q${item.number}")
+        put("question", QuestionName.nameOf(item.number))
         put("question_hash", item.questionHash)
         put("text", item.text)
         put("variant", item.variant)

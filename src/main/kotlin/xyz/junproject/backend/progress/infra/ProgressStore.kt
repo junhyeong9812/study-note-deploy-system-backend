@@ -853,9 +853,10 @@ class ProgressStore(
     }
 
     /** 최근 것부터 [limit] 줄을 읽어 낸 시각 오름차순으로 돌려준다 */
-    override fun recentAttemptsOf(visitorId: Long, limit: Int): List<AttemptSummary> =
+    override fun recentAttemptsOf(visitorId: Long, limit: Int, existingQuestionsOnly: Boolean): List<AttemptSummary> =
         reach { database -> database.query(
-            "SELECT $SUMMARY_COLUMNS WHERE a.visitor_id = ? AND $VISIBLE ORDER BY a.submitted_at DESC, a.attempt_id DESC LIMIT ?",
+            "SELECT $SUMMARY_COLUMNS WHERE a.visitor_id = ? AND $VISIBLE" + (if (existingQuestionsOnly) " AND a.question_number > 0" else "") +
+                " ORDER BY a.submitted_at DESC, a.attempt_id DESC LIMIT ?",
             summaryRow, visitorId, limit).asReversed() }
 
     /**
