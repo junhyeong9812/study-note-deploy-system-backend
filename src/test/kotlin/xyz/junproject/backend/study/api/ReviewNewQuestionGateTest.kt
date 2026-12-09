@@ -14,7 +14,9 @@ import xyz.junproject.backend.study.StudyFixture
 import xyz.junproject.backend.study.StudyTestBed
 import xyz.junproject.backend.study.answerItem
 import xyz.junproject.backend.study.hasReviewItem
-import xyz.junproject.backend.study.reviewGiveUp
+import xyz.junproject.backend.study.reviewConfirm
+import xyz.junproject.backend.study.answer
+import xyz.junproject.backend.study.NewQuestionFixture.RANGE_TOPIC
 import xyz.junproject.backend.study.reviewGrade
 import xyz.junproject.backend.study.reviewItem
 import xyz.junproject.backend.study.reviewItems
@@ -24,9 +26,10 @@ import xyz.junproject.backend.study.todayData
 import java.util.UUID
 
 /**
- * 새 질문과 복습의 상한 · 관문 · 장애 — 명세 "조각 5 의 계약 — 새 질문 N 을 받는다" 4 · 5 와 "고침 1"의 1 · 7 · 8(구현 리뷰 1 의 판정).
- * - 글 저장소의 읽기 장애(한 주제의 `4-study.md` · `2-summary.md`)는 기존 질문의 복습 · 관문을 깨지 않는다 — 그 주제의 새 질문만 그동안 "없는 질문"
- *   (채점 전의 대기는 give_up_only)이고, 장애가 풀리면 다시 나온다(장애 때의 결과를 기억하지 않는다).
+ * 새 질문과 복습의 상한 · 관문 · 장애 — 명세 "조각 5 의 계약 — 새 질문 N 을 받는다" 4 · 5 와 "고침 1"의 1 · 7 · 8(구현 리뷰 1 · 2 의 판정과 고침 2).
+ * - 글 저장소의 읽기 장애(한 주제의 `4-study.md` · `2-summary.md` — 고침 2): 그 주제의 새 질문은 이 요청에서 보이지 않는다(항목 · 자리 · 관문 ·
+ *   `missing_questions` 에 들지 않고 대기를 give_up_only 로 내리지 않는다) · 쪼갬의 기억이 차 있든 비어 있든 같다 · 풀리면 원래의 상태로 돌아온다 ·
+ *   새 질문의 쓰기는 기존 질문과 같은 실패 · 장애 주제의 기존 질문이 복습일이면 기준과 같이 503.
  * - `/api/review/grades` 는 새 질문의 복습 시도를 요소 모드의 기존 질문처럼 거절한다 · 하루 상한 20 과 새 절의 잠금은 새 질문도 센다.
  * 시험대의 오늘 = 2026-12-08(한국) · 새 질문의 기록은 저장의 꼴(`question_number = -k`)로 심는다.
  */
@@ -47,53 +50,152 @@ class ReviewNewQuestionGateTest {
     /** 지금 판을 같은 글의 새 판으로 옮긴다 — 판으로 기억한 쪼갬을 비켜 그 판의 첫 읽기를 만든다 */
     private fun freshHead(sha: String) = bed.commit(sha, mapOf("$MIXED_TOPIC/4-study.md" to NewQuestionFixture.mixedStudy()))
 
-    // ── A. 글 저장소의 읽기 장애 ───────────────────────────
+    // ── A. 글 저장소의 읽기 장애(고침 2) ───────────────────
+
+    /** 장애의 두 갈래 — 처음부터 장애(새 판 · 쪼갬의 기억이 빔) · 정상 응답을 한 번 받은 뒤 같은 판에서 장애(기억이 참) */
+    private enum class Branch { COLD, WARM }
+
+    private var headCounter = 0
+
+    /** [branch] 대로 장애를 건다 — WARM 이면 먼저 정상 today 를 받아 돌려준다(장애 없을 때의 값) · COLD 면 새 판으로 옮기고 null */
+    private fun fault(branch: Branch, cookie: Cookie, file: String): Map<String, Any?>? {
+        val healthy = when (branch) {
+            Branch.WARM -> bed.todayData(cookie)
+            Branch.COLD -> { headCounter += 1; freshHead("%02d".format(headCounter).repeat(20)); null }
+        }
+        bed.notes.failingAt += bed.notes.head to "$MIXED_TOPIC/$file"
+        return healthy
+    }
+
+    private fun warningsAbout(topic: String, run: () -> org.springframework.mock.web.MockHttpServletResponse): Pair<org.springframework.mock.web.MockHttpServletResponse, Int> {
+        val before = bed.logs.lines.size
+        val response = run()
+        return response to bed.logs.lines.drop(before).count { it.startsWith("WARN") && it.contains("topic=$topic") }
+    }
+
+    private val faultFiles = listOf("4-study.md", "2-summary.md")
 
     @Test
-    fun `한 주제의 학습 콘텐츠를 읽다 장애가 나도 기존 질문의 복습과 관문은 그대로이고 새 질문만 빠졌다가 장애가 풀리면 돌아온다`() {
-        listOf("4-study.md" to "a1".repeat(20), "2-summary.md" to "a2".repeat(20)).forEach { (file, sha) ->
-            freshHead(sha)
+    fun `처음부터 장애면 그 주제의 새 질문만 보이지 않고 나머지 목록 빠진 수 관문은 장애가 없을 때와 같으며 풀리면 돌아온다`() = hiddenDuringFault(Branch.COLD)
+
+    @Test
+    fun `정상 응답 뒤에 장애가 와도 그 주제의 새 질문만 보이지 않고 나머지 목록 빠진 수 관문은 장애가 없을 때와 같으며 풀리면 돌아온다`() = hiddenDuringFault(Branch.WARM)
+
+    private fun hiddenDuringFault(branch: Branch) {
+        faultFiles.forEach { file ->
+            val what = "$file · $branch"
             val cookie = bed.knownVisitor()
-            bed.seedAttempt(cookie, PLAIN_TOPIC, 1, december(7), Grade.CORRECT)       // 다른 주제 — 오늘 복습일
-            bed.seedAttempt(cookie, MIXED_TOPIC, 2, december(8), Grade.CORRECT)       // 장애 주제의 기존 질문 — 복습일 아님
-            seedNew(cookie, 1, december(7), Grade.CORRECT)                            // 장애 주제의 새 질문 — 오늘 복습일
-            bed.notes.failingAt += bed.notes.head to "$MIXED_TOPIC/$file"
+            bed.seedAttempt(cookie, PLAIN_TOPIC, 1, december(7), Grade.CORRECT)          // 다른 주제의 기존 질문 — 복습일
+            bed.seedAttempt(cookie, RANGE_TOPIC, 2, december(8), Grade.CORRECT)          // 다른 주제의 기존 질문 — 복습일 아님
+            bed.seedAttempt(cookie, RANGE_TOPIC, -9999, december(7), Grade.CORRECT,       // 다른 주제의 새 질문 — 복습일
+                questionHash = NewQuestionFixture.newHashOf("N9999", NewQuestionFixture.RANGE_STUDY))
+            bed.seedAttempt(cookie, MIXED_TOPIC, 2, december(8), Grade.CORRECT)          // 장애 주제의 기존 질문 — 복습일 아님
+            seedNew(cookie, 1, december(7), Grade.CORRECT)                               // 장애 주제의 새 질문 — 복습일
+            val warmHealthy = fault(branch, cookie, file)
 
-            val faulty = bed.reviewToday(cookie)
-            assertEquals(200, faulty.status, "($file 장애) 오늘의 복습이 실패했다: ${bed.text(faulty)}")
+            val (faulty, warnings) = warningsAbout(MIXED_TOPIC) { bed.reviewToday(cookie) }
+            assertEquals(200, faulty.status, "($what) 오늘의 복습이 실패했다: ${bed.text(faulty)}")
+            assertEquals(1, warnings, "($what) 한 요청에서 장애 주제의 WARN 은 한 줄")
             val during = bed.data(faulty)
-            assertEquals(listOf(PLAIN_TOPIC to "Q1"), reviewItems(during).map { it["topic"] to it["question"] }, "($file 장애) 오늘 목록")
-            assertEquals(1, (during["missing_questions"] as Number).toInt(), "($file 장애) 그동안의 새 질문은 없는 질문으로 센다")
-            val gate = topicData(cookie)
-            assertTrue("REVIEW_LOCKED" in bed.states(gate), "($file 장애) 기존 질문의 복습일인데 새 절이 잠기지 않았다: ${bed.states(gate)}")
-            assertEquals(1, (pendingOf(gate) as Number).toInt(), "($file 장애) 관문의 수")
-
+            val gateDuring = topicData(cookie)
             bed.notes.failingAt.clear()
-            val after = bed.todayData(cookie)
-            assertTrue(hasReviewItem(after, MIXED_TOPIC, "N1"), "($file) 장애가 풀렸는데 새 질문이 돌아오지 않았다(장애 때의 결과를 기억했다)")
-            assertEquals(reviewItem(during, PLAIN_TOPIC, "Q1"), reviewItem(after, PLAIN_TOPIC, "Q1"), "($file) 장애가 기존 질문의 항목을 바꿨다")
-            assertEquals(0, (after["missing_questions"] as Number).toInt())
+            val healthy = warmHealthy ?: bed.todayData(cookie)
+            val gateHealthy = topicData(cookie)
+
+            assertTrue(hasReviewItem(healthy, MIXED_TOPIC, "N1"), "($what) 준비: 장애가 없으면 N1 이 나온다")
+            assertEquals(reviewItems(healthy).filterNot { it["topic"] == MIXED_TOPIC && it["question"] == "N1" }, reviewItems(during),
+                "($what) 장애 동안의 목록 = 장애 주제의 새 질문만 뺀 것")
+            assertEquals(healthy["missing_questions"], during["missing_questions"], "($what) 장애 동안의 새 질문을 빠진 수로 셌다")
+            assertEquals(healthy["remaining"], during["remaining"], "($what)")
+            assertEquals(3, (pendingOf(gateHealthy) as Number).toInt(), "($what) 준비: PLAIN Q1 · RANGE N9999 · MIXED N1")
+            assertEquals(2, (pendingOf(gateDuring) as Number).toInt(), "($what) 관문이 장애 주제의 새 질문을 셌거나 다른 주제의 것을 빼먹었다")
+            assertTrue("REVIEW_LOCKED" in bed.states(gateDuring), "($what) 다른 주제의 복습일인데 새 절이 잠기지 않았다")
+            assertTrue(hasReviewItem(bed.todayData(cookie), MIXED_TOPIC, "N1"), "($what) 장애가 풀렸는데 새 질문이 돌아오지 않았다")
         }
     }
 
     @Test
-    fun `학습 콘텐츠를 읽는 장애 동안 채점 전의 새 질문 복습 시도는 give_up_only 이고 포기로 끝난다`() {
-        val cookie = bed.knownVisitor()
-        seedNew(cookie, 1, december(7), Grade.CORRECT)
-        val attemptId = UUID.randomUUID()
-        assertEquals(200, bed.answerItem(reviewItem(bed.todayData(cookie), MIXED_TOPIC, "N1"), cookie, attemptId = attemptId).status, "준비: N1 의 복습 답")
-        freshHead("a3".repeat(20))
-        bed.notes.failingAt += bed.notes.head to "$MIXED_TOPIC/4-study.md"
+    fun `처음부터 장애면 채점 전의 새 질문 대기는 보이지 않고 관문을 잠그지 않으며 풀리면 같은 시도로 돌아와 확정하면 일정이 그대로다`() = pendingDuringFault(Branch.COLD)
 
-        val response = bed.reviewToday(cookie)
-        assertEquals(200, response.status, bed.text(response))
-        val pending = reviewItem(bed.data(response), MIXED_TOPIC, "N1")
-        assertEquals(true, pending["give_up_only"], "장애 동안의 대기 시도에 give_up_only 가 없다: $pending")
-        assertEquals(attemptId.toString(), pending["attempt_id"])
-        listOf("elements", "answer_text").forEach { assertFalse(pending.containsKey(it), "give_up_only 항목에 $it 가 실렸다") }
-        val gaveUp = bed.reviewGiveUp(pending, cookie)
-        assertEquals(200, gaveUp.status, bed.text(gaveUp))
-        assertEquals(Grade.WRONG, bed.fake.attempts.getValue(attemptId).grade)
+    @Test
+    fun `정상 응답 뒤에 장애가 와도 채점 전의 새 질문 대기는 보이지 않고 관문을 잠그지 않으며 풀리면 같은 시도로 돌아와 확정하면 일정이 그대로다`() = pendingDuringFault(Branch.WARM)
+
+    private fun pendingDuringFault(branch: Branch) {
+        faultFiles.forEach { file ->
+            val what = "$file · $branch"
+            val cookie = bed.knownVisitor()
+            // N1 을 7일 단계까지 — 11-27 · 11-28 · 12-01 맞힘 → 12-08 복습일
+            listOf(ReviewFixture.november(27), ReviewFixture.november(28), december(1)).forEach { seedNew(cookie, 1, it, Grade.CORRECT) }
+            val attemptId = UUID.randomUUID()
+            val answered = bed.answerItem(reviewItem(bed.todayData(cookie), MIXED_TOPIC, "N1"), cookie, attemptId = attemptId)
+            assertEquals(200, answered.status, "($what) 준비: N1 의 복습 답 · ${bed.text(answered)}")
+            fault(branch, cookie, file)
+
+            val faulty = bed.reviewToday(cookie)
+            assertEquals(200, faulty.status, "($what) ${bed.text(faulty)}")
+            val during = bed.data(faulty)
+            assertEquals(emptyList<Any?>(), reviewItems(during), "($what) 장애 동안 대기가 보였다(give_up_only 로 내리지 않는다)")
+            val gate = topicData(cookie)
+            assertEquals(0, (pendingOf(gate) as Number).toInt(), "($what) 보이지 않는 대기가 관문을 잠갔다")
+            assertFalse("REVIEW_LOCKED" in bed.states(gate), "($what)")
+            assertNull(bed.fake.attempts.getValue(attemptId).grade, "($what) 장애가 대기 시도에 채점을 남겼다")
+
+            bed.notes.failingAt.clear()
+            val back = reviewItem(bed.todayData(cookie), MIXED_TOPIC, "N1")
+            assertEquals("CONFIRM", back["state"], "($what) 풀린 뒤의 상태")
+            assertEquals(attemptId.toString(), back["attempt_id"], "($what) 같은 시도로 돌아오지 않았다")
+            assertFalse(back.containsKey("give_up_only"), "($what) $back")
+            val confirmed = bed.reviewConfirm(attemptId, List(NewQuestionFixture.elementsOf("N1").size) { true }, cookie)
+            assertEquals(200, confirmed.status, "($what) ${bed.text(confirmed)}")
+            val done = reviewItem(bed.data(confirmed), MIXED_TOPIC, "N1")
+            assertEquals("TWENTY_ONE_DAYS", done["stage"], "($what) 장애가 일정을 되감았다")
+            assertEquals("2026-12-29", done["next_review_on"], "($what)")
+        }
+    }
+
+    @Test
+    fun `처음부터 장애면 장애 주제의 새 질문에 대한 쓰기는 같은 장애에서 기존 질문이 받는 실패와 같다`() = writesDuringFault(Branch.COLD)
+
+    @Test
+    fun `정상 응답 뒤에 장애가 와도 장애 주제의 새 질문에 대한 쓰기는 같은 장애에서 기존 질문이 받는 실패와 같다`() = writesDuringFault(Branch.WARM)
+
+    private fun writesDuringFault(branch: Branch) {
+        run {
+            val cookie = bed.knownVisitor()
+            bed.predictAndContrast(NewQuestionFixture.ALPHA.order, cookie, MIXED_TOPIC)     // 학습 흐름의 쓰기 — Q3 · N3 이 ANSWER
+            bed.seedAttempt(cookie, MIXED_TOPIC, 1, december(7), Grade.CORRECT)
+            seedNew(cookie, 1, december(7), Grade.CORRECT)
+            val healthy = bed.todayData(cookie)
+            val q1 = reviewItem(healthy, MIXED_TOPIC, "Q1")
+            val n1 = reviewItem(healthy, MIXED_TOPIC, "N1")
+            if (branch == Branch.COLD) { headCounter += 1; freshHead("%02d".format(headCounter + 50).repeat(20)) }
+            bed.notes.failingAt += bed.notes.head to "$MIXED_TOPIC/4-study.md"
+
+            fun failureOf(response: org.springframework.mock.web.MockHttpServletResponse) = response.status to bed.errorCode(response)
+            val oldReview = failureOf(bed.answerItem(q1, cookie))
+            val newReview = failureOf(bed.answerItem(n1, cookie))
+            assertTrue(oldReview.first >= 500, "($branch) 준비: 기존 질문의 복습 답은 장애에서 실패한다(기준과 같다) · $oldReview")
+            assertEquals(oldReview, newReview, "($branch) 복습 답 — 새 질문의 실패가 기존 질문과 다르다")
+            val oldLearn = failureOf(bed.answer("Q3", cookie, topic = MIXED_TOPIC))
+            val newLearn = failureOf(bed.answer("N3", cookie, topic = MIXED_TOPIC))
+            assertTrue(oldLearn.first >= 500, "($branch) 준비: 기존 질문의 학습 답은 장애에서 실패한다 · $oldLearn")
+            assertEquals(oldLearn, newLearn, "($branch) 학습 답 — 새 질문의 실패가 기존 질문과 다르다")
+            bed.notes.failingAt.clear()
+        }
+    }
+
+    @Test
+    fun `장애 주제의 기존 질문이 오늘 복습일이면 기준과 같이 오늘의 복습은 503 이다`() {
+        Branch.entries.forEach { branch ->
+            val cookie = bed.knownVisitor()
+            bed.seedAttempt(cookie, PLAIN_TOPIC, 1, december(7), Grade.CORRECT)
+            bed.seedAttempt(cookie, MIXED_TOPIC, 1, december(7), Grade.CORRECT)
+            fault(branch, cookie, "4-study.md")
+            val response = bed.reviewToday(cookie)
+            assertEquals(503, response.status, "($branch) ${bed.text(response)}")
+            assertEquals("content_unavailable", bed.errorCode(response))
+            bed.notes.failingAt.clear()
+        }
     }
 
     // ── C. 스스로 채점의 거절 ─────────────────────────────
