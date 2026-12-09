@@ -30,6 +30,7 @@ import java.util.UUID
  * - `today`: 오늘(12-08) 복습일인 다섯 — self 의 GRADE(Q1) · elements 의 CONFIRM(제안 있음 — 요소 2 는 없음) · elements 의 ANSWER(바꾼 질문) ·
  *   확정 대기 중 학습 콘텐츠가 없어진 elements 시도(`give_up_only` — 고침 2 의 2) ·
  *   끝낸 것 셋은 목록의 끝(self 의 틀림 · elements 의 맞음 — 바꾼 질문의 답 · self 의 익힘 — `next_review_on` 없음, 고침 2 의 7).
+ * 고침 4 의 2: CONFIRM · GRADE · DONE 항목(포기 · give_up_only 밖)에 `my_answer`(쓴 글 = [xyz.junproject.backend.study.RetrieveFixture.ANSWER_TEXT]).
  * 번호는 고정값이다. 어긋나면 실제 몸을 `build/review-today-contract.actual.json` 에 쓴다(검토한 뒤에만 표본으로 옮긴다).
  */
 class ReviewTodayContractSampleTest {
@@ -92,6 +93,7 @@ class ReviewTodayContractSampleTest {
             val topic = item["topic"] as String
             val number = (item["question"] as String).drop(1).toInt()
             assertEquals(ReviewFixture.hashOf(topic, number), item["question_hash"], "표본의 해시가 틀렸다: $topic Q$number")
+            item["my_answer"]?.let { assertEquals(RetrieveFixture.ANSWER_TEXT, it, "표본의 내 답이 틀렸다: $topic Q$number") }
             item["answer_text"]?.let { assertEquals(ReviewFixture.answerTextOf(topic, number), it, "표본의 정답 글이 틀렸다: $topic Q$number") }
             if (item["give_up_only"] == true) assertEquals(ReviewFixture.questionTextOf(topic, number), item["text"], "give_up_only 의 글은 원래 질문")
             else if (item["variant"] == null) assertEquals(ReviewFixture.questionTextOf(topic, number), item["text"], "표본의 질문 글이 틀렸다")
