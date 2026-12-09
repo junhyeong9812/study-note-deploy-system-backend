@@ -14,7 +14,8 @@ enum class ReviewItemState { ANSWER, CONFIRM, GRADE, DONE }
 /**
  * 오늘의 복습 항목 하나(S4 — 꼴은 TESTING-study-review.md · [giveUpOnly] 는 고침 2). [variant] = 보인 바꾼 질문의 번호(0 부터 · self 는 늘 null) ·
  * [progress] = 지금의 일정(DONE 은 채점 뒤의 것). 상태마다의 칸: CONFIRM = [attemptId] · [elements] · [suggestion] /
- * GRADE = [attemptId] · [answerText] / DONE = [attemptId] · [answerText] · [grade] · [elements](elements) · [variantAnswer](바꾼 질문에 답이 있으면)
+ * GRADE = [attemptId] · [answerText] / DONE = [attemptId] · [answerText] · [grade] · [elements](elements) · [variantAnswer](바꾼 질문에 답이 있으면) ·
+ * [myAnswer] = CONFIRM · GRADE · DONE 에서 그 시도에 쓴 글 그대로(고침 4 의 2 — 포기로 끝난 시도 · [giveUpOnly] 에는 없다)
  */
 data class ReviewTodayItem(
     val topic: String,
@@ -33,6 +34,7 @@ data class ReviewTodayItem(
     val variantAnswer: String? = null,
     /** 풀 수 없게 된 채점 대기(고침 2 의 2 — 해시가 바뀜 · 판을 읽을 수 없음) — 포기로만 끝낸다(요소 · 정답 글 · 제안 없이) */
     val giveUpOnly: Boolean = false,
+    val myAnswer: String? = null,
 )
 
 /**

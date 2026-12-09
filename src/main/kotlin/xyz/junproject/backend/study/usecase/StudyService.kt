@@ -1215,7 +1215,9 @@ class StudyService(
                 suggestion = if (state == ReviewItemState.CONFIRM) suggestionOf(review.checks, attempt.attemptId) else null,
                 answerText = if (state == ReviewItemState.CONFIRM) null else answerOf(key.topicPath, key.questionNumber),
                 grade = attempt.grade,
-                variantAnswer = if (state == ReviewItemState.DONE) shown?.answer else null)
+                variantAnswer = if (state == ReviewItemState.DONE) shown?.answer else null,
+                // 포기로 끝난 시도(포기 번호가 있다 — 답 전 포기는 그 시도 번호 자신)에는 싣지 않는다
+                myAnswer = if (attempt.giveUpId == null) attempt.answer else null)
         }
         val freshItems = slots.fresh.map { item ->
             val key = ReviewQuestionKey(item.topic, item.question.number, item.question.hash)

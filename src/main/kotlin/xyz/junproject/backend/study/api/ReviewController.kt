@@ -78,6 +78,7 @@ class ReviewController(
         item.answerText?.let { put("answer_text", it) }
         item.grade?.let { put("grade", it.name) }
         item.variantAnswer?.let { put("variant_answer", it) }
+        item.myAnswer?.let { put("my_answer", it) }
     }
 
     /** 처리 — 몸을 풀어 [handle] 에 넘긴다(415 · 413 이면 그 응답) */
