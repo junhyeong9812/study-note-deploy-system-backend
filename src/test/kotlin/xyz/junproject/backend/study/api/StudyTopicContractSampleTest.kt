@@ -11,7 +11,10 @@ import xyz.junproject.backend.study.StudyFixture
 import xyz.junproject.backend.study.StudyFixture.ALPHA
 import xyz.junproject.backend.study.StudyFixture.BRAVO
 import xyz.junproject.backend.study.StudyFixture.CHARLIE
+import xyz.junproject.backend.progress.domain.Grade
+import xyz.junproject.backend.study.ReviewFixture
 import xyz.junproject.backend.study.StudyTestBed
+import xyz.junproject.backend.study.seedAttempt
 import xyz.junproject.backend.study.answer
 import xyz.junproject.backend.study.confirm
 import xyz.junproject.backend.study.connect
@@ -29,6 +32,7 @@ import java.util.UUID
  *   Q4 CONFIRM(제안 실패 manual) · Q5 RETRY · Q6 DONE(맞음) · Q7 DONE(포기) — 인출 중이라 DONE 에 요소 · 정답 글이 없다 · BRAVO · CHARLIE LOCKED · 통합 LOCKED.
  * - `connecting`: 모든 네 단계 절 CONTRASTED · ALPHA 의 질문 모두 DONE(요소 · 정답 글이 있다) · 통합 CONNECT(Q8 LOCKED).
  * - `integrating`: 연결 쓰기를 낸 뒤 · 통합 QUIZ + connections · Q8 ANSWER(통합 인출 중 — 네 단계 절의 DONE 에 요소 · 정답 글이 없다).
+ * - `review_locked`(S4): 오늘 복습이 하나 남은 새 방문자 — ALPHA = REVIEW_LOCKED(`id` 만) · 셋 모두 `review_gate` 를 싣는다(앞의 셋은 `{pending: 0}`).
  * 번호 · 시각은 고정값이다. 견줌에서 어긋나면 실제 몸을 `build/topic-contract.actual.json` 에 쓴다(검토한 뒤에만 표본으로 옮긴다).
  */
 class StudyTopicContractSampleTest {
@@ -122,7 +126,13 @@ class StudyTopicContractSampleTest {
         ok(bed.connect(listOf("세 절은 보호를 위해 모드를 나누고 인터럽트로 잇는다"), cookie, connectionId = fixed(4, 1), topic = TOPIC), "연결 쓰기")
         val integrating = snapshot(cookie)
 
-        val actual = linkedMapOf<String, Any?>("retrieving" to retrieving, "connecting" to connecting, "integrating" to integrating)
+        // 오늘 복습이 남은 새 방문자(S4 — 조각 4 의 계약 backend 4 · 고침 1 의 10): ALPHA 가 REVIEW_LOCKED(id 만) · review_gate.pending = 1
+        val reviewer = bed.knownVisitor()
+        bed.seedAttempt(reviewer, StudyFixture.PLAIN_TOPIC, 1, ReviewFixture.daysFrom(bed.clock.instant(), -1), Grade.CORRECT)
+        val reviewLocked = snapshot(reviewer)
+
+        val actual = linkedMapOf<String, Any?>("retrieving" to retrieving, "connecting" to connecting, "integrating" to integrating,
+            "review_locked" to reviewLocked)
         val expected = javaClass.getResource(SAMPLE)?.readText(Charsets.UTF_8)
         if (expected == null || bed.body(expected) != actual) {
             File("build/topic-contract.actual.json").apply { parentFile.mkdirs() }.writeText(pretty(actual), Charsets.UTF_8)

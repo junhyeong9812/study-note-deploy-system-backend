@@ -17,6 +17,9 @@
         ],
         "state": "CONNECT"
       },
+      "review_gate": {
+        "pending": 0
+      },
       "sections": [
         {
           "id": "intro",
@@ -253,6 +256,9 @@
         ],
         "state": "QUIZ"
       },
+      "review_gate": {
+        "pending": 0
+      },
       "sections": [
         {
           "id": "intro",
@@ -431,6 +437,9 @@
         ],
         "state": "LOCKED"
       },
+      "review_gate": {
+        "pending": 0
+      },
       "sections": [
         {
           "id": "intro",
@@ -559,6 +568,83 @@
           ],
           "state": "QUIZ",
           "title": "1. 첫 절 ALPHA-TITLE-MARK"
+        },
+        {
+          "kind": "READ_ONLY",
+          "order": 3,
+          "state": "LOCKED"
+        },
+        {
+          "kind": "STAGED",
+          "order": 4,
+          "state": "LOCKED"
+        },
+        {
+          "kind": "READ_ONLY",
+          "order": 5,
+          "state": "LOCKED"
+        },
+        {
+          "kind": "STAGED",
+          "order": 6,
+          "state": "LOCKED"
+        },
+        {
+          "kind": "READ_ONLY",
+          "order": 7,
+          "state": "LOCKED"
+        }
+      ],
+      "thinking_prompts": [
+        "내가 풀어야 한다면 가장 단순한 방법은?",
+        "그 방법은 어디서 문제가 생길까?",
+        "비슷한 문제를 어디서 봤나?"
+      ],
+      "topic": "cs/os/98-contract-sample",
+      "unavailable_reason": null
+    },
+    "success": true
+  },
+  "review_locked": {
+    "data": {
+      "available": true,
+      "integration": {
+        "quiz": [
+          {
+            "hint_texts": [],
+            "hints_opened": 0,
+            "question": "Q8",
+            "state": "LOCKED",
+            "text": "8. 질문 8 의 글"
+          }
+        ],
+        "state": "LOCKED"
+      },
+      "review_gate": {
+        "pending": 1
+      },
+      "sections": [
+        {
+          "id": "intro",
+          "kind": "READ_ONLY",
+          "markdown": "# 학습 표본 INTRO-TITLE-MARK\n\n머리말 INTRO-BODY-MARK\n\n",
+          "order": 0,
+          "state": "OPEN",
+          "title": ""
+        },
+        {
+          "id": "0ab55782",
+          "kind": "READ_ONLY",
+          "markdown": "## 해결하는 문제 PROBLEM-TITLE-MARK\n\nPROBLEM-BODY-MARK 이 주제가 푸는 문제의 글\n\n",
+          "order": 1,
+          "state": "OPEN",
+          "title": "해결하는 문제 PROBLEM-TITLE-MARK"
+        },
+        {
+          "id": "273710b0",
+          "kind": "STAGED",
+          "order": 2,
+          "state": "REVIEW_LOCKED"
         },
         {
           "kind": "READ_ONLY",

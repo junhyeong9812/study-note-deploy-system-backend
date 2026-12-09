@@ -181,8 +181,11 @@ data class StudyElementCheck(
 /** 통합의 연결 쓰기 한 칸 */
 data class StudyConnection(val connectionId: UUID, val topicPath: String, val slot: Int, val text: String, val submittedAt: Instant)
 
-/** 그 번호의 줄의 주인 — 방문자 · 주제 · 질문 번호(연결 쓰기는 null) · 학습 흐름의 시도인가(시도 번호만 — 위키의 시도는 거짓) */
-data class StudyRowOwner(val visitorId: Long, val topicPath: String, val questionNumber: Int?, val study: Boolean = true)
+/**
+ * 그 번호의 줄의 주인 — 방문자 · 주제 · 질문 번호(연결 쓰기는 null) · 학습 흐름(`round = 'learn'`)의 시도인가(시도 번호만 — 위키 · 복습의 시도는 거짓) ·
+ * 복습 화면의 시도인가(S4 — `review_attempt` 가 있다)
+ */
+data class StudyRowOwner(val visitorId: Long, val topicPath: String, val questionNumber: Int?, val study: Boolean = true, val review: Boolean = false)
 
 /** 하루 상한을 세는 것 — 힌트 칸 · 시도(위키 · 학습 함께 — `quiz_attempt`) · 확정한 학습 시도 · 연결 쓰기의 줄 */
 enum class StudyDailyCount { HINTS, ATTEMPTS, CONFIRMATIONS, CONNECTIONS }
@@ -216,7 +219,76 @@ interface StudyRetrieveSession {
     fun insertChecks(checks: List<StudyElementCheck>): Int
     fun insertGrade(attemptId: UUID, grade: Grade, gradedAt: Instant)
     fun insertConnections(connections: List<StudyConnection>)
+    /** 이 방문자의 복습 기록(S4 — [ReviewRecords]) — 잠금 아래에서 읽은 것. 기본(복습의 기록을 두지 않는 저장소): 없음 */
+    fun reviewRecords(dayStart: Instant, dayEnd: Instant): ReviewRecords = ReviewRecords.EMPTY
+    /** 복습 시도를 넣는다(S4) — `quiz_attempt` + `review_attempt`(+ 단계 주제면 `study_attempt` 의 `round='review'` · + [NewReviewAttempt.grade] 면 채점) */
+    fun insertReviewAttempt(attempt: NewReviewAttempt): Unit =
+        throw org.springframework.dao.DataAccessResourceFailureException("this progress store keeps no review records")
+    /**
+     * 채점 대기 복습 시도의 포기(S4 고침 2 의 3) — 그 시도에 틀림을 채점하고 포기 요청의 번호([giveUpId])를 그 시도의 `review_attempt.give_up_id` 에 남긴다
+     * (같은 번호의 재전송을 알아본다 · 번호는 겹치지 않는다 — 겹치면 키 위반)
+     */
+    fun giveUpReviewAttempt(attemptId: UUID, giveUpId: UUID, gradedAt: Instant): Unit =
+        throw org.springframework.dao.DataAccessResourceFailureException("this progress store keeps no review records")
+    /** 그 포기 번호를 남긴 복습 시도의 주인(S4 고침 2 의 3 — 없으면 null) — `review = true` · `study = false` */
+    fun reviewGiveUpOwner(giveUpId: UUID): StudyRowOwner? = null
+    /** 그 질문의 보이는 시도(낸 시각의 차례 · 본문 없이) — 잠금 아래에서 복습일인가를 다시 판정한다(S4 고침 2 의 4) */
+    fun questionAttempts(topicPath: String, questionNumber: Int): List<AttemptSummary> =
+        throw org.springframework.dao.DataAccessResourceFailureException("this progress store keeps no review records")
 }
+
+// ── 오늘의 복습(S4)의 기록 ────────────────────────────────────
+
+/** 복습의 질문 하나 — 주제 · 번호 · 질문 해시(원래 질문의 것 — 바꾼 질문으로 답해도) */
+data class ReviewQuestionKey(val topicPath: String, val questionNumber: Int, val questionHash: String)
+
+/**
+ * 복습 화면에서 낸 시도 하나(`review_attempt` + 그 `quiz_attempt` · `quiz_grade`). [variant] = 보인 바꾼 질문의 번호(0 부터 · null 이면 원래 질문) ·
+ * [staged] = 단계 주제의 시도(`study_attempt` 의 `round='review'` 가 있다 — 요소 확정으로 채점) · [elementCount] = 그때 그 질문의 요소 수 ·
+ * [answer] 는 학습자의 글(로그에 남기지 않는다) · [contentSha] 는 그 시도가 읽은 판
+ */
+data class ReviewAttemptRecord(
+    val attemptId: UUID,
+    val topicPath: String,
+    val questionNumber: Int,
+    val questionHash: String,
+    val answer: String,
+    val contentSha: String,
+    val variant: Int?,
+    val submittedAt: Instant,
+    val grade: Grade?,
+    val gradedAt: Instant?,
+    val staged: Boolean,
+    val elementCount: Int?,
+    /** 채점 대기 중 포기한 요청의 번호(S4 고침 2 의 3 — 없으면 null) */
+    val giveUpId: UUID? = null,
+) {
+    val key: ReviewQuestionKey get() = ReviewQuestionKey(topicPath, questionNumber, questionHash)
+}
+
+/**
+ * 한 방문자의 복습 기록 — [attempts] = 그날([dayStart, dayEnd))에 낸 것 · 그날 채점된 것 · 아직 채점이 없는 것(낸 시각의 차례 — S4 고침 2 의 1) ·
+ * [checks] = 그 시도들의 요소 확인 · [gradedCounts] = 질문마다 채점된 복습 시도의 수(바꾼 질문을 돌리는 차례)
+ */
+data class ReviewRecords(val attempts: List<ReviewAttemptRecord>, val checks: List<StudyElementCheck>, val gradedCounts: Map<ReviewQuestionKey, Int>) {
+    companion object {
+        val EMPTY = ReviewRecords(emptyList(), emptyList(), emptyMap())
+    }
+}
+
+/**
+ * 넣을 복습 시도 — `quiz_attempt`([submission] — 원래 질문의 번호 · 해시) + `review_attempt`([variant]).
+ * [elementCount] 가 있으면 단계 주제의 시도라 `study_attempt(round='review', ordinal=1, hints_used=0)` 도 · [grade] 가 있으면 채점도(포기의 틀림)
+ */
+data class NewReviewAttempt(
+    val submission: AnswerSubmission,
+    val variant: Int?,
+    val elementCount: Int?,
+    val submittedAt: Instant,
+    val grade: Grade?,
+    /** 포기의 번호(S4 고침 3 의 3 — 답 전 포기는 그 시도 번호 자신을 `give_up_id` 에 남겨 번호의 종류를 안다) */
+    val giveUpId: UUID? = null,
+)
 
 /** 저장된 예측 · 대조의 갈래 — 새로 넣음 · 같은 번호의 재전송(처음 결과) · 이미 낸 절(다른 번호 — 처음 것이 그대로) */
 enum class StudyWriteResult { SAVED, REPLAYED, ALREADY }
@@ -238,8 +310,9 @@ sealed interface StudyWrite {
 /**
  * 방문자 · 시도 · 채점 · 읽음 표시의 저장소. DB 오류는 예외(스프링의 DataAccessException)로 던진다 — "없음"과 "확인 불가"를 가른다.
  * 시도와 채점 · 읽음 표시는 덧붙이기만 한다(어느 줄도 고치지 않는다 — 지워지는 것은 방문자의 삭제에 딸려서뿐).
- * 학습 흐름의 확정 전 시도(`study_attempt` 에 있고 채점이 없는 시도 — S3b 고침 1 의 3)는 시도를 읽는 모든 길(상태 · 복습 · 다시 보기 · 끝냄 · 히스토리)에서 빠진다.
- * 세는 길(하루 상한 · 지울 수)과 시도 하나의 조회([findAttempt] · [recordGrade])는 그대로 본다. 학습 흐름의 시도는 [AttemptSummary.assisted] 를 싣는다.
+ * 학습 흐름의 확정 전 시도(`study_attempt` 에 있고 채점이 없는 시도 — S3b 고침 1 의 3)와 채점 없는 복습 시도(`review_attempt` 에 있고 채점이 없는 시도 — S4 고침 1 의 3)는
+ * 시도를 읽는 모든 길(상태 · 복습 · 다시 보기 · 끝냄 · 히스토리)에서 빠진다.
+ * 세는 길(하루 상한 · 지울 수)과 시도 하나의 조회([findAttempt] · [recordGrade])는 그대로 본다. 학습 흐름(`round = 'learn'`)의 시도는 [AttemptSummary.assisted] 를 싣는다.
  */
 interface ProgressRecords {
     /** 표 만들기 — 여러 번 · 두 자리가 동시에 돌아도 안전하다 */
@@ -347,4 +420,10 @@ interface ProgressRecords {
      */
     fun <T> inStudyLock(visitorId: Long, topicPath: String, work: (StudyRetrieveSession) -> T): T =
         throw org.springframework.dao.DataAccessResourceFailureException("this progress store keeps no study retrieve records")
+    /**
+     * 학습 흐름(round 와 상관없이 `study_attempt`) 또는 복습(`review_attempt`)의 시도인가 — 위키 채점의 가드(S4 고침 2 의 6). 기본: 학습 흐름의 시도만
+     */
+    fun isStudyFlowAttempt(visitorId: Long, attemptId: UUID): Boolean = studyAttemptOf(visitorId, attemptId) != null
+    /** 이 방문자의 복습 기록(S4 — 잠금 없이 읽는다). 기본(복습의 기록을 두지 않는 저장소): 없음 */
+    fun reviewRecordsOf(visitorId: Long, dayStart: Instant, dayEnd: Instant): ReviewRecords = ReviewRecords.EMPTY
 }

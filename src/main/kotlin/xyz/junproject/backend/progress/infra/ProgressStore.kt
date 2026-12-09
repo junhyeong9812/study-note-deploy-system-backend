@@ -17,6 +17,10 @@ import xyz.junproject.backend.progress.usecase.QuestionAttempts
 import xyz.junproject.backend.progress.usecase.QuizOpinion
 import xyz.junproject.backend.progress.usecase.ReadingMark
 import xyz.junproject.backend.progress.usecase.ReadingMarkWrite
+import xyz.junproject.backend.progress.usecase.NewReviewAttempt
+import xyz.junproject.backend.progress.usecase.ReviewAttemptRecord
+import xyz.junproject.backend.progress.usecase.ReviewQuestionKey
+import xyz.junproject.backend.progress.usecase.ReviewRecords
 import xyz.junproject.backend.progress.usecase.StoredAttempt
 import xyz.junproject.backend.progress.usecase.ElementCheckSource
 import xyz.junproject.backend.progress.usecase.NewStudyAttempt
@@ -45,7 +49,7 @@ import java.time.ZoneOffset
 import java.util.UUID
 
 /**
- * PostgreSQL 저장소 — 표 study_visitor · quiz_attempt · quiz_grade · reading_mark · quiz_opinion · study_prediction · study_contrast(실습의 표 practice_submission · practice_baseline 도 여기서 만든다 — 쓰는 쪽은 PracticeStore).
+ * PostgreSQL 저장소 — 표 study_visitor · quiz_attempt · quiz_grade · reading_mark · quiz_opinion · study_prediction · study_contrast · 인출(S3b)의 표 · review_attempt(실습의 표 practice_submission · practice_baseline 도 여기서 만든다 — 쓰는 쪽은 PracticeStore).
  * 표는 처음 닿을 때 만든다(만들기에 성공하기 전까지는 호출마다 다시 시도한다) — 뜬 직후의 미리 만들기는 설정이 부른다.
  * DB 에 닿지 못하면([couldNotConnect]) [unavailablePause] 동안은 DB 에 닿아 보지 않고 곧바로 실패한다(명세 15 · 16) — 요청마다 풀 대기(2초)를 치르지 않게.
  * 풀이 바닥나 기다리다 넘은 것 · SQL 오류는 그 요청만 실패한다(쉼을 걸지 않는다). 쉼은 흐른 시간([nanoTime])으로 잰다.
@@ -228,16 +232,28 @@ class ProgressStore(
             )
             """,
             "CREATE INDEX IF NOT EXISTS study_connection_visitor_submitted ON study_connection (visitor_id, submitted_at)",
+            // 오늘의 복습(S4) — 복습 화면에서 낸 시도의 표시. variant = 보인 바꾼 질문의 번호(0 부터 · NULL 이면 원래 질문). 시도가 지워지면 함께 ·
+            // 넣기만 한다. IF NOT EXISTS — 다른 표는 건드리지 않는다
+            """
+            CREATE TABLE IF NOT EXISTS review_attempt (
+                attempt_id   UUID PRIMARY KEY REFERENCES quiz_attempt (attempt_id) ON DELETE CASCADE,
+                variant      INT,
+                submitted_at TIMESTAMPTZ NOT NULL,
+                give_up_id   UUID UNIQUE
+            )
+            """,
+            // 채점 대기 중 포기한 요청의 번호(S4 고침 2 의 3) — 위의 표를 먼저 만든 DB 에도
+            "ALTER TABLE review_attempt ADD COLUMN IF NOT EXISTS give_up_id UUID UNIQUE",
         )
 
         /**
-         * 시도를 읽는 길에서 학습 흐름의 확정 전 시도를 빼는 조건(S3b 고침 1 의 3) — 별칭 `a` · `g` · `s` 의 이음([STUDY_JOIN])과 함께 쓴다.
-         * 포기의 줄은 틀림 채점이 함께 들어 늘 보인다
+         * 시도를 읽는 길에서 학습 흐름의 확정 전 시도(S3b 고침 1 의 3)와 채점 없는 복습 시도(S4 고침 1 의 3)를 빼는 조건 —
+         * 별칭 `a` · `g` · `s` · `r` 의 이음([VISIBILITY_JOIN])과 함께 쓴다. 포기의 줄은 틀림 채점이 함께 들어 늘 보인다
          */
-        const val VISIBLE = "(s.attempt_id IS NULL OR g.attempt_id IS NOT NULL)"
-        const val STUDY_JOIN = "LEFT JOIN study_attempt s ON s.attempt_id = a.attempt_id"
-        /** 도움을 받은 학습 시도(고침 1 의 16) — 힌트를 씀 · 포기 · 둘째 시도 */
-        const val ASSISTED = "(s.attempt_id IS NOT NULL AND (s.hints_used > 0 OR s.kind = 'GIVE_UP' OR s.ordinal = 2))"
+        const val VISIBLE = "((s.attempt_id IS NULL AND r.attempt_id IS NULL) OR g.attempt_id IS NOT NULL)"
+        const val VISIBILITY_JOIN = "LEFT JOIN study_attempt s ON s.attempt_id = a.attempt_id LEFT JOIN review_attempt r ON r.attempt_id = a.attempt_id"
+        /** 도움을 받은 학습 시도(고침 1 의 16) — 학습 흐름(`round = 'learn'`)에서 힌트를 씀 · 포기 · 둘째 시도. 복습의 시도는 보지 않는다(S4 고침 1 의 7) */
+        const val ASSISTED = "(s.attempt_id IS NOT NULL AND s.round = 'learn' AND (s.hints_used > 0 OR s.kind = 'GIVE_UP' OR s.ordinal = 2))"
 
         /** 예측 · 대조의 표 — 같은 꼴의 묶음([recordStudy])이 둘을 함께 쓴다(이름은 이 코드의 상수만 — 입력이 들지 않는다) */
         enum class StudyTable(val table: String, val idColumn: String) {
@@ -365,13 +381,83 @@ class ProgressStore(
             gradedAt = result.getObject("graded_at", OffsetDateTime::class.java)?.toInstant(),
         )
 
-        /** 그 번호의 줄의 주인(없으면 null) — [sql] 의 칸: 방문자 · 주제 · 질문 번호(없으면 NULL) · 학습 흐름인가 */
+        /**
+         * 이 방문자의 복습 기록(S4) — 그날([dayStart, dayEnd))에 낸 복습 시도와 아직 채점이 없는 복습 시도(낸 시각의 차례) · 그 시도들의 요소 확인 ·
+         * 질문마다 채점된 복습 시도의 수. 방문자 조건은 quiz_attempt 의 색인으로 찾는다
+         */
+        fun readReviewRecords(connection: Connection, visitorId: Long, dayStart: Instant, dayEnd: Instant): ReviewRecords {
+            val attempts = connection.prepareStatement(
+                "SELECT a.attempt_id, a.topic_path, a.question_number, a.question_hash, a.answer, a.content_sha, r.variant, r.submitted_at, r.give_up_id, " +
+                    "g.grade, g.graded_at, s.attempt_id IS NOT NULL AS staged, s.element_count FROM review_attempt r " +
+                    "JOIN quiz_attempt a ON a.attempt_id = r.attempt_id LEFT JOIN quiz_grade g ON g.attempt_id = r.attempt_id " +
+                    "LEFT JOIN study_attempt s ON s.attempt_id = r.attempt_id " +
+                    "WHERE a.visitor_id = ? AND ((r.submitted_at >= ? AND r.submitted_at < ?) OR g.attempt_id IS NULL OR (g.graded_at >= ? AND g.graded_at < ?)) " +
+                    "ORDER BY r.submitted_at, a.attempt_id",
+            ).use { statement ->
+                statement.setLong(1, visitorId)
+                statement.setObject(2, timestamp(dayStart))
+                statement.setObject(3, timestamp(dayEnd))
+                statement.setObject(4, timestamp(dayStart))
+                statement.setObject(5, timestamp(dayEnd))
+                statement.executeQuery().use { result ->
+                    buildList {
+                        while (result.next()) add(ReviewAttemptRecord(
+                            attemptId = result.getObject("attempt_id", UUID::class.java),
+                            topicPath = result.getString("topic_path"),
+                            questionNumber = result.getInt("question_number"),
+                            questionHash = result.getString("question_hash"),
+                            answer = result.getString("answer"),
+                            contentSha = result.getString("content_sha"),
+                            variant = (result.getObject("variant") as Number?)?.toInt(),
+                            submittedAt = result.getObject("submitted_at", OffsetDateTime::class.java).toInstant(),
+                            grade = result.getString("grade")?.let(Grade::valueOf),
+                            gradedAt = result.getObject("graded_at", OffsetDateTime::class.java)?.toInstant(),
+                            staged = result.getBoolean("staged"),
+                            elementCount = (result.getObject("element_count") as Number?)?.toInt(),
+                            giveUpId = result.getObject("give_up_id", UUID::class.java),
+                        ))
+                    }
+                }
+            }
+            val checks = if (attempts.isEmpty()) emptyList() else connection.prepareStatement(
+                "SELECT attempt_id, source, element_no, present, quote, created_at FROM study_element_check WHERE attempt_id = ANY(?) " +
+                    "ORDER BY attempt_id, source, element_no",
+            ).use { statement ->
+                statement.setArray(1, connection.createArrayOf("uuid", attempts.map { it.attemptId }.toTypedArray()))
+                statement.executeQuery().use { result ->
+                    buildList {
+                        while (result.next()) add(StudyElementCheck(
+                            result.getObject("attempt_id", UUID::class.java), ElementCheckSource.entries.single { it.word == result.getString("source") },
+                            result.getInt("element_no"), result.getObject("present") as Boolean?, result.getString("quote"),
+                            result.getObject("created_at", OffsetDateTime::class.java).toInstant(),
+                        ))
+                    }
+                }
+            }
+            val gradedCounts = connection.prepareStatement(
+                "SELECT a.topic_path, a.question_number, a.question_hash, count(*) AS graded FROM review_attempt r " +
+                    "JOIN quiz_attempt a ON a.attempt_id = r.attempt_id JOIN quiz_grade g ON g.attempt_id = r.attempt_id " +
+                    "WHERE a.visitor_id = ? GROUP BY a.topic_path, a.question_number, a.question_hash",
+            ).use { statement ->
+                statement.setLong(1, visitorId)
+                statement.executeQuery().use { result ->
+                    buildMap {
+                        while (result.next()) put(ReviewQuestionKey(result.getString("topic_path"), result.getInt("question_number"),
+                            result.getString("question_hash")), result.getInt("graded"))
+                    }
+                }
+            }
+            return ReviewRecords(attempts, checks, gradedCounts)
+        }
+
+        /** 그 번호의 줄의 주인(없으면 null) — [sql] 의 칸: 방문자 · 주제 · 질문 번호(없으면 NULL) · 학습 흐름인가 · (있으면) 복습의 시도인가 */
         fun ownerOf(connection: Connection, sql: String, id: UUID): StudyRowOwner? =
             connection.prepareStatement(sql).use { statement ->
                 statement.setObject(1, id)
                 statement.executeQuery().use { result ->
                     if (!result.next()) null
-                    else StudyRowOwner(result.getLong(1), result.getString(2), (result.getObject(3) as Number?)?.toInt(), result.getBoolean(4))
+                    else StudyRowOwner(result.getLong(1), result.getString(2), (result.getObject(3) as Number?)?.toInt(), result.getBoolean(4),
+                        result.metaData.columnCount >= 5 && result.getBoolean(5))
                 }
             }
 
@@ -487,7 +573,7 @@ class ProgressStore(
         /** 상태 계산용 — 답 본문 칸을 읽지 않는다(명세 16) */
         const val SUMMARY_COLUMNS = """
             a.attempt_id, a.topic_path, a.question_number, a.content_sha, a.question_hash, a.submitted_at, g.grade, g.graded_at, $ASSISTED AS assisted
-            FROM quiz_attempt a LEFT JOIN quiz_grade g ON g.attempt_id = a.attempt_id $STUDY_JOIN"""
+            FROM quiz_attempt a LEFT JOIN quiz_grade g ON g.attempt_id = a.attempt_id $VISIBILITY_JOIN"""
 
         val summaryRow = RowMapper { row, _ ->
             AttemptSummary(
@@ -507,7 +593,7 @@ class ProgressStore(
             SELECT a.topic_path, a.question_number, a.question_hash, count(*) AS attempts, max(a.submitted_at) AS last_submitted_at,
                    (array_agg(g.grade ORDER BY a.submitted_at DESC, a.attempt_id DESC) FILTER (WHERE g.grade IS NOT NULL))[1] AS last_grade,
                    max(a.submitted_at) FILTER (WHERE g.grade IS NOT NULL) AS last_graded_submitted_at
-            FROM quiz_attempt a LEFT JOIN quiz_grade g ON g.attempt_id = a.attempt_id $STUDY_JOIN
+            FROM quiz_attempt a LEFT JOIN quiz_grade g ON g.attempt_id = a.attempt_id $VISIBILITY_JOIN
             WHERE a.visitor_id = ? AND $VISIBLE
             GROUP BY a.topic_path, a.question_number, a.question_hash
             ORDER BY a.topic_path, a.question_number, a.question_hash
@@ -535,7 +621,7 @@ class ProgressStore(
         const val TOPIC_DAY_ATTEMPTS = """
             SELECT (a.submitted_at AT TIME ZONE 'Asia/Seoul')::date AS day, a.topic_path,
                    count(*) AS answered, count(*) FILTER (WHERE g.grade = 'CORRECT') AS correct
-            FROM quiz_attempt a LEFT JOIN quiz_grade g ON g.attempt_id = a.attempt_id $STUDY_JOIN
+            FROM quiz_attempt a LEFT JOIN quiz_grade g ON g.attempt_id = a.attempt_id $VISIBILITY_JOIN
             WHERE a.visitor_id = ? AND a.submitted_at >= ? AND a.submitted_at < ? AND $VISIBLE
             GROUP BY day, a.topic_path
             ORDER BY day DESC, a.topic_path"""
@@ -551,7 +637,7 @@ class ProgressStore(
 
         const val ATTEMPT_COLUMNS = """
             a.attempt_id, a.topic_path, a.question_number, a.answer, a.content_sha, a.question_hash, a.submitted_at, g.grade, g.graded_at
-            FROM quiz_attempt a LEFT JOIN quiz_grade g ON g.attempt_id = a.attempt_id $STUDY_JOIN"""
+            FROM quiz_attempt a LEFT JOIN quiz_grade g ON g.attempt_id = a.attempt_id $VISIBILITY_JOIN"""
 
         val attemptRow = RowMapper { row, _ ->
             StoredAttempt(
@@ -973,12 +1059,20 @@ class ProgressStore(
 
     override fun studyAttemptOf(visitorId: Long, attemptId: UUID): StudyAttemptRecord? =
         reach { database -> database.execute(ConnectionCallback { connection ->
-            connection.prepareStatement("SELECT $STUDY_ATTEMPT_COLUMNS WHERE a.attempt_id = ? AND a.visitor_id = ?").use { statement ->
+            connection.prepareStatement("SELECT $STUDY_ATTEMPT_COLUMNS WHERE a.attempt_id = ? AND a.visitor_id = ? AND s.round = 'learn'").use { statement ->
                 statement.setObject(1, attemptId)
                 statement.setLong(2, visitorId)
                 statement.executeQuery().use { result -> if (result.next()) studyAttemptOf(result) else null }
             }
         }) }
+
+    override fun isStudyFlowAttempt(visitorId: Long, attemptId: UUID): Boolean = reach { database ->
+        database.queryForObject("SELECT EXISTS (SELECT 1 FROM quiz_attempt a $VISIBILITY_JOIN WHERE a.attempt_id = ? AND a.visitor_id = ? " +
+            "AND (s.attempt_id IS NOT NULL OR r.attempt_id IS NOT NULL))", Boolean::class.java, attemptId, visitorId) == true
+    }
+
+    override fun reviewRecordsOf(visitorId: Long, dayStart: Instant, dayEnd: Instant): ReviewRecords =
+        reach { database -> database.execute(ConnectionCallback { connection -> readReviewRecords(connection, visitorId, dayStart, dayEnd) }) }
 
     /**
      * 인출의 쓰기 묶음 — 한 트랜잭션에서 방문자 줄을 잠그고(FOR UPDATE) [work] 에 그 연결의 읽기 · 넣기를 준다. 넣기는 `ON CONFLICT` 없이 —
@@ -997,7 +1091,8 @@ class ProgressStore(
         override fun records(): StudyTopicRecords = readStudyRecords(connection, visitorId, topicPath)
 
         override fun attemptOwner(attemptId: UUID): StudyRowOwner? = ownerOf(connection,
-            "SELECT a.visitor_id, a.topic_path, a.question_number, s.attempt_id IS NOT NULL FROM quiz_attempt a $STUDY_JOIN WHERE a.attempt_id = ?", attemptId)
+            "SELECT a.visitor_id, a.topic_path, a.question_number, COALESCE(s.round = 'learn', false), r.attempt_id IS NOT NULL " +
+                "FROM quiz_attempt a $VISIBILITY_JOIN WHERE a.attempt_id = ?", attemptId)
 
         override fun hintOwner(hintId: UUID): StudyRowOwner? =
             ownerOf(connection, "SELECT visitor_id, topic_path, question_number, true FROM study_hint WHERE hint_id = ?", hintId)
@@ -1040,6 +1135,45 @@ class ProgressStore(
         override fun insertConnections(connections: List<StudyConnection>) = connections.forEach { row ->
             insert(connection, "INSERT INTO study_connection (connection_id, visitor_id, topic_path, slot, text, submitted_at) VALUES (?, ?, ?, ?, ?, ?)",
                 row.connectionId, visitorId, row.topicPath, row.slot, row.text, row.submittedAt)
+        }
+
+        override fun reviewRecords(dayStart: Instant, dayEnd: Instant): ReviewRecords = readReviewRecords(connection, visitorId, dayStart, dayEnd)
+
+        override fun giveUpReviewAttempt(attemptId: UUID, giveUpId: UUID, gradedAt: Instant) {
+            insertGrade(attemptId, Grade.WRONG, gradedAt)
+            connection.prepareStatement("UPDATE review_attempt SET give_up_id = ? WHERE attempt_id = ?").use { statement ->
+                statement.setObject(1, giveUpId)
+                statement.setObject(2, attemptId)
+                check(statement.executeUpdate() == 1) { "review_attempt missing for the give up" }
+            }
+        }
+
+        override fun reviewGiveUpOwner(giveUpId: UUID): StudyRowOwner? = ownerOf(connection,
+            "SELECT a.visitor_id, a.topic_path, a.question_number, false, true FROM review_attempt r JOIN quiz_attempt a ON a.attempt_id = r.attempt_id " +
+                "WHERE r.give_up_id = ?", giveUpId)
+
+        override fun questionAttempts(topicPath: String, questionNumber: Int): List<AttemptSummary> =
+            connection.prepareStatement("SELECT $SUMMARY_COLUMNS WHERE a.visitor_id = ? AND a.topic_path = ? AND a.question_number = ? AND $VISIBLE " +
+                "ORDER BY a.submitted_at, a.attempt_id").use { statement ->
+                statement.setLong(1, visitorId)
+                statement.setString(2, topicPath)
+                statement.setInt(3, questionNumber)
+                statement.executeQuery().use { result -> buildList { var index = 0; while (result.next()) add(summaryRow.mapRow(result, index++)!!) } }
+            }
+
+        override fun insertReviewAttempt(attempt: NewReviewAttempt) {
+            val submission = attempt.submission
+            insert(connection, "INSERT INTO quiz_attempt (attempt_id, visitor_id, topic_path, question_number, answer, content_sha, question_hash, submitted_at) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", submission.attemptId, visitorId, submission.topicPath, submission.questionNumber, submission.answer,
+                submission.contentSha, submission.questionHash, attempt.submittedAt)
+            insert(connection, "INSERT INTO review_attempt (attempt_id, variant, submitted_at, give_up_id) VALUES (?, ?, ?, ?)", submission.attemptId, attempt.variant,
+                attempt.submittedAt, attempt.giveUpId)
+            attempt.elementCount?.let { elementCount ->
+                insert(connection, "INSERT INTO study_attempt (attempt_id, kind, round, ordinal, hints_used, study_sha, element_count, submitted_at) " +
+                    "VALUES (?, ?, 'review', 1, 0, ?, ?, ?)", submission.attemptId, if (attempt.grade == null) "ANSWER" else "GIVE_UP",
+                    submission.contentSha, elementCount, attempt.submittedAt)
+            }
+            attempt.grade?.let { grade -> insertGrade(submission.attemptId, grade, attempt.submittedAt) }
         }
     }
 }

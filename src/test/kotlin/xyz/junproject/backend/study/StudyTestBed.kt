@@ -25,6 +25,7 @@ import xyz.junproject.backend.quiz.api.QuizController
 import xyz.junproject.backend.quiz.usecase.NewVisitorLimit
 import xyz.junproject.backend.quiz.usecase.QuizService
 import xyz.junproject.backend.shared.api.GlobalErrorHandler
+import xyz.junproject.backend.study.api.ReviewController
 import xyz.junproject.backend.study.api.StudyController
 import xyz.junproject.backend.study.usecase.StudyService
 import java.time.Instant
@@ -233,7 +234,9 @@ class StudyTestBed(
     val gradingClaim = FakeGradingClaim()
     val studyService = StudyService(notes, progress, clock, logs.requestLog, newVisitorLimit, grader, gradingQuota, gradingClaim)
 
-    val mockMvc: MockMvc = MockMvcBuilders.standaloneSetup(StudyController(studyService, logs.requestLog), QuizController(quizService, logs.requestLog))
+    /** 오늘의 복습(S4) — 같은 [studyService] 위의 `/api/review/…` */
+    val mockMvc: MockMvc = MockMvcBuilders.standaloneSetup(StudyController(studyService, logs.requestLog), QuizController(quizService, logs.requestLog),
+        ReviewController(studyService, logs.requestLog))
         .setControllerAdvice(GlobalErrorHandler(logs.requestLog)).build()
 
     val fake: FakeProgressRecords get() = records as FakeProgressRecords

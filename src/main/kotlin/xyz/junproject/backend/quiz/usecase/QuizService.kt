@@ -223,16 +223,8 @@ class QuizService(
     /** 내용 저장소를 읽지 못함(git 의 장애 · 시간 초과) — "없음"과 다르다. 퀴즈 경로는 503 content_unavailable 로 답한다 */
     private class ContentUnavailable(cause: Exception) : RuntimeException(cause)
 
-    /** 기억한 쪼갠 결과 — [content] 가 null 이면 그 판에 그 주제가 없다 */
-    private class RememberedTopic(val content: QuizSplitResult?)
-
-    /**
-     * (판의 SHA, 주제) → 쪼갠 결과. 판으로 읽은 글은 바뀌지 않아 기억해도 틀릴 수 없다. 상한을 넘으면 오래 안 쓴 것부터 버린다(접근 순서).
-     * 넣고 꺼내기만 잠금 안에서 한다 — git 을 기다리는 동안 잠금을 쥐지 않는다. 같은 키를 둘이 함께 읽으면 둘 다 읽는다(결과는 같다).
-     */
-    private val rememberedTopics = object : LinkedHashMap<Pair<String, String>, RememberedTopic>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, RememberedTopic>?): Boolean = size > contentCacheSize
-    }
+    /** (판의 SHA, 주제) → 쪼갠 결과([QuizSplitMemory]) */
+    private val rememberedTopics = QuizSplitMemory(contentCacheSize)
 
     private fun questionFile(topic: String) = "$topic/1-question.md"
     private fun answerFile(topic: String) = "$topic/3-answer.md"
@@ -261,13 +253,8 @@ class QuizService(
      * 나중에 옮긴다, 명세 22). [sha] 는 [COMMIT_SHA] 를 통과한 값이거나 지금 판의 SHA.
      * 두 파일을 다 읽은 뒤에만 기억한다 — 장애([ContentUnavailable])는 기억하지 않는다
      */
-    private fun topicAt(sha: String, topic: String): QuizSplitResult? {
-        val key = sha to topic
-        synchronized(rememberedTopics) { rememberedTopics[key] }?.let { remembered -> return remembered.content }
-        val questions = readAt(sha, questionFile(topic))
-        val content = questions?.let { QuizSplitter.split(it, readAt(sha, answerFile(topic)) ?: "") }
-        synchronized(rememberedTopics) { rememberedTopics[key] = RememberedTopic(content) }
-        return content
+    private fun topicAt(sha: String, topic: String): QuizSplitResult? = rememberedTopics.at(sha, topic) {
+        readAt(sha, questionFile(topic))?.let { QuizSplitter.split(it, readAt(sha, answerFile(topic)) ?: "") }
     }
 
     /** 내용 장애의 로그 — 검증을 통과한 [subject] 와 예외의 종류만(답 본문 · 토큰 · 정답 글을 쓰지 않는다) */
@@ -491,7 +478,7 @@ class QuizService(
 
     /**
      * 복습일이 된 지금 질문의 목록 — 최근 시도 [reviewAttemptLimit] 줄까지 읽는다(한 줄 더 읽어 잘렸는지 안다).
-     * 주제마다 지금 판을 읽어 같은 번호 · 같은 해시의 시도로만 계산하고, 없어진 주제 · 쪼갤 수 없는 주제 · 없어진 질문 번호는 센다.
+     * 주제마다 지금 판을 읽어 같은 번호 · 같은 해시의 시도로만 계산하고([ReviewCalculation] — 오늘의 복습과 같은 계산), 없어진 주제 · 쪼갤 수 없는 주제 · 없어진 질문 번호는 센다.
      */
     fun review(requestId: String, presentedToken: String?): QuizOutcome<ReviewList> {
         val attempts = when (val read = progress.recentAttempts(requestId, presentedToken, reviewAttemptLimit + 1)) {
@@ -501,38 +488,20 @@ class QuizService(
         }
         val truncated = attempts.size > reviewAttemptLimit
         val today = today()
-        val items = mutableListOf<ReviewItem>()
-        var missingTopics = 0
-        var unsplittableTopics = 0
-        var missingQuestions = 0
         // 장애는 "없어진 주제"로 세지 않는다 — 한 주제라도 읽지 못하면 목록 전체를 503 으로(명세 23)
         var readingTopic = "-"
-        try {
+        val calculated = try {
             val head = currentHead()
-            attempts.takeLast(reviewAttemptLimit).groupBy { it.topicPath }.forEach { (topic, topicAttempts) ->
-                // 저장된 주제 경로도 꼴을 본 뒤에만 파일 경로로 쓴다. 주제마다 git 프로세스 둘(처음 한 번 — 그 뒤는 기억한 것)
-                if (isTopicPath(topic)) readingTopic = topic
-                when (val content = if (isTopicPath(topic)) topicAt(head, topic) else null) {
-                    null -> missingTopics += 1
-                    is QuizSplitResult.Unsplittable -> unsplittableTopics += 1
-                    is QuizSplitResult.Split -> topicAttempts.groupBy { it.questionNumber }.forEach { (number, questionAttempts) ->
-                        val question = content.questions.firstOrNull { it.number == number }
-                        if (question == null) {
-                            missingQuestions += 1
-                        } else {
-                            val questionProgress = ReviewSchedule.progressOf(questionAttempts.filter { it.questionHash == question.hash }.map { it.reviewed() })
-                            if (questionProgress.isDueOn(today)) items += ReviewItem(topic, question, questionProgress)
-                        }
-                    }
-                }
-            }
+            // 주제마다 git 프로세스 둘(처음 한 번 — 그 뒤는 기억한 것)
+            ReviewCalculation.progressOf(attempts.takeLast(reviewAttemptLimit)) { topic -> readingTopic = topic; topicAt(head, topic) }
         } catch (failure: ContentUnavailable) {
             return contentFailure(requestId, "review", "topic=$readingTopic", failure)
         }
-        val ordered = items.sortedWith(compareBy({ it.progress.nextReviewOn }, { it.topic }, { it.question.number }))
-        requestLog.log(requestId, "quiz review items=${ordered.size} truncated=$truncated missingTopics=$missingTopics " +
-            "unsplittableTopics=$unsplittableTopics missingQuestions=$missingQuestions")
-        return QuizOutcome.Done(ReviewList(ProgressLoad.LOADED, ordered, truncated, missingTopics, unsplittableTopics, missingQuestions))
+        val ordered = calculated.items.filter { it.progress.isDueOn(today) }.sortedWith(ReviewCalculation.ORDER)
+        requestLog.log(requestId, "quiz review items=${ordered.size} truncated=$truncated missingTopics=${calculated.missingTopics} " +
+            "unsplittableTopics=${calculated.unsplittableTopics} missingQuestions=${calculated.missingQuestions}")
+        return QuizOutcome.Done(ReviewList(ProgressLoad.LOADED, ordered, truncated, calculated.missingTopics, calculated.unsplittableTopics,
+            calculated.missingQuestions))
     }
 
     // ── 내 기록 ────────────────────────────────────────────
