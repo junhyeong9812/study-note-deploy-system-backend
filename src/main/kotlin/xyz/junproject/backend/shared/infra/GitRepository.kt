@@ -226,9 +226,10 @@ class GitRepository(
         }
     }
 
-    override fun allMarkdown(): List<String> =
-        run("-c", "core.quotepath=off", "ls-files", "*.md").lines()
-            .filter { it.isNotBlank() && !PathGuard.isHidden(it) }
+    override fun allMarkdown(): List<String> = allMarkdownBeforeHiding().filter { !PathGuard.isHidden(it) }
+
+    override fun allMarkdownBeforeHiding(): List<String> =
+        run("-c", "core.quotepath=off", "ls-files", "*.md").lines().filter { it.isNotBlank() }
 
     override fun readFile(path: String): String = File(repoDir, path).readText()
 

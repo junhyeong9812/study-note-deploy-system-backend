@@ -19,7 +19,14 @@ data class DocHistory(val revisions: List<DocRevision>, val moreRevisions: Int)
 
 /** content가 필요로 하는 노트 소스 능력 — 구현은 shared/infra/GitRepository (DIP) */
 interface NoteSourcePort {
+    /** 공개되는 글의 목록 — 숨김([xyz.junproject.backend.content.domain.PathGuard.isHidden])을 뺀 것 */
     fun allMarkdown(): List<String>
+
+    /**
+     * 숨김으로 거르기 전의 글 목록 — 트리는 이 목록 하나에서 숨김을 빼 만들고, 학습 경로의 종류는 같은 목록의 학습용 파일로 가른다.
+     * 숨기는 것이 없는 소스(테스트의 가짜)는 [allMarkdown] 이 곧 이 목록이다
+     */
+    fun allMarkdownBeforeHiding(): List<String> = allMarkdown()
     fun currentHead(): String
     fun readFile(path: String): String
     fun readFileAt(sha: String, path: String): String   // 그 커밋 시점의 내용 (git show)
