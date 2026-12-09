@@ -62,6 +62,7 @@ import xyz.junproject.backend.progress.usecase.ReviewReading
 import xyz.junproject.backend.progress.usecase.ReviewRecords
 import xyz.junproject.backend.quiz.usecase.ProgressLoad
 import xyz.junproject.backend.quiz.usecase.QuizSplitMemory
+import xyz.junproject.backend.quiz.usecase.ShaTopicMemory
 import xyz.junproject.backend.quiz.usecase.ReviewCalculation
 import xyz.junproject.backend.quiz.usecase.ReviewItem
 import xyz.junproject.backend.quiz.usecase.ReviewProgress
@@ -305,7 +306,16 @@ class StudyService(
      * [head] 판에서 질문 · 정리 · 학습 콘텐츠를 읽는다([known] 을 주면 정리 글 · 학습 콘텐츠는 그것 — 이미 읽은 글을 다시 읽지 않는다). 질문 파일이 없으면 없는 주제.
      * 학습 콘텐츠가 없으면 no_content, 읽는 도메인이 거절하면 malformed. 로그는 부르는 쪽이 한 줄로 남긴다. 장애는 [ContentUnavailable]
      */
-    private fun contentOf(topic: String, head: String = currentHead(), known: StudyTexts? = null): TopicContent {
+    private fun contentOf(topic: String, head: String = currentHead(), known: StudyTexts? = null): TopicContent =
+        studyContents.at(head, topic) { readContentOf(topic, head, known) } ?: TopicContent.NotFound
+
+    /**
+     * (판의 SHA, 주제) → 그 판의 학습 콘텐츠(조각 5 의 계약(새 질문 N) 고침 3 의 1) — 글이 정한 결과(읽힘 · 꼴 어긋남 · 없음 · 없는 주제)만 기억하고 장애는 기억하지 않는다.
+     * 지금 판(head)의 학습 흐름 · 복습 · 관문의 읽기는 모두 [contentOf] 의 이 한 길을 지난다(시도의 옛 판은 [Versions] 가 따로 읽는다). 크기 · 버리는 규칙은 퀴즈의 쪼갠 결과의 기억과 같다
+     */
+    private val studyContents = ShaTopicMemory<TopicContent>(QuizService.CONTENT_CACHE_SIZE)
+
+    private fun readContentOf(topic: String, head: String, known: StudyTexts?): TopicContent {
         val questions = readAt(head, "$topic/1-question.md") ?: return TopicContent.NotFound
         val summary = known?.summary ?: readAt(head, summaryPath(topic))
         val study = known?.study ?: readAt(head, studyPath(topic)) ?: return TopicContent.Unavailable(UnavailableReason.NO_CONTENT)
@@ -404,7 +414,8 @@ class StudyService(
         private fun questionIn(content: TopicContent.Available, number: Int): StudyQuestion? =
             (content.staged.flatMap { it.questions } + content.integration.questions).firstOrNull { StudyRetrieval.numberOf(it) == number }
 
-        private fun contentAt(sha: String): TopicContent = if (sha == current.sha) current else read.getOrPut(sha) { contentOf(topic, sha) }
+        /** 시도의 옛 판은 판마다의 기억([studyContents])을 지나지 않고 요청마다 읽는다 — 그 판을 못 읽게 되면 지금 판으로 물러선다(S3b 고침 1 의 8 그대로) */
+        private fun contentAt(sha: String): TopicContent = if (sha == current.sha) current else read.getOrPut(sha) { readContentOf(topic, sha, null) }
 
         /** 판정(확정 · 제안)의 질문 — 글 저장소의 장애는 [ContentUnavailable] */
         fun questionOf(attempt: StudyAttemptRecord): VersionQuestion = questionAt(attempt.studySha, attempt.questionNumber, attempt.elementCount)
@@ -1130,8 +1141,8 @@ class StudyService(
      */
     private fun reviewBasisOf(requestId: String, attempts: List<AttemptSummary>, now: java.time.Instant,
                               contents: ReviewContents = ReviewContents(requestId, currentHead())): ReviewBasis {
-        val shown = attempts.filter { contents.shows(it.topicPath, it.questionNumber) }
-        val kept = shown.takeLast(QuizService.REVIEW_ATTEMPT_LIMIT)
+        // 창과 잘림은 읽은 원래 줄로(기준의 식 — 고침 3 의 4) · 그 창에서 이 요청에 보이지 않는 새 질문의 줄을 뺀다
+        val kept = attempts.takeLast(QuizService.REVIEW_ATTEMPT_LIMIT).filter { contents.shows(it.topicPath, it.questionNumber) }
         val newTopics = kept.filter { QuestionName.isNew(it.questionNumber) }.map { it.topicPath }.toSet()
         val computed = ReviewCalculation.progressOf(kept) { topic -> contents.splitOf(topic, withNew = topic in newTopics) }
         // 글이 바뀐(같은 해시의 시도가 없는) 새 질문은 빠진 수로 센다 — 새 질문은 다시 풀 길이 없어 조용히 빠지면 알 수 없다(고침 1 의 덧붙임 다).
@@ -1141,7 +1152,7 @@ class StudyService(
         val calculated = computed.copy(missingQuestions = computed.missingQuestions + changedNew)
         val today = ReviewSchedule.dateOf(now)
         return ReviewBasis(contents, kept, calculated, calculated.items.filter { it.progress.isDueOn(today) }.sortedWith(ReviewCalculation.ORDER),
-            shown.size > QuizService.REVIEW_ATTEMPT_LIMIT)
+            attempts.size > QuizService.REVIEW_ATTEMPT_LIMIT)
     }
 
     /**
@@ -1170,10 +1181,10 @@ class StudyService(
     }
 
     /**
-     * 한 요청의 판([head])과 주제마다의 학습 콘텐츠 — 읽기와 장애의 판정은 여기 한 곳 · 요청 안에서 주제마다 한 번(같은 요청에서 실패하는 읽기를 되풀이하지 않는다 ·
-     * WARN 은 주제마다 한 줄) · 판정은 요청을 넘어 기억하지 않는다(장애가 풀리면 다음 요청에서 돌아온다). 오늘의 목록 · 관문([slotsOf]) · 복습의 쓰기가 이것을 묻는다.
-     * 장애(`ContentUnavailable`)인 주제: 새 질문은 이 요청에서 보이지 않고([shows]) · 기존 질문이 콘텐츠를 물으면([of]) 기준처럼 그 장애를 던진다(503)
-     * — 조각 5 의 계약(새 질문 N) 고침 2 의 1 · 2 · 3
+     * 한 요청의 판([head])과 주제마다의 학습 콘텐츠 — 판마다 기억한 [contentOf] 위의 얇은 판정: 요청 안에서 주제마다 한 번(같은 요청에서 실패하는 읽기를
+     * 되풀이하지 않는다 · WARN 은 주제마다 한 줄) · 장애의 판정은 요청을 넘어 기억하지 않는다(장애가 풀리면 다음 요청에서 돌아온다). 오늘의 목록 · 관문([slotsOf]) ·
+     * 복습의 쓰기가 이것을 묻는다. "읽을 수 없다" = 그 판의 결과가 기억에 없고 읽기도 장애(`ContentUnavailable`)다 — 그 주제의 새 질문은 이 요청에서
+     * 보이지 않고([shows]) · 기존 질문이 콘텐츠를 물으면([of]) 기준처럼 그 장애를 던진다(503) — 조각 5 의 계약(새 질문 N) 고침 2 의 1 · 3 · 고침 3 의 1 · 2
      */
     private inner class ReviewContents(private val requestId: String, val head: String) {
         private val read = HashMap<String, Result<TopicContent.Available?>>()
