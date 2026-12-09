@@ -184,6 +184,39 @@ class ReviewNewQuestionGateTest {
         }
     }
 
+    /** 그 요청에서 장애 주제의 WARN 줄 수와 그 주제의 `4-study.md` 를 읽은 수(실패한 읽기도 센다) */
+    private fun faultFootprint(run: () -> org.springframework.mock.web.MockHttpServletResponse): Triple<org.springframework.mock.web.MockHttpServletResponse, Int, Int> {
+        val readsBefore = bed.notes.readsAt.size
+        val (response, warnings) = warningsAbout(MIXED_TOPIC, run)
+        val reads = bed.notes.readsAt.drop(readsBefore).count { it.second == "$MIXED_TOPIC/4-study.md" }
+        return Triple(response, warnings, reads)
+    }
+
+    @Test
+    fun `한 요청에서 장애 주제를 여러 번 물어도 장애는 한 번만 판정한다 - WARN 한 줄 학습 콘텐츠 읽기 한 번`() {
+        Branch.entries.forEach { branch ->
+            val cookie = bed.knownVisitor()
+            bed.seedAttempt(cookie, PLAIN_TOPIC, 1, december(7), Grade.CORRECT)
+            bed.seedAttempt(cookie, PLAIN_TOPIC, 2, december(7), Grade.CORRECT)
+            (1..3).forEach { k -> seedNew(cookie, k, december(7), Grade.CORRECT) }      // 장애 주제의 새 질문 셋 — 모두 복습일
+            val healthy = bed.todayData(cookie)
+            assertEquals(200, bed.answerItem(reviewItem(healthy, MIXED_TOPIC, "N1"), cookie).status, "($branch) 준비: N1 의 복습 대기")
+            fault(branch, cookie, "4-study.md")
+
+            val (today, todayWarnings, todayReads) = faultFootprint { bed.reviewToday(cookie) }
+            assertEquals(200, today.status, "($branch) ${bed.text(today)}")
+            assertEquals(listOf(PLAIN_TOPIC to "Q1", PLAIN_TOPIC to "Q2"), reviewItems(bed.data(today)).map { it["topic"] to it["question"] }, "($branch) 준비")
+            assertEquals(1, todayWarnings, "($branch) 오늘의 복습 한 번에 장애 주제의 WARN 이 한 줄이 아니다")
+            assertEquals(1, todayReads, "($branch) 오늘의 복습 한 번에 장애 주제의 학습 콘텐츠를 되풀이해 읽었다")
+
+            val (written, writeWarnings, writeReads) = faultFootprint { bed.answerItem(reviewItem(healthy, PLAIN_TOPIC, "Q1"), cookie) }
+            assertEquals(200, written.status, "($branch) 다른 주제의 복습 답 · ${bed.text(written)}")
+            assertEquals(1, writeWarnings, "($branch) 복습 쓰기 한 번(그 응답의 목록 포함)에 장애 주제의 WARN 이 한 줄이 아니다")
+            assertEquals(1, writeReads, "($branch) 복습 쓰기 한 번(그 응답의 목록 포함)에 장애 주제의 학습 콘텐츠를 되풀이해 읽었다")
+            bed.notes.failingAt.clear()
+        }
+    }
+
     @Test
     fun `장애 주제의 기존 질문이 오늘 복습일이면 기준과 같이 오늘의 복습은 503 이다`() {
         Branch.entries.forEach { branch ->
