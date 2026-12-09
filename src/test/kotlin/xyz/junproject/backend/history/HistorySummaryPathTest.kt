@@ -28,7 +28,9 @@ import java.nio.file.Path
  * 정리 글의 자리 — 명세 「task 02 의 계약 (확정)」 backend 2: 주제의 뿌리가 `history` 이면 `post.md`, 아니면 `2-summary.md` — backend 한 곳에서 정하고
  * 단계 학습 · 학습 채팅의 요청 판정과 escalate 가 그것을 쓴다 · 단계 학습의 주제 응답에 그 경로를 실어 front 는 받은 것을 쓴다.
  * - 단계 학습: `history` 편은 `post.md` 의 절로 열린다(절의 id 는 `post.md` 를 나눈 것).
- * - 주제 응답의 정리 글 경로: 칸 이름은 [SUMMARY_PATH_FIELD](`summary_path` — front 테스트가 고정한 이름과 같다).
+ * - 주제 응답의 정리 글 경로: 칸 이름은 [SUMMARY_PATH_FIELD](`summary_path` — front 테스트가 고정한 이름과 같다) · `history` 주제의 응답에만 싣는다
+ *   (`cs` · `playground` 의 응답에는 그 칸이 없다 — 표본 `topic-contract.json` 은 바뀌지 않는다).
+ * - 학습 채팅의 422 문구는 바뀌지 않는다(cs 의 거절 본문이 글자까지 같다).
  * - 학습 채팅(`study_topic`)의 요청 판정: `history` 주제 + `post.md` 는 받음 · `history` 주제 + `2-summary.md` 는 거절 · `cs` 는 지금 그대로. escalate 도 같은 판정.
  * 단계 학습은 실제 서비스(가짜 git — [HistoryGitBed]) · 채팅의 판정은 실제 [ChatController] 위의 가짜 [ChatService].
  */
@@ -78,9 +80,11 @@ class HistorySummaryPathTest {
     }
 
     @Test
-    fun `주제 응답에 정리 글 경로가 실린다 - history 는 post 이고 cs 는 2-summary`() {
+    fun `주제 응답의 정리 글 경로는 history 에만 실린다 - history 는 post 이고 cs 에는 그 칸이 없다`() {
         assertEquals("$BIRTH/post.md", bed.data(bed.studyTopic(BIRTH))[SUMMARY_PATH_FIELD], "history 편의 정리 글 경로")
-        assertEquals("$CS_STUDY/2-summary.md", bed.data(bed.studyTopic(CS_STUDY))[SUMMARY_PATH_FIELD], "cs 주제의 정리 글 경로")
+        val cs = bed.data(bed.studyTopic(CS_STUDY))
+        assertEquals(true, cs["available"], "준비: cs 주제의 단계 학습이 열리지 않았다")
+        assertFalse(cs.containsKey(SUMMARY_PATH_FIELD), "cs 주제의 응답에 $SUMMARY_PATH_FIELD 칸이 생겼다(응답이 글자까지 같아야 한다): ${cs.keys}")
     }
 
     // ── 학습 채팅의 요청 판정 ────────────────────────────
@@ -138,6 +142,15 @@ class HistorySummaryPathTest {
         // cs 는 지금 그대로
         assertAccepted(studyChat(CS_STUDY, "$CS_STUDY/2-summary.md"), "cs + 2-summary.md")
         assertRejected(studyChat(CS_STUDY, "$CS_STUDY/post.md"), "cs + post.md")
+    }
+
+    @Test
+    fun `학습 채팅과 escalate 의 422 본문은 글자까지 지금과 같다`() {
+        val chatRejection = "{\"success\":false,\"error\":{\"code\":\"invalid_request\",\"detail\":\"study_topic: doc_path 는 그 주제의 2-summary.md · companion_doc_path 없음 · SSE\"}}"
+        val escalateRejection = "{\"success\":false,\"error\":{\"code\":\"invalid_request\"}}"
+        assertEquals(chatRejection, studyChat(CS_STUDY, "$CS_STUDY/post.md").getContentAsString(Charsets.UTF_8), "cs 학습 채팅의 422 본문")
+        assertEquals(chatRejection, studyChat(BIRTH, "$BIRTH/2-summary.md").getContentAsString(Charsets.UTF_8), "history 학습 채팅의 422 본문(문구는 바꾸지 않는다)")
+        assertEquals(escalateRejection, escalate(CS_STUDY, "$CS_STUDY/post.md").getContentAsString(Charsets.UTF_8), "cs escalate 의 422 본문")
     }
 
     @Test

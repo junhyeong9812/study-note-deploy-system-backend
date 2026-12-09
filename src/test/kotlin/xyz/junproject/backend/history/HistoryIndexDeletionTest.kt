@@ -88,6 +88,18 @@ class HistoryIndexDeletionTest {
     }
 
     @Test
+    fun `지움으로 다루는 숨김은 history 의 질문 정답과 4-study 뿐이고 docs templates 실습 폴더의 변경은 지금처럼 목록에서 빠진다`() {
+        val others = listOf("docs/design/notes.md", "templates/topic/post.md", "cs/os/01-process/practice/01-x/problem.md",
+            "playground/cse/05-number-theory/practice/02-y/README.md", "docs/plans/2026-12-10/x/log.md", "templates/old.md")
+        val result = changes(
+            "M\tdocs/design/notes.md\nA\ttemplates/topic/post.md\nA\tcs/os/01-process/practice/01-x/problem.md\n" +
+            "D\tplayground/cse/05-number-theory/practice/02-y/README.md\nR100\tdocs/plans/2026-12-10/x/log.md\ttemplates/old.md\n" +
+            "M\t$BIRTH/3-answer.md\n")
+        others.forEach { path -> assertTrue(result.none { it.second == path }, "숨김 폴더의 $path 가 변경 목록에 있다(지움으로 넘기는 범위가 넓다): $result") }
+        assertEquals(listOf('D' to "$BIRTH/3-answer.md"), result, "대조: 같은 커밋의 history 정답 글은 지움으로 있어야 한다")
+    }
+
+    @Test
     fun `숨김이 아닌 글의 변경은 지금과 같다`() {
         val result = changes(
             "M\t$BIRTH/post.md\nA\tcs/os/01-process/1-question.md\nM\tcs/os/01-process/3-answer.md\nD\tcs/os/02-reading/2-summary.md\n" +
