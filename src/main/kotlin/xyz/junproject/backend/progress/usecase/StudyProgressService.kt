@@ -536,9 +536,12 @@ class StudyProgressService(
             null
         }
 
-    /** 가장 최근 시도 [limit] 줄까지(본문 없이, 낸 시각 차례) — 복습 목록(명세 18.2) */
+    /**
+     * 가장 최근 기존 질문 시도 [limit] 줄까지(본문 없이, 낸 시각 차례) — 위키의 복습 목록(명세 18.2). 새 질문의 줄은 창을 세기 전에 빠진다 —
+     * 음수 번호를 빼는 자리는 위키 쪽 읽기의 여기 한 곳(조각 5 의 계약(새 질문 N) 고침 1 의 2 — 오늘의 복습은 [reviewReadingOf] 로 새 질문의 줄도 읽는다)
+     */
     fun recentAttempts(requestId: String, presentedToken: String?, limit: Int): VisitorRead<List<AttemptSummary>> =
-        readFor(requestId, presentedToken, "list recent attempts") { visitor -> records.recentAttemptsOf(visitor.id, limit) }
+        readFor(requestId, presentedToken, "list recent attempts") { visitor -> records.recentAttemptsOf(visitor.id, limit, existingQuestionsOnly = true) }
 
     /** 질문 하나로 접은 시도 [limit] 줄까지(본문 없이) — 학습 경로의 주제 상태 · 이어서 공부 */
     fun questionAttempts(requestId: String, presentedToken: String?, limit: Int): VisitorRead<List<QuestionAttempts>> =

@@ -28,10 +28,37 @@ data class QuestionStatus(
     val grade: Grade?,
 )
 
+/**
+ * 질문의 이름(API) ↔ 저장 번호(`quiz_attempt` · `study_hint` 의 `question_number`) — 이 대응은 여기 한 곳(조각 5 의 계약(새 질문 N) 1 · 고침 1 의 3 · 4).
+ * 기존 질문 `Q<n>` ↔ `n` · 새 질문 `N<k>` ↔ `-k`. 받는 수는 `[1-9][0-9]{0,3}`(1 ~ 9999) — 기존 질문은 늘 양수라 겹치지 않는다
+ */
+object QuestionName {
+    private val FORM = Regex("([QN])([1-9][0-9]{0,3})")
+
+    /** 이름의 저장 번호 — 꼴이 아니면(`Q0` · `N01` · `N10000` · `n1` 등) null */
+    fun numberOf(name: String?): Int? {
+        val match = name?.let(FORM::matchEntire) ?: return null
+        val value = match.groupValues[2].toInt()
+        return if (match.groupValues[1] == "Q") value else -value
+    }
+
+    /** 저장 번호의 이름 */
+    fun nameOf(number: Int): String = if (isNew(number)) "N${-number}" else "Q$number"
+
+    /** 새 질문의 저장 번호인가 */
+    fun isNew(number: Int): Boolean = number < 0
+}
+
 /** 인출 퀴즈의 계산 — 저장하지 않고 학습 흐름의 기록(위키의 시도는 들지 않는다 — 고침 1 의 1)과 지금 판의 질문으로 */
 object StudyRetrieval {
-    /** 기존 질문의 번호(새 질문 N 은 이 조각에서 받지 않는다 — null) */
-    fun numberOf(question: StudyQuestion): Int? = (question.reference as? StudyQuestionReference.Existing)?.number
+    /** 질문의 저장 번호(기존 `Q<n>` = n · 새 `N<k>` = -k — [QuestionName]) — 받는 범위 밖의 새 질문(`N10000` 부터)은 null(퀴즈 목록에서 빠진다 · 고침 1 의 4) */
+    fun numberOf(question: StudyQuestion): Int? = when (val reference = question.reference) {
+        is StudyQuestionReference.Existing -> reference.number
+        is StudyQuestionReference.New -> QuestionName.numberOf(reference.label)
+    }
+
+    /** 새 질문의 정답 글 — 요소의 줄을 `- <요소>` 로 `\n` 으로 이은 목록(끝 줄바꿈 없음 · 계약 3 · 고침 1 의 3 · 덧붙임 라) */
+    fun elementListOf(question: StudyQuestion): String = question.answerElements.joinToString("\n") { "- $it" }
 
     /**
      * 질문 하나의 상태 — [unlocked] 가 거짓이면 LOCKED. 시도가 없으면 ANSWER · 마지막 시도가 포기면 DONE(틀림) · 확정 전이면 CONFIRM ·

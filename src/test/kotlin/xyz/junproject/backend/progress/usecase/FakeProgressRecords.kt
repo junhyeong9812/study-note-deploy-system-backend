@@ -140,10 +140,11 @@ class FakeProgressRecords : ProgressRecords {
         return visibleOf(visitorId).filter { it.attemptId in attemptIds }.sortedBy { it.submittedAt }
     }
 
-    override fun recentAttemptsOf(visitorId: Long, limit: Int): List<AttemptSummary> {
+    override fun recentAttemptsOf(visitorId: Long, limit: Int, existingQuestionsOnly: Boolean): List<AttemptSummary> {
         call("recentAttemptsOf")
         recentReadLimits += limit
-        return visibleOf(visitorId).sortedBy { it.submittedAt }.takeLast(limit).map(::visibleSummaryOf)
+        // 저장소의 SQL 과 같게 — 새 질문의 줄(음수 번호)은 창을 세기 전에 뺀다
+        return visibleOf(visitorId).filter { !existingQuestionsOnly || it.questionNumber > 0 }.sortedBy { it.submittedAt }.takeLast(limit).map(::visibleSummaryOf)
     }
 
     override fun questionAttemptsOf(visitorId: Long, limit: Int): List<QuestionAttempts> {

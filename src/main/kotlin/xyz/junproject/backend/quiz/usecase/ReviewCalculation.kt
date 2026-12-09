@@ -15,8 +15,11 @@ data class ReviewProgress(val items: List<ReviewItem>, val missingTopics: Int, v
  * 저장하지 않고 시도 기록에서 매번 계산한다([ReviewSchedule.progressOf]).
  */
 object ReviewCalculation {
-    /** 복습할 것의 차례 — 다음 복습일 · 주제 · 번호 */
-    val ORDER: Comparator<ReviewItem> = compareBy({ it.progress.nextReviewOn }, { it.topic }, { it.question.number })
+    /**
+     * 복습할 것의 차례 — 다음 복습일 · 주제 · 기존 질문의 번호순 뒤에 새 질문(저장 번호가 음수 — 오늘의 복습에만 있다)의 수의 차례
+     * (조각 5 의 계약(새 질문 N) 고침 1 의 5 — 기존 질문만이면 번호순 그대로)
+     */
+    val ORDER: Comparator<ReviewItem> = compareBy({ it.progress.nextReviewOn }, { it.topic }, { it.question.number < 0 }, { kotlin.math.abs(it.question.number) })
 
     /**
      * [attempts] 를 주제마다 [splitOf] 로 읽은 지금 판의 질문에 대어 같은 번호 · 같은 해시의 시도로만 일정을 계산한다. 저장된 주제 경로도 꼴을 본 뒤에만

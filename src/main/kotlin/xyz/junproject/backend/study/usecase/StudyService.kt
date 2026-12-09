@@ -39,15 +39,18 @@ import xyz.junproject.backend.progress.usecase.StudyElementCheck
 import xyz.junproject.backend.progress.usecase.StudyHint
 import xyz.junproject.backend.progress.usecase.StudyRetrieveSession
 import xyz.junproject.backend.progress.usecase.VisitorLookup
+import xyz.junproject.backend.quiz.domain.QuizQuestion
 import xyz.junproject.backend.quiz.domain.QuizSplitResult
 import xyz.junproject.backend.quiz.domain.QuizSplitter
 import xyz.junproject.backend.study.domain.ElementSuggestion
 import xyz.junproject.backend.study.domain.GradingPrompt
 import xyz.junproject.backend.study.domain.IntegrationState
+import xyz.junproject.backend.study.domain.QuestionName
 import xyz.junproject.backend.study.domain.QuestionState
 import xyz.junproject.backend.study.domain.QuestionStatus
 import xyz.junproject.backend.study.domain.StudyIntegration
 import xyz.junproject.backend.study.domain.StudyQuestion
+import xyz.junproject.backend.study.domain.StudyQuestionReference
 import xyz.junproject.backend.study.domain.StudyRetrieval
 import xyz.junproject.backend.progress.domain.QuestionProgress
 import xyz.junproject.backend.progress.domain.ReviewSchedule
@@ -99,7 +102,7 @@ sealed interface SuggestionView {
 }
 
 /**
- * 인출 퀴즈의 질문 하나의 보일 꼴 — [label] = `Q<n>` · [hintTexts] = 연 칸의 글 · [elements] = 시도가 있을 때만(그 시도의 판) ·
+ * 인출 퀴즈의 질문 하나의 보일 꼴 — [label] = `Q<n>` · `N<k>`([QuestionName]) · [hintTexts] = 연 칸의 글 · [elements] = 시도가 있을 때만(그 시도의 판) ·
  * [answerText] = RETRY · DONE 에서만(정답 글) · [suggestion] = CONFIRM 에서만(있을 때)
  */
 data class QuizQuestionView(
@@ -240,8 +243,6 @@ class StudyService(
         /** 학습 채팅 기록의 방문자 자리 — 쿠키 없음 · 모르는 토큰 · 지운 방문자(고침 3 의 1) */
         const val ANONYMOUS = "anon"
 
-        /** 질문의 꼴 `Q<n>`(S3b) */
-        private val QUESTION_LABEL = Regex("Q[1-9][0-9]{0,3}")
         /** 정답 글을 질문마다 나눌 수 없음(malformed 의 로그 갈래) */
         private const val ANSWERS_UNSPLITTABLE = "ANSWERS_UNSPLITTABLE"
         /** 인출 중의 학습 채팅 기록 키의 국면 표지(고침 2 의 3) */
@@ -312,10 +313,11 @@ class StudyService(
             is StudyContentReading.Read -> reading.content
             is StudyContentReading.Malformed -> return TopicContent.Unavailable(UnavailableReason.MALFORMED, reading.problem.name)
         }
-        // 정답 글을 질문마다 나눌 수 없거나 퀴즈의 질문의 정답이 빠지면 3a 의 malformed 와 같다(고침 2 의 2)
+        // 정답 글을 질문마다 나눌 수 없거나 퀴즈의 기존 질문의 정답이 빠지면 3a 의 malformed 와 같다(고침 2 의 2) — 새 질문은 `3-answer.md` 에 글이 없다(조각 5 의 계약(새 질문 N) 3)
         val answers = readAt(head, "$topic/3-answer.md")?.let { QuizSplitter.split(questions, it) as? QuizSplitResult.Split }
             ?: return TopicContent.Unavailable(UnavailableReason.MALFORMED, ANSWERS_UNSPLITTABLE)
-        val quizNumbers = (content.sections.flatMap { it.questions } + content.integration.questions).mapNotNull(StudyRetrieval::numberOf)
+        val quizNumbers = (content.sections.flatMap { it.questions } + content.integration.questions)
+            .mapNotNull { (it.reference as? StudyQuestionReference.Existing)?.number }
         if (quizNumbers.any { answers.answerOf(it) == null }) return TopicContent.Unavailable(UnavailableReason.MALFORMED, ANSWERS_UNSPLITTABLE)
         return TopicContent.Available(head, DocumentSections.of(summary.orEmpty()), content.sections, content.integration, questions, answers)
     }
@@ -333,7 +335,7 @@ class StudyService(
     private fun statusesOf(content: TopicContent.Available, records: StudyTopicRecords): List<SectionStatus> = computeOf(content, records).statuses
 
     /**
-     * 절 · 질문 · 통합의 상태(S3b 고침 1 의 5 · 6 · 9) — [sectionQuestions] 는 절 id 마다의 퀴즈(새 질문 N 은 빠진다) · [hidden] 은 글을 가릴 절
+     * 절 · 질문 · 통합의 상태(S3b 고침 1 의 5 · 6 · 9) — [sectionQuestions] 는 절 id 마다의 퀴즈(새 질문 N 포함 · 받는 범위 밖의 N 은 빠진다) · [hidden] 은 글을 가릴 절
      * (그 절의 질문이 인출 중 · 통합 퀴즈가 인출 중이면 모든 네 단계 절)
      */
     private class Computed(
@@ -348,7 +350,7 @@ class StudyService(
             (sectionQuestions.values.flatten() + integrationQuestions).firstOrNull { it.number == number }
     }
 
-    /** 기존 질문(번호가 있는 것)만 — 새 질문 N 은 이 조각에서 받지 않는다(고침 1 의 17) */
+    /** 퀴즈의 질문과 저장 번호 — `- 퀴즈:` 에 적힌 차례 그대로 · 받는 범위 밖의 새 질문(`N10000` 부터)만 빠진다(조각 5 의 계약(새 질문 N) 고침 1 의 4) */
     private fun quizOf(questions: List<StudyQuestion>): List<Pair<Int, StudyQuestion>> =
         questions.mapNotNull { question -> StudyRetrieval.numberOf(question)?.let { it to question } }
 
@@ -439,7 +441,7 @@ class StudyService(
                 current
             }
             val question = questionIn(version, status.number) ?: status.question
-            return question.answerElements to version.answers?.answerOf(status.number)?.text
+            return question.answerElements to answerTextOf(status.number, question, version.answers)
         }
     }
 
@@ -459,8 +461,12 @@ class StudyService(
         val answerText = if (status.state == QuestionState.RETRY || status.state == QuestionState.DONE) shownAnswer else null
         val suggestion = if (status.state != QuestionState.CONFIRM || attempt == null) null else suggestionOf(records.checks, attempt.attemptId)
         val hintTexts = if (status.state == QuestionState.DONE && retrievingScope) null else status.question.hints.take(status.hints.size)
-        return QuizQuestionView(status, "Q${status.number}", hintTexts, elements, answerText, suggestion)
+        return QuizQuestionView(status, QuestionName.nameOf(status.number), hintTexts, elements, answerText, suggestion)
     }
+
+    /** 끝낸 뒤 보이는 정답 글 — 기존 질문은 `3-answer.md` 의 그 글 · 새 질문은 요소의 목록(학습의 RETRY · DONE 과 복습의 결과가 함께 쓴다 — 조각 5 의 계약(새 질문 N) 3) */
+    private fun answerTextOf(number: Int, question: StudyQuestion?, answers: QuizSplitResult.Split?): String? =
+        if (QuestionName.isNew(number)) question?.let(StudyRetrieval::elementListOf) else answers?.answerOf(number)?.text
 
     /** 그 시도의 저장된 제안(없으면 null) — 요소 줄이 있으면 그것을 앞세운다(다른 탭의 표지 줄이 성공한 제안을 가리지 않게 — 고침 3 의 3) */
     private fun suggestionOf(checks: List<StudyElementCheck>, attemptId: UUID): SuggestionView? {
@@ -527,8 +533,9 @@ class StudyService(
             VisitorRead.StorageUnavailable -> return rejected(requestId, action, StudyRejection.STORAGE_UNAVAILABLE, "topic=$topic")
         }
         val gate = reviewGateOf(requestId, visitorId)
-        val newQuestions = (available.staged.flatMap { it.questions } + available.integration.questions).count { StudyRetrieval.numberOf(it) == null }
-        if (newQuestions > 0) requestLog.log(requestId, "study topic new questions skipped topic=$topic count=$newQuestions", "warning")
+        // 받는 범위 밖의 새 질문(`N10000` 부터)만 퀴즈 목록에서 빠진다(조각 5 의 계약(새 질문 N) 고침 1 의 4)
+        val outOfRange = (available.staged.flatMap { it.questions } + available.integration.questions).count { StudyRetrieval.numberOf(it) == null }
+        if (outOfRange > 0) requestLog.log(requestId, "study topic new questions out of range skipped topic=$topic count=$outOfRange", "warning")
         val state = try {
             topicStateOf(topic, available, records, gate)
         } catch (failure: ContentUnavailable) {
@@ -697,10 +704,7 @@ class StudyService(
         }
     }
 
-    /** `Q<n>` 의 번호 — 꼴이 아니면 null */
-    private fun questionNumberOf(label: String?): Int? = label?.takeIf(QUESTION_LABEL::matches)?.drop(1)?.toInt()
-
-    /** 지금 판에 있는 기존 질문인가 */
+    /** 지금 판에 있는 질문(기존 · 새)인가 */
     private fun hasQuestion(content: TopicContent.Available, number: Int) =
         (content.staged.flatMap { it.questions } + content.integration.questions).any { StudyRetrieval.numberOf(it) == number }
 
@@ -709,7 +713,7 @@ class StudyService(
 
     private fun targetOf(requestId: String, action: String, presentedToken: String?, topicValue: String?, questionLabel: String?): StudyOutcome<Target> {
         val topic = topicValue?.takeIf(::isTopicPath) ?: return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "topic")
-        val number = questionNumberOf(questionLabel) ?: return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "question")
+        val number = QuestionName.numberOf(questionLabel) ?: return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "question")
         val content = when (val read = availableContentOf(requestId, action, topic)) {
             is StudyOutcome.Done -> read.value
             else -> return read as StudyOutcome.Rejected
@@ -1098,14 +1102,25 @@ class StudyService(
 
     // ── 오늘의 복습(S4) ────────────────────────────────────
 
-    /** (판의 SHA, 주제) → 퀴즈로 쪼갠 결과(오늘의 복습 · 새 절의 잠금) — 위키의 오늘 복습할 것과 같은 기억([QuizSplitMemory]) */
+    /** (판의 SHA, 주제) → 오늘의 복습이 대는 질문(오늘의 복습 · 새 절의 잠금) — 위키의 오늘 복습할 것과 같은 기억([QuizSplitMemory]) */
     private val reviewSplits = QuizSplitMemory(QuizService.CONTENT_CACHE_SIZE)
 
+    /**
+     * 오늘의 복습이 대는 질문 — `1-question.md` 를 쪼갠 기존 질문 + 그 판의 학습 콘텐츠(`4-study.md`)의 새 질문(저장 번호 `-k` · 글 · 해시는 읽는 도메인의 것 —
+     * 조각 5 의 계약(새 질문 N) 5 · 고침 1 의 2). 학습 콘텐츠를 쓸 수 없으면(없음 · 꼴 어긋남) 기존 질문만 — 그 주제의 새 질문의 기록은 "없는 질문"(고침 1 의 8).
+     * 위키의 오늘 복습할 것(`/api/quiz/review`)은 이것을 쓰지 않는다(새 질문의 줄은 위키 쪽 읽기에서 빠진다)
+     */
     private fun reviewSplitOf(head: String, topic: String): QuizSplitResult? = reviewSplits.at(head, topic) {
-        readAt(head, "$topic/1-question.md")?.let { QuizSplitter.split(it, readAt(head, "$topic/3-answer.md") ?: "") }
+        val split = readAt(head, "$topic/1-question.md")?.let { QuizSplitter.split(it, readAt(head, "$topic/3-answer.md") ?: "") }
+        if (split !is QuizSplitResult.Split) return@at split
+        val content = contentOf(topic, head) as? TopicContent.Available ?: return@at split
+        val newQuestions = (content.staged.flatMap { it.questions } + content.integration.questions).mapNotNull { question ->
+            StudyRetrieval.numberOf(question)?.takeIf(QuestionName::isNew)?.let { QuizQuestion(it, null, question.text, question.hash) }
+        }
+        split.copy(questions = split.questions + newQuestions)
     }
 
-    /** 지금 판의 그 질문(퀴즈로 쪼갠 것 — 없으면 null) */
+    /** 지금 판의 그 질문(오늘의 복습이 대는 질문 — 없으면 null) */
     private fun quizQuestionOf(head: String, topic: String, number: Int) =
         (reviewSplitOf(head, topic) as? QuizSplitResult.Split)?.questions?.firstOrNull { it.number == number }
 
@@ -1126,7 +1141,12 @@ class StudyService(
     private fun reviewBasisOf(attempts: List<AttemptSummary>, now: java.time.Instant): ReviewBasis {
         val head = currentHead()
         val kept = attempts.takeLast(QuizService.REVIEW_ATTEMPT_LIMIT)
-        val calculated = ReviewCalculation.progressOf(kept) { topic -> reviewSplitOf(head, topic) }
+        val computed = ReviewCalculation.progressOf(kept) { topic -> reviewSplitOf(head, topic) }
+        // 글이 바뀐(같은 해시의 시도가 없는) 새 질문은 빠진 수로 센다 — 새 질문은 다시 풀 길이 없어 조용히 빠지면 알 수 없다(고침 1 의 덧붙임 다).
+        // 기존 질문은 지금처럼 세지 않는다(위키에서 새 글로 다시 푼다)
+        val keptKeys = kept.map { ReviewQuestionKey(it.topicPath, it.questionNumber, it.questionHash) }.toSet()
+        val changedNew = computed.items.count { QuestionName.isNew(it.question.number) && ReviewQuestionKey(it.topic, it.question.number, it.question.hash) !in keptKeys }
+        val calculated = computed.copy(missingQuestions = computed.missingQuestions + changedNew)
         val today = ReviewSchedule.dateOf(now)
         return ReviewBasis(head, kept, calculated, calculated.items.filter { it.progress.isDueOn(today) }.sortedWith(ReviewCalculation.ORDER),
             attempts.size > QuizService.REVIEW_ATTEMPT_LIMIT)
@@ -1180,15 +1200,17 @@ class StudyService(
         return if (count == 0) null else (review.gradedCounts[key] ?: 0) % count
     }
 
-    /** 목록의 차례 — 다음 복습일(날짜 없는 익힘은 맨 끝) · 주제 · 번호 */
+    /** 목록의 차례 — 다음 복습일(날짜 없는 익힘은 맨 끝) · 주제 · 기존 질문의 번호순 뒤에 새 질문의 수의 차례(저장된 음수로 정렬하지 않는다 — 고침 1 의 5) */
     private val reviewOrder: Comparator<ReviewTodayItem> =
-        compareBy<ReviewTodayItem, java.time.LocalDate?>(nullsLast()) { it.progress.nextReviewOn }.thenBy { it.topic }.thenBy { it.number }
+        compareBy<ReviewTodayItem, java.time.LocalDate?>(nullsLast()) { it.progress.nextReviewOn }.thenBy { it.topic }
+            .thenBy { QuestionName.isNew(it.number) }.thenBy { kotlin.math.abs(it.number) }
 
     /** 오늘의 복습 목록 — 끝내지 않은 것을 차례대로, 오늘 끝낸 것을 끝에. 글 저장소의 장애는 [ContentUnavailable] */
     private fun todayOf(basis: ReviewBasis, review: ReviewRecords, already: Boolean? = null): ReviewToday {
         val slots = slotsOf(basis, review)
         val contents = ReviewContents(basis.head)
-        fun answerOf(topic: String, number: Int): String? = (reviewSplitOf(basis.head, topic) as? QuizSplitResult.Split)?.answerOf(number)?.text
+        fun answerOf(topic: String, number: Int): String? = answerTextOf(number,
+            if (QuestionName.isNew(number)) contents.versionsOf(topic)?.currentQuestion(number) else null, reviewSplitOf(basis.head, topic) as? QuizSplitResult.Split)
         val startedItems = slots.started.map { (key, attempt) ->
             val item = basis.itemOf(key)
             val mode = if (attempt.staged) ReviewMode.ELEMENTS else ReviewMode.SELF
@@ -1200,7 +1222,7 @@ class StudyService(
             // 풀 수 없게 된 대기 시도(고침 2 의 2) — 해시가 지금 판과 다르거나 확정할 판(요소)을 읽을 수 없다. 포기로만 끝낸다(요소 · 정답 글 없이)
             if (state != ReviewItemState.DONE && (item == null || (attempt.staged && contents.unreadable(attempt)))) {
                 return@map ReviewTodayItem(key.topicPath, key.questionNumber, key.questionHash,
-                    quizQuestionOf(basis.head, key.topicPath, key.questionNumber)?.text ?: "Q${key.questionNumber}", attempt.variant, mode,
+                    quizQuestionOf(basis.head, key.topicPath, key.questionNumber)?.text ?: QuestionName.nameOf(key.questionNumber), attempt.variant, mode,
                     basis.progressOf(key), state, attempt.attemptId, giveUpOnly = true)
             }
             val shown = attempt.variant?.let { variant -> contents.versionsOf(key.topicPath)?.currentQuestion(key.questionNumber)?.rephrasedQuestions?.getOrNull(variant) }
@@ -1307,7 +1329,8 @@ class StudyService(
         val giveUpOwner = session.reviewGiveUpOwner(attemptId)
         val owner = giveUpOwner ?: session.attemptOwner(attemptId) ?: return null
         val sameKind = (giveUpOwner != null) == giveUp
-        val replay = sameKind && owner.visitorId == visitorId && owner.review && owner.topicPath == topic && question == "Q${owner.questionNumber}"
+        val replay = sameKind && owner.visitorId == visitorId && owner.review && owner.topicPath == topic &&
+            owner.questionNumber?.let(QuestionName::nameOf)?.let { it == question } == true
         return if (replay) replayMark else ReviewRefusal(StudyRejection.ID_TAKEN, "attempt id")
     }
 
@@ -1337,7 +1360,7 @@ class StudyService(
             if (judged != null) return rejected(requestId, action, judged.reason, judged.why)
         }
         val topic = request.topic?.takeIf(::isTopicPath) ?: return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "topic")
-        val number = questionNumberOf(request.question) ?: return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "question")
+        val number = QuestionName.numberOf(request.question) ?: return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "question")
         val questionHash = request.questionHash?.takeIf(QUESTION_HASH_FORM::matches)
             ?: return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "question hash")
         if (request.variantMalformed) return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "variant")
