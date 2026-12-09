@@ -13,7 +13,6 @@ import xyz.junproject.backend.study.RetrieveFixture
 import xyz.junproject.backend.study.StudyTestBed
 import xyz.junproject.backend.study.anyQuestion
 import xyz.junproject.backend.study.answer
-import xyz.junproject.backend.study.answerLines
 import xyz.junproject.backend.study.confirm
 import xyz.junproject.backend.study.connect
 import xyz.junproject.backend.study.giveUp
@@ -107,7 +106,7 @@ class StudyNewQuestionFlowTest {
         val retry = bed.questionOf(data(bed.confirm(first, listOf(true, false), cookie)), ALPHA.order, "N3")
         assertEquals("RETRY", retry["state"])
         assertEquals("PARTIAL", retry["grade"])
-        assertEquals(NewQuestionFixture.answerListOf("N3"), answerLines(retry["answer_text"]), "RETRY 의 정답 글이 요소의 목록이 아니다: $retry")
+        assertEquals(NewQuestionFixture.answerTextOf("N3"), (retry["answer_text"]), "RETRY 의 정답 글이 요소의 목록이 아니다: $retry")
 
         val second = UUID.randomUUID()
         val again = bed.questionOf(data(bed.answer("N3", cookie, attemptId = second, topic = MIXED_TOPIC)), ALPHA.order, "N3")
@@ -128,7 +127,7 @@ class StudyNewQuestionFlowTest {
         assertEquals("DONE", n3["state"])
         assertEquals("CORRECT", n3["grade"])
         assertEquals(NewQuestionFixture.elementsOf("N3"), n3["elements"])
-        assertEquals(NewQuestionFixture.answerListOf("N3"), answerLines(n3["answer_text"]), "DONE 의 정답 글이 요소의 목록이 아니다: $n3")
+        assertEquals(NewQuestionFixture.answerTextOf("N3"), (n3["answer_text"]), "DONE 의 정답 글이 요소의 목록이 아니다: $n3")
         val q3 = bed.questionOf(data(bed.retrieveTopic(cookie, MIXED_TOPIC)), ALPHA.order, "Q3")
         assertTrue(q3["answer_text"].toString().contains("ANSWER-R3-MARK"), "기존 질문의 정답 글은 3-answer.md 그대로여야 한다: $q3")
     }
@@ -191,7 +190,7 @@ class StudyNewQuestionFlowTest {
         bed.passLabel("N2", cookie)
         val done = data(bed.retrieveTopic(cookie, MIXED_TOPIC))
         assertEquals("DONE", integrationOf(done)["state"])
-        assertEquals(NewQuestionFixture.answerListOf("N2"), answerLines(integrationQuestion(done, "N2")["answer_text"]))
+        assertEquals(NewQuestionFixture.answerTextOf("N2"), (integrationQuestion(done, "N2")["answer_text"]))
     }
 
     // ── 4. 저장 · 섞이지 않음 ─────────────────────────────
@@ -249,7 +248,9 @@ class StudyNewQuestionFlowTest {
         assertEquals(listOf("N9999"), bed.labelsAt(data, ALPHA.order))
         bed.passLabel("N9999", cookie, RANGE_TOPIC)
         bed.predictAndContrast(BRAVO.order, cookie, RANGE_TOPIC)
-        val response = bed.retrieveTopic(cookie, RANGE_TOPIC)
+        val (response, warnings) = bed.warningsDuring { bed.retrieveTopic(cookie, RANGE_TOPIC) }
+        assertEquals(1, warnings.size, "받지 않는 이름(N10000)을 뺀 WARN 이 한 줄이어야 한다: $warnings")
+        assertFalse(warnings.single().contains("NEWQ-N10000-MARK"), "WARN 에 질문의 글이 실렸다")
         val after = data(response)
         assertEquals(emptyList<Any>(), bed.labelsAt(after, BRAVO.order), "N10000 이 퀴즈 목록에 있다")
         assertEquals("CONTRASTED", bed.sectionAt(after, BRAVO.order)["state"], "남은 퀴즈가 없는 절은 대조까지")

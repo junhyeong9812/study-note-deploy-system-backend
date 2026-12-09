@@ -73,6 +73,30 @@ class NewQuestionRecordsBoundaryTest {
     }
 
     @Test
+    fun `새 질문의 기록이 있는 방문자와 없는 방문자의 위키 답과 채점 POST 응답이 글자까지 같다`() {
+        val plain = bed.knownVisitor()
+        val withNew = bed.knownVisitor()
+        listOf(plain, withNew).forEach { cookie ->
+            seedOld(cookie, 1, december(7), Grade.CORRECT)
+            seedOld(cookie, 3, december(6), Grade.WRONG)
+        }
+        seedNew(withNew, 1, december(7), Grade.CORRECT)
+        seedNew(withNew, 3, december(6), Grade.WRONG)
+        seedNew(withNew, 3, december(7), null)
+
+        fun wikiPosts(cookie: Cookie): List<String> {
+            val attemptId = UUID.randomUUID()
+            val answered = bed.post("/api/quiz/answers", linkedMapOf("attempt_id" to attemptId.toString(), "topic" to MIXED_TOPIC, "question_number" to 3,
+                "answer" to "WIKI-ANSWER-MARK 위키에서 낸 답", "content_sha" to bed.notes.head, "question_hash" to ReviewFixture.hashOf(MIXED_TOPIC, 3)), cookie)
+            assertEquals(200, answered.status, bed.text(answered))
+            val graded = bed.post("/api/quiz/grades", linkedMapOf("attempt_id" to attemptId.toString(), "grade" to "PARTIAL"), cookie)
+            assertEquals(200, graded.status, bed.text(graded))
+            return listOf(answered, graded).map { bed.text(it).replace(attemptId.toString(), "ATTEMPT-ID") }
+        }
+        assertEquals(wikiPosts(plain), wikiPosts(withNew))
+    }
+
+    @Test
     fun `새 질문의 기록이 있어도 위키의 오늘 복습할 것은 목록 missing_questions 잘림이 글자까지 같다`() {
         val cookie = bed.knownVisitor()
         seedOld(cookie, 1, december(7), Grade.CORRECT)

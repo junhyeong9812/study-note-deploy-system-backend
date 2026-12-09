@@ -13,7 +13,6 @@ import xyz.junproject.backend.study.ReviewFixture.december
 import xyz.junproject.backend.study.RetrieveFixture
 import xyz.junproject.backend.study.StudyTestBed
 import xyz.junproject.backend.study.answerItem
-import xyz.junproject.backend.study.answerLines
 import xyz.junproject.backend.study.hasReviewItem
 import xyz.junproject.backend.study.hint
 import xyz.junproject.backend.study.installNewQuestions
@@ -178,7 +177,7 @@ class ReviewNewQuestionTest {
         val done = reviewItem(bed.data(confirmed), MIXED_TOPIC, "N3")
         assertEquals("DONE", done["state"])
         assertEquals("PARTIAL", done["grade"])
-        assertEquals(NewQuestionFixture.answerListOf("N3"), answerLines(done["answer_text"]), "새 질문의 정답 글이 요소의 목록이 아니다: $done")
+        assertEquals(NewQuestionFixture.answerTextOf("N3"), (done["answer_text"]), "새 질문의 정답 글이 요소의 목록이 아니다: $done")
         assertEquals(Grade.PARTIAL, bed.fake.attempts.getValue(attemptId).grade)
     }
 
@@ -207,7 +206,7 @@ class ReviewNewQuestionTest {
         val done = reviewItem(bed.data(gaveUp), MIXED_TOPIC, "N2")
         assertEquals("DONE", done["state"])
         assertEquals("WRONG", done["grade"])
-        assertEquals(NewQuestionFixture.answerListOf("N2"), answerLines(done["answer_text"]))
+        assertEquals(NewQuestionFixture.answerTextOf("N2"), (done["answer_text"]))
     }
 
     @Test

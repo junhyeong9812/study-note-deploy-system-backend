@@ -48,6 +48,9 @@ object NewQuestionFixture {
     /** 끝난 뒤 보이는 새 질문의 정답 글 — 요소의 줄을 `- <요소>` 로 이은 목록(계약 3 · 고침 1 의 3) */
     fun answerListOf(label: String, tag: String = ""): List<String> = elementsOf(label, tag).map { "- $it" }
 
+    /** 그 정답 글의 바이트 — `- <요소>` 줄을 `\n` 으로 이은 것(끝 줄바꿈 없음 · 덧붙임 (라)) */
+    fun answerTextOf(label: String, tag: String = ""): String = answerListOf(label, tag).joinToString("\n")
+
     /**
      * 학습 콘텐츠 — [quizzes] = ALPHA · BRAVO · CHARLIE 의 `- 퀴즈:` 줄(null 이면 그 절에 퀴즈가 없다) · [integration] = 통합의 퀴즈 줄 ·
      * [newQuestions] = 새 질문의 수(차례대로 `## 새 질문` 에 적는다) · [newQuestionLines] 로 줄의 글을 바꿀 수 있다(판의 변화)
@@ -125,8 +128,6 @@ fun StudyTestBed.anyQuestion(data: Map<String, Any?>, label: String): Map<String
 /** 그 절의 퀴즈의 이름들(차례 그대로) */
 fun StudyTestBed.labelsAt(data: Map<String, Any?>, order: Int): List<Any?> = quizOf(data, order).map { it["question"] }
 
-/** 응답의 정답 글을 줄로 — 빈 줄을 뺀다 */
-fun answerLines(answerText: Any?): List<String> = answerText.toString().lines().map { it.trim() }.filter { it.isNotEmpty() }
 
 /** [run] 동안 새로 남은 WARN 줄 */
 fun StudyTestBed.warningsDuring(run: () -> MockHttpServletResponse): Pair<MockHttpServletResponse, List<String>> {
