@@ -189,6 +189,11 @@ class QuizService(
          * 마디마다 영숫자로 시작하고 영숫자 · `.` `_` `-` 만(경로 벗어남 · 빈 마디 · 줄바꿈 · 콜론 · 역슬래시가 들 수 없다)
          */
         private val TOPIC_PATH = Regex("(cs|playground)(/[A-Za-z0-9][A-Za-z0-9._-]{0,99}){1,4}")
+        /**
+         * 변천사의 편 — `history/<갈래>/<편>` 정확히 두 마디. 마디는 ASCII 영숫자로 시작하고, 둘째 글자부터 한글 음절(U+AC00 ~ U+D7A3)도 받는다
+         * (조합형 · 호환 자모 · 전각 글자는 받지 않는다). [TOPIC_PATH] 와 합치지 않는다 — 합치면 cs 에 한글이, history 에 1 ~ 4 마디가 열린다
+         */
+        private val HISTORY_TOPIC_PATH = Regex("history(/[A-Za-z0-9][A-Za-z0-9\\uAC00-\\uD7A3._-]{0,99}){2}")
         private val ATTEMPT_ID = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
         /** 커밋 SHA(SHA-1 40자 · SHA-256 64자, 소문자 16진) — 이 꼴을 통과한 값만 git 의 인자로 넘긴다 */
         private val COMMIT_SHA = Regex("[0-9a-f]{40}|[0-9a-f]{64}")
@@ -197,7 +202,8 @@ class QuizService(
         private val QUESTION_NUMBER = Regex("\\d{1,9}")
 
         /** 실습 폴더(주제 폴더 안의 `practice/`)와 그 아래는 주제가 아니다 — 주제 경로는 폴더뿐이라 끝에 `/` 를 붙여 모든 마디를 폴더로 본다 */
-        fun isTopicPath(value: String): Boolean = TOPIC_PATH.matches(value) && !PathGuard.isPracticePath("$value/")
+        fun isTopicPath(value: String): Boolean =
+            (TOPIC_PATH.matches(value) || HISTORY_TOPIC_PATH.matches(value)) && !PathGuard.isPracticePath("$value/")
 
         /** 시도 번호 — 꼴(UUID 의 글자)이 맞으면 그 UUID, 아니면 null(채점 의견이 받는 값) */
         fun attemptIdOf(value: String?): UUID? = value?.takeIf(ATTEMPT_ID::matches)?.let(UUID::fromString)
