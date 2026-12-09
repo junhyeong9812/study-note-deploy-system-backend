@@ -260,6 +260,11 @@ class StudyService(
         const val GIVE_UP_ANSWER = "(포기)"
         /** 채점 제안을 기다리는 기한 */
         val SUGGESTION_TIMEOUT: java.time.Duration = java.time.Duration.ofSeconds(60)
+        /**
+         * 학습 콘텐츠의 기억((판, 주제))의 상한 — 항목 하나가 60 ~ 100 KB 라 최악 약 30 MB(학습 콘텐츠가 있는 주제 38 의 일곱 판쯤).
+         * 단순화: 학습 콘텐츠가 있는 주제가 상한보다 많아지면 한 판도 다 담지 못해 읽기가 다시 는다, 주제 수가 200 을 넘거나 힙을 잰 뒤 바꾼다
+         */
+        const val STUDY_CONTENT_CACHE_SIZE = 300
         /** 오늘의 복습의 하루 상한 — 그날 시작한 문제 수(채점 여부와 상관없이 — S4 고침 1 의 4) */
         const val REVIEW_DAILY_CAP = 20
         /** 질문 해시의 꼴(sha256 의 소문자 16진) */
@@ -311,9 +316,9 @@ class StudyService(
 
     /**
      * (판의 SHA, 주제) → 그 판의 학습 콘텐츠(조각 5 의 계약(새 질문 N) 고침 3 의 1) — 글이 정한 결과(읽힘 · 꼴 어긋남 · 없음 · 없는 주제)만 기억하고 장애는 기억하지 않는다.
-     * 지금 판(head)의 학습 흐름 · 복습 · 관문의 읽기는 모두 [contentOf] 의 이 한 길을 지난다(시도의 옛 판은 [Versions] 가 따로 읽는다). 크기 · 버리는 규칙은 퀴즈의 쪼갠 결과의 기억과 같다
+     * 지금 판(head)의 학습 흐름 · 복습 · 관문의 읽기는 모두 [contentOf] 의 이 한 길을 지난다(시도의 옛 판은 [Versions] 가 따로 읽는다). 버리는 규칙은 퀴즈의 쪼갠 결과의 기억과 같고 크기는 [STUDY_CONTENT_CACHE_SIZE]
      */
-    private val studyContents = ShaTopicMemory<TopicContent>(QuizService.CONTENT_CACHE_SIZE)
+    private val studyContents = ShaTopicMemory<TopicContent>(STUDY_CONTENT_CACHE_SIZE)
 
     private fun readContentOf(topic: String, head: String, known: StudyTexts?): TopicContent {
         val questions = readAt(head, "$topic/1-question.md") ?: return TopicContent.NotFound
