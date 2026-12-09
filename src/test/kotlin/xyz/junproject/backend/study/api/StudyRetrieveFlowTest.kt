@@ -31,7 +31,7 @@ import xyz.junproject.backend.study.domain.StudyContentReading
 import java.util.UUID
 
 /**
- * 인출 → 통합의 상태 기계 — 명세 "조각 3b 의 계약" backend 2 · 3 과 "고침 1"의 4 · 5 · 6 · 7 · 8 · 9 · 17.
+ * 인출 → 통합의 상태 기계 — 명세 "조각 3b 의 계약" backend 2 · 3 과 "고침 1"의 4 · 5 · 6 · 7 · 8 · 9(17 은 "조각 5 의 계약 — 새 질문 N 을 받는다"가 없앴다).
  * 질문: LOCKED → ANSWER → CONFIRM → (맞음) DONE / (맞음 아님 · 첫 시도) RETRY → CONFIRM(둘째) → DONE · 포기(ANSWER → DONE · RETRY → DONE · CONFIRM 은 409).
  * 절: 예측이 있으면 열림(CONTRAST · QUIZ · CONTRASTED) · 다음 네 단계 절과 읽기만 절은 앞의 네 단계 절이 (대조 ∧ 퀴즈 모두 DONE)일 때.
  * 시도 전에는 요소 · 정답 글 · 열지 않은 힌트가 어떤 응답에도 없다 · 인출 중인 절의 글(`markdown`)은 topic 에 없다(제목은 남는다).
@@ -582,16 +582,19 @@ class StudyRetrieveFlowTest {
         assertEquals(listOf(RetrieveFixture.hintText(1, 1)), after["hint_texts"], "절의 인출이 끝났는데 힌트 글이 돌아오지 않았다")
     }
 
-    // ── 새 질문 N(고침 1 의 17) ─────────────────────────
+    // ── 새 질문 N(조각 5 의 계약 — 새 질문 N 을 받는다 · 고침 1: 3b 고침 1 의 17 을 없앤다) ──
 
     @Test
-    fun `새 질문은 퀴즈 목록에서 빠지고 남은 퀴즈가 없는 절은 대조까지로 끝난다`() {
+    fun `새 질문만 있는 절은 대조 뒤 그 새 질문을 퀴즈로 기다리고 WARN 이 없다`() {
         val cookie = bed.knownVisitor()
         bed.predictAndContrast(ALPHA.order, cookie, RetrieveFixture.NEW_QUESTION_TOPIC)
-        val data = data(bed.retrieveTopic(cookie, RetrieveFixture.NEW_QUESTION_TOPIC))
-        assertEquals(emptyList<Any>(), bed.quizOf(data, ALPHA.order), "새 질문이 퀴즈 목록에 있다")
-        assertEquals("CONTRASTED", bed.sectionAt(data, ALPHA.order)["state"])
-        assertFalse(bed.text(bed.retrieveTopic(cookie, RetrieveFixture.NEW_QUESTION_TOPIC)).contains("NEW-QUESTION-MARK"), "새 질문의 글이 실렸다")
-        assertTrue(bed.logs.lines.any { it.startsWith("WARN") }, "새 질문을 뺀 WARN 이 없다")
+        val before = bed.logs.lines.size
+        val response = bed.retrieveTopic(cookie, RetrieveFixture.NEW_QUESTION_TOPIC)
+        val data = data(response)
+        assertEquals(listOf("N1"), bed.quizOf(data, ALPHA.order).map { it["question"] }, "새 질문이 퀴즈 목록에 없다")
+        assertEquals("ANSWER", bed.questionOf(data, ALPHA.order, "N1")["state"])
+        assertEquals("QUIZ", bed.sectionAt(data, ALPHA.order)["state"], "새 질문이 남았는데 절이 대조까지로 끝났다")
+        assertTrue(bed.text(response).contains("NEW-QUESTION-MARK"), "새 질문의 글이 실리지 않았다")
+        assertEquals(emptyList<String>(), bed.logs.lines.drop(before).filter { it.startsWith("WARN") }, "새 질문을 받는 topic 이 WARN 을 남겼다")
     }
 }
