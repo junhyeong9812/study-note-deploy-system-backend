@@ -185,8 +185,9 @@ class QuizService(
         const val REVIEW_PREVIEW_CHARS = 80
 
         /**
-         * 퀴즈가 받는 주제 경로 — 첫 마디가 `cs` 또는 `playground` 이고 그 뒤 마디 1~4개.
-         * 마디마다 영숫자로 시작하고 영숫자 · `.` `_` `-` 만(경로 벗어남 · 빈 마디 · 줄바꿈 · 콜론 · 역슬래시가 들 수 없다)
+         * 퀴즈가 받는 주제 경로(cs · playground) — 첫 마디가 `cs` 또는 `playground` 이고 그 뒤 마디 1~4개.
+         * 마디마다 영숫자로 시작하고 영숫자 · `.` `_` `-` 만(경로 벗어남 · 빈 마디 · 줄바꿈 · 콜론 · 역슬래시가 들 수 없다).
+         * 변천사의 편은 따로 [HISTORY_TOPIC_PATH] — [isTopicPath] 가 둘 가운데 하나를 받는다
          */
         private val TOPIC_PATH = Regex("(cs|playground)(/[A-Za-z0-9][A-Za-z0-9._-]{0,99}){1,4}")
         /**

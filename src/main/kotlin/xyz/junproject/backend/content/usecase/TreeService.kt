@@ -16,7 +16,7 @@ class TreeService(private val git: NoteSourcePort, private val requestLog: Reque
      * [studyFiles] = 트리를 만든 그 글 목록(숨김으로 거르기 전) 가운데 학습용 파일([PathGuard.isStudyFile]) — 트리에는 없고,
      * 학습 경로가 변천사 편의 종류를 git 을 읽지 않고 가르는 재료다
      */
-    data class CachedTree(val commitSha: String, val tree: TreeBuilder.Node, val studyFiles: Set<String> = emptySet())
+    data class CachedTree(val commitSha: String, val tree: TreeBuilder.Node, val studyFiles: Set<String>)
 
     @Volatile private var cached: CachedTree? = null
 

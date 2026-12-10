@@ -7,7 +7,7 @@ import xyz.junproject.backend.quiz.domain.QuizSplitResult
 import xyz.junproject.backend.quiz.domain.QuizSplitter
 
 /**
- * `4-study.md` 의 글 + 같은 주제의 `1-question.md` · `2-summary.md` 의 글 → [StudyContentReading](구조 또는 꼴이 어긋남).
+ * `4-study.md` 의 글 + 같은 주제의 `1-question.md` · 정리 글(`2-summary.md` — 변천사 편은 `post.md`)의 글 → [StudyContentReading](구조 또는 꼴이 어긋남).
  * 순수 함수 — 예외를 던지지 않는다(꼴이 어긋나면 [StudyContentReading.Malformed]). 규칙은 명세 "조각 2 의 계약" · "고침 1" · "고침 2" — 한 글이 여러 규칙을 어기면 처음 만난 하나만.
  * 보는 차례: 빈 글 · H1 → `##` 의 이름 · 차례 · 빠짐 · 빈 `## 절` · 빈 `## 새 질문` → 줄의 꼴(꼴이 아닌 줄 · 질문의 이름 · 답 구분자) → 내용(질문 파일 · 절 · 질문의 자리 · 재료의 수 · 통합).
  * 코드 울타리는 [DocumentSections] 의 판정으로 가려 그 안의 `##` · `###` 를 머리로 보지 않지만, 울타리 줄과 그 안의 줄도 꼴을 본다(학습 글의 어느 자리에도 울타리의 꼴은 없다 —
@@ -328,20 +328,20 @@ object StudyContentReader {
             val summarySection = when {
                 sameTitle.size == 1 -> sameTitle.single()
                 sameTitle.size > 1 -> reject(StudyContentProblem.AMBIGUOUS_SECTION_TITLE,
-                    "$where: 2-summary.md 에 같은 제목이 둘 이상 — `<부모 ## 제목> > ${section.title}` 으로 부모를 적는다")
+                    "$where: 정리 글(변천사 편은 post.md)에 같은 제목이 둘 이상 — `<부모 ## 제목> > ${section.title}` 으로 부모를 적는다")
                 else -> {
                     val parent = section.title.substringBefore(" > ", "")
                     val title = section.title.substringAfter(" > ", "")
                     val underParent = headed.filter { candidate -> title.isNotEmpty() && candidate.parentTitle == parent && candidate.title == title }
                     when (underParent.size) {
-                        0 -> reject(StudyContentProblem.UNKNOWN_SECTION_TITLE, "$where: 2-summary.md 의 `##` · `###` 제목에 없음")
+                        0 -> reject(StudyContentProblem.UNKNOWN_SECTION_TITLE, "$where: 정리 글(변천사 편은 post.md)의 `##` · `###` 제목에 없음")
                         1 -> underParent.single()
-                        else -> reject(StudyContentProblem.AMBIGUOUS_SECTION_TITLE, "$where: 2-summary.md 의 같은 부모 아래에 같은 제목이 둘 이상")
+                        else -> reject(StudyContentProblem.AMBIGUOUS_SECTION_TITLE, "$where: 정리 글(변천사 편은 post.md)의 같은 부모 아래에 같은 제목이 둘 이상")
                     }
                 }
             }
             if (DocumentSections.bodyOf(summarySection).isBlank()) {
-                reject(StudyContentProblem.EMPTY_SECTION, "$where: 2-summary.md 에서 제목만 있고 본문이 없는 절 — 적을 수 없다")
+                reject(StudyContentProblem.EMPTY_SECTION, "$where: 정리 글(변천사 편은 post.md)에서 제목만 있고 본문이 없는 절 — 적을 수 없다")
             }
             if (chosen.any { earlier -> earlier.id == summarySection.id }) reject(StudyContentProblem.DUPLICATE_SECTION, "$where: 같은 절을 두 번 적음")
             if (section.preReadingQuestion == null) reject(StudyContentProblem.MISSING_PRE_READING_QUESTION, "$where: 읽기 전 질문이 없음")

@@ -1,6 +1,7 @@
 package xyz.junproject.backend.chat.usecase
 
 import org.springframework.stereotype.Component
+import xyz.junproject.backend.content.domain.PathGuard
 import xyz.junproject.backend.learning.usecase.LearningPathService
 import xyz.junproject.backend.progress.domain.Grade
 import xyz.junproject.backend.progress.domain.VisitorToken
@@ -12,6 +13,7 @@ import xyz.junproject.backend.quiz.usecase.QuizService
 
 /**
  * 진행을 아는 채팅의 `[학습자의 진행]` 조각(⑩ S4 조각 3 · T5a-2) — 글이 경로 안 quiz 주제의 정리 글(`<주제>/2-summary.md`)이고 아는 방문자일 때만.
+ * 변천사(`history/`) 아래 주제에는 붙이지 않는다 — 읽는 화면의 글(`post.md`)이든, 없는 글 `…/2-summary.md` 로 꾸며 부르든(조각에 숨긴 질문 글의 문장이 실린다).
  * 재료는 이 차례로 읽는다: 트리의 배치(경로에서의 자리 — 판의 질문 수 계산을 부르지도 기다리지도 않는다) → 그 방문자의 이 주제 시도의 요약(조회 하나) →
  * 이 주제 하나의 지금 판 질문(퀴즈의 주제 기억) → 다시 볼 질문 가운데 조각에 들어갈 만큼(많아야 [ANSWER_READS])의 답 본문(조회 하나).
  * 어느 하나라도 읽지 못하면 null(조각 없이 — 채팅을 실패로 만들지 않는다).
@@ -26,10 +28,7 @@ class LearnerProgress(
 ) : LearnerProgressPort {
     companion object {
         const val MARK = "[학습자의 진행]"
-        /**
-         * 이 이름만 본다 — [xyz.junproject.backend.study.usecase.StudyService.summaryPathOf] 를 쓰지 않는다: 변천사 편의 정리 글(`post.md`)은
-         * 읽는 화면의 글이라, 그것을 연 위키 채팅에는 조각을 붙이지 않는다(변천사 갱신 task 02 의 계약 backend 2)
-         */
+        /** 조각을 붙이는 정리 글의 이름 — 변천사 편의 `post.md` 는 읽는 화면의 글이라 조각의 대상이 아니다(변천사 갱신 task 02 의 계약 backend 2) */
         const val SUMMARY_FILE = "2-summary.md"
         /** 조각 전체의 상한 */
         const val FRAGMENT_CHARS = 1_500
@@ -72,7 +71,8 @@ class LearnerProgress(
 
     override fun fragmentFor(requestId: String, visitorToken: String, docPath: String): String? {
         if (!VisitorToken.isWellFormed(visitorToken)) return null
-        val topic = docPath.removeSuffix("/$SUMMARY_FILE").takeIf { it != docPath && QuizService.isTopicPath(it) } ?: return null
+        val topic = docPath.removeSuffix("/$SUMMARY_FILE")
+            .takeIf { it != docPath && QuizService.isTopicPath(it) && !PathGuard.isUnderHistory(it) } ?: return null
         val place = learningPaths.quizTopicPlace(requestId, topic) ?: return null
         val header = listOf(
             MARK,

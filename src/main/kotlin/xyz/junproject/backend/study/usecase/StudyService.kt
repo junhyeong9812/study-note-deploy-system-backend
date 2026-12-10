@@ -238,7 +238,7 @@ class StudyService(
 
         /**
          * 단계 학습이 받는 주제 경로 — 퀴즈의 주제 경로([QuizService.isTopicPath])이면서 글 파일(`.md`)이 아닌 것(주제는 폴더다 —
-         * `<주제>/2-summary.md` 를 주제로 받지 않는다). 학습 API 와 학습 채팅(`study_topic`)이 이 한 판정을 쓴다
+         * `<주제>/2-summary.md` 를 주제로 받지 않는다). 첫 마디는 `cs` · `playground` 또는 `history`(편 — 두 마디). 학습 API 와 학습 채팅(`study_topic`)이 이 한 판정을 쓴다
          */
         fun isTopicPath(value: String): Boolean = QuizService.isTopicPath(value) && !value.endsWith(".md", ignoreCase = true)
 

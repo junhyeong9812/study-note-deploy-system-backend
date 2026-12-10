@@ -37,7 +37,7 @@ import java.time.Instant
 import java.util.UUID
 
 /**
- * 읽는 화면의 채팅은 지금과 같다 — 명세 「task 02 의 계약 (확정)」 backend 2 의 끝: "학습자 진행 조각은 단계 학습에서 온 채팅 요청에만 붙는다
+ * 변천사 주제에는 학습자 진행 조각이 붙지 않는다(없는 글 `…/2-summary.md` 로 꾸며 불러도) · 읽는 화면의 채팅은 지금과 같다 — 명세 「task 02 의 계약 (확정)」 backend 2 의 끝: "학습자 진행 조각은 단계 학습에서 온 채팅 요청에만 붙는다
  * (연 글이 `post.md` 라는 것만으로 붙이지 않는다)". 변천사 편이 quiz 가 되고 방문자가 그 편을 풀었어도, 단계 학습 표시(`study_topic`) 없이
  * 편의 `post.md` 를 연 위키 채팅 · 주인의 단추 프롬프트에는 `[학습자의 진행]` 조각이 없다. 대조: 같은 방문자의 cs 정리 글 채팅에는 붙는다.
  * 실제 앱의 문맥(실제 설정 `learning-paths.json` — history 묶음의 rust 갈래)과 가짜 로컬 모델이 받은 메시지(`ChatLearnerProgressTest` 와 같은 틀).
@@ -132,6 +132,19 @@ class HistoryReadingChatProgressTest {
         assertDone(chat(POST, Cookie("chat_session", SESSION)))
         assertEquals(lastSystem(), system, "방문자 쿠키가 있다는 것만으로 읽는 화면의 채팅이 바뀌었다")
         // 대조 — 같은 방문자의 cs 정리 글 채팅에는 붙는다(기능이 꺼져 있어서가 아니다)
+        assertDone(chat(CS_SUMMARY, Cookie("chat_session", SESSION), cookie))
+        assertTrue(lastSystem().contains(MARK) && lastSystem().contains(CS_WRONG_ANSWER), "대조: cs 정리 글의 채팅에 진행 조각이 없다: ${lastSystem()}")
+    }
+
+    @Test
+    fun `없는 글 2-summary 로 꾸며 부른 변천사 편의 위키 채팅에도 진행 조각과 숨긴 질문 글이 없다`() {
+        val cookie = visitorWithProgress()
+        assertDone(chat("$BIRTH/2-summary.md", Cookie("chat_session", SESSION), cookie))
+        val everything = fakes.chatStream.messageLists.last().joinToString("\n") { it["content"].orEmpty() }
+        assertFalse(everything.contains(MARK), "꾸민 2-summary 경로의 채팅에 history 편의 진행 조각이 붙었다: $everything")
+        assertFalse(everything.contains(HistoryContent.QUESTION_SECRET), "숨긴 질문 글의 문장이 모델에 가는 메시지에 실렸다: $everything")
+        assertFalse(everything.contains(HISTORY_WRONG_ANSWER), "방문자의 답이 실렸다: $everything")
+        // 대조 — 같은 방문자의 cs 정리 글 채팅에는 지금처럼 붙는다
         assertDone(chat(CS_SUMMARY, Cookie("chat_session", SESSION), cookie))
         assertTrue(lastSystem().contains(MARK) && lastSystem().contains(CS_WRONG_ANSWER), "대조: cs 정리 글의 채팅에 진행 조각이 없다: ${lastSystem()}")
     }
