@@ -87,6 +87,17 @@ class HistorySummaryPathTest {
         assertFalse(cs.containsKey(SUMMARY_PATH_FIELD), "cs 주제의 응답에 $SUMMARY_PATH_FIELD 칸이 생겼다(응답이 글자까지 같아야 한다): ${cs.keys}")
     }
 
+    @Test
+    fun `주제 상태를 돌려주는 쓰기 응답에도 history 에만 정리 글 경로가 실린다 - 예측을 낸 응답`() {
+        // 계약 backend 2 에 뒤늦게 더해진 줄: front 가 쓰기 응답으로 화면 상태를 갈아 끼우므로 그 응답에도 칸이 있어야 한다
+        val (cookie, _) = bed.knownVisitor()
+        val history = bed.predict(BIRTH, bed.sectionIdOf(BIRTH, 1), cookie)
+        assertEquals("$BIRTH/post.md", bed.data(history)[SUMMARY_PATH_FIELD], "history 편에 예측을 낸 응답의 정리 글 경로: ${bed.text(history)}")
+        val cs = bed.predict(CS_STUDY, bed.sectionIdOf(CS_STUDY, 1, summaryFile = "2-summary.md"), cookie)
+        val csData = bed.data(cs)
+        assertFalse(csData.containsKey(SUMMARY_PATH_FIELD), "cs 주제에 예측을 낸 응답에 $SUMMARY_PATH_FIELD 칸이 생겼다: ${csData.keys}")
+    }
+
     // ── 학습 채팅의 요청 판정 ────────────────────────────
 
     private val chatService = mockk<ChatService>(relaxed = true)
