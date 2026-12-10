@@ -6,7 +6,7 @@ import org.junit.jupiter.api.Test
 /**
  * 퀴즈가 받는 주제 경로의 판정([QuizService.isTopicPath]) — 퀴즈의 모든 길(질문 받기 · 답 내기 · 다시 보기 · 복습 목록 · 진행)이 이 판정 하나를 쓴다.
  * 계약: 첫 조각이 `cs` 또는 `playground` 이고 그 뒤 조각 1~4개(조각은 영숫자로 시작하고 영숫자 · `.` `_` `-` 만, 100자까지).
- * 실습 폴더(둘째 이후 조각이 `practice`)는 어느 쪽에서도 주제가 아니다. 그 밖의 첫 조각은 받지 않는다.
+ * 실습 폴더(둘째 이후 조각이 `practice`)는 어느 쪽에서도 주제가 아니다. 그 밖의 첫 조각은 받지 않는다(`history` 의 두 마디 규칙은 [HistoryTopicPathTest]).
  * 각 표는 틀린 줄을 모두 모아 한 번에 보인다.
  */
 class QuizTopicPathTest {
@@ -101,7 +101,7 @@ class QuizTopicPathTest {
     @Test
     fun `cs 와 playground 밖의 첫 조각은 받지 않는다`() {
         val rejected = listOf(
-            "languages/kotlin/basics", "history/2026/x", "practice/cs/os", "docs/design", "templates/topic",
+            "languages/kotlin/basics", "practice/cs/os", "docs/design", "templates/topic",
             "playgroundx/cse/05-number-theory", "playground-extra/cse", "xplayground/cse", "csx/os", "csharp/linq",
             "issue/gc-pause", "", "/", "cse/05-number-theory", "python/python-data-structures/07-bisect",
         )

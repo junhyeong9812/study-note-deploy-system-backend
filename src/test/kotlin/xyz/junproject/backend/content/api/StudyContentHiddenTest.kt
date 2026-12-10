@@ -274,10 +274,15 @@ class StudyContentHiddenTest {
     }
 
     @Test
-    fun `색인 대상의 변경 목록에 4-study 가 없다`() {
+    // 변천사 갱신 task 02 의 계약 backend 4(study-note 저장소 `docs/cross-cutting/plans/2026-12-10/history-update/requirement-spec.md`)가 바꾼 줄 —
+    // 전에는 "4-study 의 변경은 목록에 없다". 이제 숨김 경로의 변경은 버리지 않고 지움('D')으로 넘긴다(색인에 남은 글을 지우려고)
+    fun `색인 대상의 변경 목록에서 4-study 의 변경은 상태와 상관없이 지움이다`() {
         val changes = git.changedMarkdown("0".repeat(40), HEAD)
-        val paths = changes.map { it.second }
-        HIDDEN.forEach { hidden -> assertFalse(hidden in paths, "변경 목록에 $hidden 이 있다: $changes") }
+        val changedStudy = listOf("$TOPIC/4-study.md", "playground/python/python-data-structures/07-bisect/4-study.md",
+            "cs/os/02-system-calls/4-STUDY.md", "cs/net/tcp/4-Study.md")
+        changedStudy.forEach { study -> assertTrue(('D' to study) in changes, "$study 의 변경이 지움으로 목록에 없다: $changes") }
+        assertTrue(changes.none { (state, path) -> path in HIDDEN && state != 'D' }, "4-study 가 지움이 아닌 상태로 목록에 있다(색인이 다시 넣는다): $changes")
+        assertFalse(changes.any { it.second == "4-study.md" }, "바뀌지 않은 4-study 가 목록에 있다: $changes")
         assertTrue(('M' to "$TOPIC/2-summary.md") in changes, "$changes")
         assertTrue(('A' to "$TOPIC/4-study-notes.md") in changes, "이름이 비슷한 글까지 가렸다: $changes")
         assertTrue(('A' to "$TOPIC/x4-study.md") in changes, "이름이 비슷한 글까지 가렸다: $changes")

@@ -8,7 +8,7 @@ package xyz.junproject.backend.study.domain
 data class StudyContent(val sections: List<StudySection>, val integration: StudyIntegration)
 
 /**
- * 적은 절 하나 — [sectionId] · [title] · [parentTitle] 은 같은 주제 정리 글(`2-summary.md`)을
+ * 적은 절 하나 — [sectionId] · [title] · [parentTitle] 은 같은 주제 정리 글(`2-summary.md` — 변천사 편은 `post.md`)을
  * [xyz.junproject.backend.content.domain.DocumentSections] 로 나눈 절의 `id` · `title` · `parentTitle` 그대로.
  * [questions] 는 `- 퀴즈:` 줄에 적힌 차례 그대로(없으면 빈 목록 — 예측 · 대조만 하는 절).
  */

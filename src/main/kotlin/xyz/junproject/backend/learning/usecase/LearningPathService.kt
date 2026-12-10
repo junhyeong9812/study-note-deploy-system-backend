@@ -21,6 +21,7 @@ import xyz.junproject.backend.quiz.usecase.NotSavedReason
 import xyz.junproject.backend.quiz.usecase.ProgressLoad
 import xyz.junproject.backend.quiz.usecase.QuizService
 import xyz.junproject.backend.shared.infra.RequestLog
+import xyz.junproject.backend.study.usecase.StudyService
 import java.io.FileNotFoundException
 import java.time.Clock
 import java.time.Duration
@@ -54,7 +55,10 @@ sealed interface LearningOutcome<out T> {
  */
 enum class TopicState { COMPLETED, IN_PROGRESS, NOT_STARTED, NO_QUIZ }
 
-/** 주제의 종류 — 트리만으로 가른다: 주제 폴더에 질문 글(doc_kind question)이 있으면 quiz, 없으면 reading(읽음 표시로 끝낸다) */
+/**
+ * 주제의 종류 — 트리(와 트리를 만든 그 글 목록)만으로 가른다: 주제 폴더에 질문 글(doc_kind question)이 있으면 quiz, 없으면 reading(읽음 표시로 끝낸다).
+ * 변천사 편은 질문 글이 숨겨져 트리에 없어 그 목록의 학습용 파일로 가른다([LearningPathService] 의 isQuizTopic)
+ */
 enum class TopicKind { QUIZ, READING }
 
 /**
@@ -152,6 +156,8 @@ class LearningPathService(
         const val ID_MAX_CHARS = 256
         /** 질문 글의 doc_kind(트리) — 이 글이 있는 주제가 quiz */
         const val QUESTION_DOC_KIND = "question"
+        /** 변천사 편이 quiz 가 되는 학습용 파일 — 셋이 모두 있어야 한다(하나라도 없으면 reading) */
+        val HISTORY_QUIZ_FILES = listOf(PathGuard.QUESTION_FILENAME, PathGuard.ANSWER_FILENAME, PathGuard.STUDY_CONTENT_FILENAME)
         /** 히스토리의 기간(오늘을 포함한 날 수) — 없으면 [HISTORY_DAYS_MAX] */
         const val HISTORY_DAYS_MIN = 1
         const val HISTORY_DAYS_MAX = 84
@@ -219,7 +225,7 @@ class LearningPathService(
         fun usedMarks(marks: List<ReadingMark>): List<ReadingMark> = marks.filter { it.topicPath in readingTopics }
     }
 
-    /** 경로 안의 주제 하나 — [name] 은 영역에서부터의 상대 경로, [quiz] = 주제 폴더에 질문 글이 있다(트리의 doc_kind question) */
+    /** 경로 안의 주제 하나 — [name] 은 영역에서부터의 상대 경로, [quiz] = 종류([isQuizTopic] — 종류를 쓰는 모든 곳이 이 값을 쓴다) */
     private class AreaTopic(val path: String, val name: String, val quiz: Boolean)
 
     private class AreaTopics(val id: String, val name: String, val topics: List<AreaTopic>)
@@ -232,6 +238,20 @@ class LearningPathService(
 
     /** 주제 = 글이 있고 (숨김을 뺀) 아래 폴더가 없는 폴더 */
     private fun isTopic(node: TreeBuilder.Node): Boolean = node.docs.isNotEmpty() && visibleChildren(node).isEmpty()
+
+    /**
+     * 주제의 종류를 가르는 한 곳 — 경로 목록 · 경로 하나 · 히스토리 · 읽음 쓰기 · 채팅의 주제 자리가 모두 이 판정으로 만든 [AreaTopic.quiz] 를 쓴다.
+     * 트리를 만든 그 글 목록만 본다(요청마다 git 을 읽지 않는다). 변천사 편은 그 목록의 학습용 파일([studyFiles]) 가운데 [HISTORY_QUIZ_FILES] 가
+     * 모두 있고 단계 학습의 주제 경로([StudyService.isTopicPath])이면 quiz — 셋이 있는데 주제 경로 밖이면 끝낼 길이 없으니 reading 으로 두고
+     * [outsideTopicPath] 에 적는다(WARN). 그 밖의 주제는 주제 폴더에 질문 글(doc_kind question)이 있으면 quiz
+     */
+    private fun isQuizTopic(topic: TreeBuilder.Node, studyFiles: Set<String>, outsideTopicPath: MutableList<String>): Boolean {
+        if (!PathGuard.isUnderHistory(topic.path)) return topic.docs.any { it.docKind == QUESTION_DOC_KIND }
+        if (!HISTORY_QUIZ_FILES.all { file -> "${topic.path}/$file" in studyFiles }) return false
+        if (StudyService.isTopicPath(topic.path)) return true
+        outsideTopicPath += topic.path
+        return false
+    }
 
     /** 묶음 폴더 아래의 주제 — 끝까지 펼치고 주제 경로 글자의 이름순(트리를 차례로 밟으면 `a/x` 가 `a-b` 앞에 온다) */
     private fun topicsUnder(bundle: TreeBuilder.Node): List<TreeBuilder.Node> {
@@ -259,7 +279,10 @@ class LearningPathService(
      * 묶음 안의 주제를 끼운다. 자리가 적히지 않은 묶음과 가리키는 주제가 트리에 없는 묶음은 맨 뒤에 `bundle_orders` 다음에 묶음 이름순
      * (가리키는 주제가 없는 것은 [misplaced] 에, 차례에 적혔는데 트리에 없는 이름은 [unordered] 에 적어 WARN 한다)
      */
-    private fun areaTopics(pathId: String, area: TreeBuilder.Node, misplaced: MutableList<String>, unordered: MutableList<String>): List<AreaTopic> {
+    private fun areaTopics(
+        pathId: String, area: TreeBuilder.Node, studyFiles: Set<String>,
+        misplaced: MutableList<String>, unordered: MutableList<String>, outsideTopicPath: MutableList<String>,
+    ): List<AreaTopic> {
         val places = plan.bundlesAt(pathId)
         val (direct, bundles) = visibleChildren(area).partition(::isTopic)
         val directNames = direct.map { it.name }.toSet()
@@ -277,7 +300,7 @@ class LearningPathService(
         val directOrdered = ordered(pathId, direct, plan.orders[pathId], directNames, unordered)
         val tailOrdered = ordered(pathId, tail, plan.bundleOrders[pathId], bundles.map { it.name }.toSet(), unordered)
         val topics = directOrdered.flatMap { topic -> listOf(topic) + inserted[topic.name].orEmpty().flatMap(::topicsUnder) } + tailOrdered.flatMap(::topicsUnder)
-        return topics.map { topic -> AreaTopic(topic.path, topic.path.removePrefix("${area.path}/"), topic.docs.any { it.docKind == QUESTION_DOC_KIND }) }
+        return topics.map { topic -> AreaTopic(topic.path, topic.path.removePrefix("${area.path}/"), isQuizTopic(topic, studyFiles, outsideTopicPath)) }
     }
 
     private fun layout(requestId: String): Layout {
@@ -289,6 +312,7 @@ class LearningPathService(
         val missing = mutableListOf<String>()
         val misplaced = mutableListOf<String>()
         val unordered = mutableListOf<String>()
+        val outsideTopicPath = mutableListOf<String>()
         val groups = plan.groups.map { group ->
             val root = cached.tree.children.firstOrNull { it.name == group.root }
             group to group.areas.mapNotNull { area ->
@@ -298,11 +322,11 @@ class LearningPathService(
                     missing += pathId
                     null
                 } else {
-                    AreaTopics(pathId, area, areaTopics(pathId, node, misplaced, unordered))
+                    AreaTopics(pathId, area, areaTopics(pathId, node, cached.studyFiles, misplaced, unordered, outsideTopicPath))
                 }
             }
         }.filter { (_, areas) -> areas.isNotEmpty() }
-        if ((missing.isNotEmpty() || misplaced.isNotEmpty() || unordered.isNotEmpty()) && warnedSha != cached.commitSha) {
+        if ((missing.isNotEmpty() || misplaced.isNotEmpty() || unordered.isNotEmpty() || outsideTopicPath.isNotEmpty()) && warnedSha != cached.commitSha) {
             warnedSha = cached.commitSha
             if (missing.isNotEmpty()) {
                 requestLog.log(requestId, "learning paths left out areas missing from tree sha=${cached.commitSha} areas=${missing.joinToString(",")}", "warning")
@@ -314,6 +338,10 @@ class LearningPathService(
             if (unordered.isNotEmpty()) {
                 requestLog.log(requestId, "learning paths order names missing from tree — ignored sha=${cached.commitSha} " +
                     "names=${unordered.joinToString(",")}", "warning")
+            }
+            if (outsideTopicPath.isNotEmpty()) {
+                requestLog.log(requestId, "learning paths history topics with study files outside the topic path — kept as reading sha=${cached.commitSha} " +
+                    "topics=${outsideTopicPath.joinToString(",")}", "warning")
             }
         }
         return Layout(cached.commitSha, groups)
@@ -628,7 +656,7 @@ class LearningPathService(
     /**
      * 읽음 표시(`POST /api/learning/reading`) — [topicValue] 가 지금 판의 어느 경로의 reading 주제일 때만 [StudyProgressService.markReading] 에 넘긴다.
      * 차례: 꼴(틀리면 invalid_request — [read] 가 없어도) → 트리(읽지 못하면 content_unavailable) → 경로의 주제인가(아니면 not_found) →
-     * 질문 글이 있는가(있으면 quiz_topic — 판의 질문 수 계산을 기다리지 않는다) → 저장. 거절은 기록 저장소에 닿지 않는다(방문자를 만들지 않는다).
+     * quiz 주제인가([isQuizTopic] — 있으면 quiz_topic · 판의 질문 수 계산을 기다리지 않는다) → 저장. 거절은 기록 저장소에 닿지 않는다(방문자를 만들지 않는다).
      * 새 방문자는 퀴즈의 첫 답과 같은 분당 상한([newVisitorLimit])을 함께 쓴다 — 넘으면 저장하지 않고 not_saved_reason 으로 답한다(퀴즈의 첫 답과 같은 꼴)
      */
     fun markReading(requestId: String, presentedToken: String?, topicValue: String?, read: Boolean?): LearningOutcome<ReadingResult> {

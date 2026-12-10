@@ -5,6 +5,7 @@ import xyz.junproject.backend.chat.usecase.StudyChatPort
 import xyz.junproject.backend.chat.usecase.StudyChatView
 import xyz.junproject.backend.content.domain.DocumentSection
 import xyz.junproject.backend.content.domain.DocumentSections
+import xyz.junproject.backend.content.domain.PathGuard
 import xyz.junproject.backend.content.usecase.NoteSourcePort
 import xyz.junproject.backend.progress.usecase.ContrastVerdict
 import xyz.junproject.backend.progress.usecase.StudyContrast
@@ -237,9 +238,20 @@ class StudyService(
 
         /**
          * 단계 학습이 받는 주제 경로 — 퀴즈의 주제 경로([QuizService.isTopicPath])이면서 글 파일(`.md`)이 아닌 것(주제는 폴더다 —
-         * `<주제>/2-summary.md` 를 주제로 받지 않는다). 학습 API 와 학습 채팅(`study_topic`)이 이 한 판정을 쓴다
+         * `<주제>/2-summary.md` 를 주제로 받지 않는다). 첫 마디는 `cs` · `playground` 또는 `history`(편 — 두 마디). 학습 API 와 학습 채팅(`study_topic`)이 이 한 판정을 쓴다
          */
         fun isTopicPath(value: String): Boolean = QuizService.isTopicPath(value) && !value.endsWith(".md", ignoreCase = true)
+
+        /** 변천사 편의 정리 글 — 편의 읽는 화면의 글 그대로(학습용 파일은 그 옆에 둔다) */
+        const val HISTORY_SUMMARY_FILE = "post.md"
+        const val SUMMARY_FILE = "2-summary.md"
+
+        /**
+         * 주제의 정리 글 경로를 정하는 한 곳 — 뿌리가 `history` 이면 `<주제>/post.md`, 아니면 `<주제>/2-summary.md`.
+         * 단계 학습의 읽기 · 학습 채팅의 요청 판정과 escalate 가 이것을 쓰고, `history` 주제의 응답에는 이 경로를 실어 front 가 받은 것을 쓴다
+         */
+        fun summaryPathOf(topic: String): String =
+            "$topic/" + if (PathGuard.isUnderHistory(topic)) HISTORY_SUMMARY_FILE else SUMMARY_FILE
 
         /** 학습 채팅 기록의 방문자 자리 — 쿠키 없음 · 모르는 토큰 · 지운 방문자(고침 3 의 1) */
         const val ANONYMOUS = "anon"
@@ -305,8 +317,6 @@ class StudyService(
             throw ContentUnavailable(error)
         }
 
-    private fun summaryPath(topic: String) = "$topic/2-summary.md"
-
     /**
      * [head] 판에서 질문 · 정리 · 학습 콘텐츠를 읽는다([known] 을 주면 정리 글 · 학습 콘텐츠는 그것 — 이미 읽은 글을 다시 읽지 않는다). 질문 파일이 없으면 없는 주제.
      * 학습 콘텐츠가 없으면 no_content, 읽는 도메인이 거절하면 malformed. 로그는 부르는 쪽이 한 줄로 남긴다. 장애는 [ContentUnavailable]
@@ -322,7 +332,7 @@ class StudyService(
 
     private fun readContentOf(topic: String, head: String, known: StudyTexts?): TopicContent {
         val questions = readAt(head, "$topic/1-question.md") ?: return TopicContent.NotFound
-        val summary = known?.summary ?: readAt(head, summaryPath(topic))
+        val summary = known?.summary ?: readAt(head, summaryPathOf(topic))
         val study = known?.study ?: readAt(head, studyPath(topic)) ?: return TopicContent.Unavailable(UnavailableReason.NO_CONTENT)
         val content = when (val reading = StudyContentReader.read(study, questions, summary.orEmpty())) {
             is StudyContentReading.Read -> reading.content
@@ -1709,7 +1719,7 @@ class StudyService(
             return StudyChatView.NO_DOCUMENT
         }
         val summary = try {
-            readAt(head, summaryPath(topic))
+            readAt(head, summaryPathOf(topic))
         } catch (failure: ContentUnavailable) {
             requestLog.log(requestId, "study chat without document: summary unreadable topic=$topic (${failure.cause?.javaClass?.simpleName})", "warning")
             return StudyChatView.NO_DOCUMENT

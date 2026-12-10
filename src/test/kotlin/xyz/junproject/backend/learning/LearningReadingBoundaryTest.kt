@@ -48,6 +48,8 @@ class LearningReadingBoundaryTest {
         const val QUIZ = "cs/os/01-process"
         private const val QUESTIONS = "# 질문\n\n## 질문\n\n1. 무엇인가?\n"
         private const val ANSWERS = "# 정답\n\n## 정답\n\n### 1. 정답\n\n이것\n"
+        /** 학습 콘텐츠 — 종류는 파일이 있는지만 본다(글의 꼴은 학습 경로가 읽지 않는다) */
+        private const val STUDY = "# history/java/a-one — 학습\n\n## 절\n"
         private const val PLAN = """{ "groups": [
             { "id": "part-1", "title": "Part 1", "parallel": false, "areas": ["os"] },
             { "id": "history", "title": "변천사", "parallel": true, "root": "history", "section": "history", "areas": ["java"] } ] }"""
@@ -195,6 +197,9 @@ class LearningReadingBoundaryTest {
         notes.history.keys.filter { it.first == sha }.forEach { (_, path) -> notes.history[next to path] = notes.history.getValue(sha to path) }
         put(next, "$FIRST/1-question.md", QUESTIONS)
         put(next, "$FIRST/3-answer.md", ANSWERS)
+        // 변천사 갱신 task 02 의 계약 backend 5(study-note 저장소 `docs/cross-cutting/plans/2026-12-10/history-update/requirement-spec.md`)가 바꾼 줄 —
+        // history 편은 세 파일(질문 · 정답 · 학습 콘텐츠)이 모두 있어야 quiz 다. 전에는 질문 · 정답만 더해도 quiz 였다. 지키려던 것(읽음으로 끝낸 편이 퀴즈가 되면 퀴즈로 끝낸다)은 그대로
+        put(next, "$FIRST/4-study.md", STUDY)
         tree.rebuild("reading-boundary-test", next)
 
         val history = mvc.get("/api/learning/history", cookie)
@@ -205,6 +210,25 @@ class LearningReadingBoundaryTest {
         assertEquals("quiz", topic["kind"])
         assertEquals("not_started", topic["state"])
         assertEquals(1, records.readingMarksOf(records.visitorsByHash.values.single().id).size, "표시는 지우지 않는다")
+    }
+
+    @Test
+    // 위 테스트의 반대쪽(계약 backend 5) — 학습 콘텐츠 없이 질문 · 정답 글만 생긴 history 편은 reading 으로 남고 옛 "다 읽음"이 그대로 끝냄이다
+    fun `읽음으로 끝낸 history 편에 질문과 정답 글만 생기면 reading 으로 남고 completed 와 read 가 그대로다`() {
+        val mvc = mockMvc()
+        val cookie = cookieOf(mvc.post(bodyOf(FIRST, true)))
+        val next = "3333333333333333333333333333333333333333"
+        notes.head = next
+        notes.history.keys.filter { it.first == sha }.forEach { (_, path) -> notes.history[next to path] = notes.history.getValue(sha to path) }
+        put(next, "$FIRST/1-question.md", QUESTIONS)
+        put(next, "$FIRST/3-answer.md", ANSWERS)
+        tree.rebuild("reading-boundary-test", next)
+
+        val topic = (mvc.get("/api/learning/path", cookie, "id" to "history/java")["topics"] as List<*>).map { it as Map<*, *> }.single { it["topic"] == FIRST }
+        assertEquals("reading", topic["kind"], "학습 콘텐츠가 없는 history 편이 quiz 가 됐다")
+        assertEquals("completed", topic["state"], "옛 다 읽음이 끝냄으로 남지 않았다")
+        assertEquals(1, ((mvc.get("/api/learning/history", cookie)["days"] as List<*>).single() as Map<*, *>)["read"], "읽음 수가 줄었다")
+        assertEquals(200, mvc.post(bodyOf(FIRST, false), cookie).status, "reading 편의 다 읽음 끄기가 거절됐다")
     }
 
     @Test

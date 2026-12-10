@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import tools.jackson.databind.JsonNode
+import xyz.junproject.backend.content.domain.PathGuard
 import xyz.junproject.backend.progress.api.VisitorCookie
 import xyz.junproject.backend.progress.usecase.StudyTopicRecords
 import xyz.junproject.backend.shared.api.Envelope
@@ -74,6 +75,8 @@ class StudyController(
 
     private fun topicJson(state: StudyTopicState): Map<String, Any?> = buildMap {
         put("topic", state.topic)
+        // 정리 글의 경로 — `history` 주제의 응답에만 싣는다(cs · playground 의 응답은 칸 하나 늘지 않는다 · front 는 칸이 없으면 `<주제>/2-summary.md`)
+        if (PathGuard.isUnderHistory(state.topic)) put("summary_path", StudyService.summaryPathOf(state.topic))
         put("available", state.unavailable == null)
         put("unavailable_reason", state.unavailable?.name?.lowercase())
         put("sections", state.sections.map { sectionJson(it, state.records, state.retrieve) })
