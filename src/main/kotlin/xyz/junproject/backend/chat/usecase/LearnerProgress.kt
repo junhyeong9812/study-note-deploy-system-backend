@@ -26,6 +26,10 @@ class LearnerProgress(
 ) : LearnerProgressPort {
     companion object {
         const val MARK = "[학습자의 진행]"
+        /**
+         * 이 이름만 본다 — [xyz.junproject.backend.study.usecase.StudyService.summaryPathOf] 를 쓰지 않는다: 변천사 편의 정리 글(`post.md`)은
+         * 읽는 화면의 글이라, 그것을 연 위키 채팅에는 조각을 붙이지 않는다(변천사 갱신 task 02 의 계약 backend 2)
+         */
         const val SUMMARY_FILE = "2-summary.md"
         /** 조각 전체의 상한 */
         const val FRAGMENT_CHARS = 1_500

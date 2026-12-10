@@ -29,7 +29,8 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * [companion_doc_path]: 함께 보는 글(선택) — 프롬프트에 주 글 다음으로 싣는다. 기록의 키에는 들지 않는다.
  * [section_id]: 지금 보는 절(선택 — `GET /api/doc/sections` 의 `id`). 기록의 키에는 들지 않는다
- * [study_topic]: 단계 학습의 채팅(선택 — 단계 학습 S3a) — 있으면 `doc_path` 는 그 주제의 `2-summary.md` · 함께 보는 글 없음 · SSE 여야 한다(아니면 422)
+ * [study_topic]: 단계 학습의 채팅(선택 — 단계 학습 S3a) — 있으면 `doc_path` 는 그 주제의 정리 글([StudyService.summaryPathOf] — 변천사 편은 `post.md`) ·
+ * 함께 보는 글 없음 · SSE 여야 한다(아니면 422)
  */
 data class ChatIn(val doc_path: String? = null, val question: String? = null, val companion_doc_path: String? = null,
                   val section_id: String? = null, val study_topic: String? = null)
@@ -53,8 +54,6 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
 
     private companion object {
         val UTF8_TEXT = EventStream.UTF8_TEXT
-        /** 학습 채팅이 받는 글 — 그 주제의 정리 글 */
-        const val STUDY_SUMMARY_FILE = "2-summary.md"
     }
 
     /** `study_visitor` 쿠키의 값 — 진행을 아는 채팅의 조각에만 쓴다(채팅은 방문자를 만들지 않는다 · 쿠키를 놓지 않는다) */
@@ -85,7 +84,7 @@ class ChatController @org.springframework.beans.factory.annotation.Autowired con
      */
     private fun isStudyRequestValid(body: ChatIn, docPath: String): Boolean {
         val studyTopic = body.study_topic ?: return true
-        return StudyService.isTopicPath(studyTopic) && docPath == "$studyTopic/$STUDY_SUMMARY_FILE" && body.companion_doc_path.isNullOrEmpty()
+        return StudyService.isTopicPath(studyTopic) && docPath == StudyService.summaryPathOf(studyTopic) && body.companion_doc_path.isNullOrEmpty()
     }
 
     /** 클라이언트가 떠나 전송이 실패함 — 오류가 아니라 스트림을 접는 신호 */
