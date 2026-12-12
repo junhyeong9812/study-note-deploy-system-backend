@@ -89,6 +89,17 @@ class EsStoredChunksReadTest {
     }
 
     @Test
+    fun `_source 가 없는 청크가 하나라도 있으면 읽지 못함이다`() {
+        val withoutSource = mapOf("_id" to "$path#1")
+        val engine = FakeSearchEngine(200, answer(2, listOf(hit("가 절", "본문", vector), withoutSource)))
+
+        val stored = EsClient(engine.url).chunksByPath(path)
+
+        assertTrue(stored is StoredChunks.Unreadable, "_source 가 없는 청크를 읽은 것으로 넘겼다: $stored")
+        assertTrue((stored as StoredChunks.Unreadable).reason.contains("2 번째"), "까닭에 몇 번째 청크인지가 없다: ${stored.reason}")
+    }
+
+    @Test
     fun `hits 가 없는 응답은 읽지 못함이다`() {
         listOf("{}", """{"hits":{"hits":[]}}""", """{"hits":{"total":{"value":0}}}""").forEach { broken ->
             val engine = FakeSearchEngine(200, broken)

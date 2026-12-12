@@ -122,6 +122,10 @@ class UnchangedChunkReuseTest {
     @Suppress("UNCHECKED_CAST")
     private fun dense(document: Map<String, Any?>) = document["dense"] as List<Double>
 
+    /** 이 줄 수 뒤에 남은 WARN 가운데 저장된 벡터를 쓸 수 없다는 줄 */
+    private fun partialReuseWarnings(linesBefore: Int) =
+        logs.lines.drop(linesBefore).filter { it.startsWith("WARN") && it.contains("index reuse partial") }
+
     // --- 2절의 표 --------------------------------------------------------------------------------
 
     @Test
@@ -255,13 +259,46 @@ class UnchangedChunkReuseTest {
             index(store, encoder, markdown("제목", sectionA, sectionB, sectionC), "sha-old")
             store.storedChunkChange = { chunk -> if (chunk.heading == "나 절") chunk.copy(dense = storedDense) else chunk }
             encoder.requests.clear()
+            val linesBefore = logs.lines.size
 
             val result = index(store, encoder, markdown("제목", sectionA, sectionB, sectionC), "sha-new")
 
             assertEquals(listOf(input(sectionB)), encoder.requestedTexts, "[$case] 상한 벡터의 조각을 다시 임베딩하지 않았다")
             assertEquals(vectorOf(input(sectionB)), dense(store.documentsOf(path)[2]), "[$case] 상한 벡터가 문서에 남았다")
             assertEquals(IndexingService.IndexResult(chunks = 4, embeddedChunks = 1, reusedChunks = 3), result, "[$case]")
+            val warnings = partialReuseWarnings(linesBefore)
+            assertEquals(1, warnings.size, "[$case] 파일마다 경고 한 줄이 아니다: $warnings")
+            assertTrue(warnings.single().contains(path), "[$case] 경고에 그 경로가 없다: $warnings")
+            assertTrue(warnings.single().contains("저장된 청크 4 개 가운데 1 개"), "[$case] 경고에 뺀 수 / 읽은 수가 없다: $warnings")
         }
+    }
+
+    @Test
+    fun `저장된 벡터가 여럿 상해도 경고는 파일마다 한 줄이다`() {
+        val store = MemoryIndexStore()
+        val encoder = RecordingEncoder()
+        index(store, encoder, markdown("제목", sectionA, sectionB, sectionC), "sha-old")
+        store.storedChunkChange = { chunk -> if (chunk.heading != "") chunk.copy(dense = null) else chunk }
+        val linesBefore = logs.lines.size
+
+        index(store, encoder, markdown("제목", sectionA, sectionB, sectionC), "sha-new")
+
+        val warnings = partialReuseWarnings(linesBefore)
+        assertEquals(1, warnings.size, "청크마다 경고를 남겼다: $warnings")
+        assertTrue(warnings.single().contains("저장된 청크 4 개 가운데 3 개"), "경고의 수가 틀리다: $warnings")
+    }
+
+    @Test
+    fun `저장된 벡터가 모두 온전하면 경고가 없다`() {
+        val store = MemoryIndexStore()
+        val encoder = RecordingEncoder()
+        index(store, encoder, markdown("제목", sectionA, sectionB, sectionC), "sha-old")
+        val linesBefore = logs.lines.size
+
+        val result = index(store, encoder, markdown("제목", sectionA, sectionBChanged, sectionC), "sha-new")
+
+        assertEquals(IndexingService.IndexResult(chunks = 4, embeddedChunks = 1, reusedChunks = 3), result)
+        assertEquals(emptyList<String>(), logs.lines.drop(linesBefore).filter { it.startsWith("WARN") }, "온전한 파일에 경고가 남았다")
     }
 
     @Test
@@ -276,6 +313,7 @@ class UnchangedChunkReuseTest {
             index(store, encoder, markdown("제목", sectionA, sectionB, sectionC), "sha-old")
             store.storedChunkChange = { chunk -> if (chunk.heading == "나 절") change(chunk) else chunk }
             encoder.requests.clear()
+            val linesBefore = logs.lines.size
 
             val result = index(store, encoder, markdown("제목", sectionA, sectionB, sectionC), "sha-new")
 
@@ -284,6 +322,10 @@ class UnchangedChunkReuseTest {
             assertEquals("나 절", written["heading"], "[$case]")
             assertEquals(sectionB.second, written["content"], "[$case]")
             assertEquals(IndexingService.IndexResult(chunks = 4, embeddedChunks = 1, reusedChunks = 3), result, "[$case]")
+            val warnings = partialReuseWarnings(linesBefore)
+            assertEquals(1, warnings.size, "[$case] 파일마다 경고 한 줄이 아니다: $warnings")
+            assertTrue(warnings.single().contains(path) && warnings.single().contains("저장된 청크 4 개 가운데 1 개"),
+                "[$case] 경고에 경로와 수가 없다: $warnings")
         }
     }
 
