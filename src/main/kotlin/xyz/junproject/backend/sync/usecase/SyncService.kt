@@ -89,15 +89,17 @@ class SyncService(
             }
             requestLog.log(requestId,
                 "sync start ${if (effectiveFull) "FULL" else prevSha}..$headSha files=${changes.size}")
-            val chunks = indexing.indexPaths(requestId, changes, headSha) { done, total ->
+            val indexed = indexing.indexPaths(requestId, changes, headSha) { done, total ->
                 progress = "$done/$total"
             }
+            val chunks = indexed.chunks
             if (effectiveFull) indexing.deleteStale(requestId, headSha)   // 고아 정리 (B7)
             tree.rebuild(requestId, headSha)   // 트리는 sync 성공 시에만 변한다 (#12)
             historyService.rebuild(requestId, headSha)   // 최근 변경도 이때 한 번 — 실패는 WARN 으로 남고 동기화는 성공
             writeLastSha(headSha)      // 전량 성공 후에만 전진 (D5-3)
             val tookMs = System.currentTimeMillis() - startedMs
-            requestLog.log(requestId, "sync ok sha=$headSha files=${changes.size} chunks=$chunks ${tookMs}ms")
+            requestLog.log(requestId, "sync ok sha=$headSha files=${changes.size} chunks=$chunks " +
+                "embedded=${indexed.embeddedChunks} reused=${indexed.reusedChunks} ${tookMs}ms")
             lastResult = mapOf("outcome" to "ok", "sha" to headSha,
                 "files" to changes.size, "chunks" to chunks, "took_ms" to tookMs)
         } catch (error: Exception) {

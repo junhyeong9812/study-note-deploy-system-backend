@@ -250,6 +250,7 @@ class PracticeFolderRealGitTest {
         override fun bulkUpsert(documents: List<Pair<String, String>>) { documents.forEach { (id, source) -> this.documents[id] = source } }
         override fun countByPath(path: String): Long = documents.keys.count { it.substringBeforeLast('#') == path }.toLong()
         override fun deleteWhereShaNot(commitSha: String): Long = 0
+        override fun chunksByPath(path: String): xyz.junproject.backend.indexing.usecase.StoredChunks = xyz.junproject.backend.indexing.usecase.StoredChunks.Read(emptyList())
         fun paths(): Set<String> = documents.keys.map { it.substringBeforeLast('#') }.toSet()
     }
 

@@ -28,7 +28,7 @@ class SyncHistoryTest {
     private val unreachableAnswer = "fatal: unable to access 'https://github.com/junhyeong9812/study-note.git/': Could not resolve host: github.com"
     private val logs = LogCapture()
     private val indexing = mockk<IndexingService>(relaxed = true).also {
-        every { it.indexPaths(any(), any(), any(), any()) } returns 1
+        every { it.indexPaths(any(), any(), any(), any()) } returns IndexingService.IndexResult(1, 1, 0)
     }
     private val tree = mockk<TreeService>(relaxed = true)
     private val recentHistory = mockk<HistoryService>(relaxed = true)

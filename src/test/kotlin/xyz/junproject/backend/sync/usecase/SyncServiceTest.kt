@@ -54,7 +54,7 @@ class SyncServiceTest {
         every { git.allMarkdown() } returns listOf("cs/x/2-summary.md")
         every { git.historyState() } returns HistoryState(shallow = false, problem = null)
         val indexing = mockk<IndexingService>(relaxed = true)
-        every { indexing.indexPaths(any(), any(), any(), any()) } returns 3
+        every { indexing.indexPaths(any(), any(), any(), any()) } returns IndexingService.IndexResult(3, 3, 0)
         val service = SyncService(git, indexing, mockk(relaxed = true), mockk<RequestLog>(relaxed = true), mockk(relaxed = true))
         val field = SyncService::class.java.getDeclaredField("stateFile")
         field.isAccessible = true
