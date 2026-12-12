@@ -104,11 +104,14 @@ class EsClient(private val baseUrl: String) : IndexStore, SearchIndexPort {
         val hitsBlock = response?.get("hits") as? Map<*, *>
         val total = ((hitsBlock?.get("total") as? Map<*, *>)?.get("value") as? Number)?.toLong()
         val hits = hitsBlock?.get("hits") as? List<*>
+        val sources = hits?.map { hit -> (hit as? Map<*, *>)?.get("_source") as? Map<*, *> }
+        val missingSourceAt = sources?.indexOfFirst { it == null } ?: -1
         when {
-            total == null || hits == null -> StoredChunks.Unreadable("응답에 hits.total · hits.hits 가 없다")
-            total != hits.size.toLong() -> StoredChunks.Unreadable("기존 청크 $total 개 가운데 ${hits.size} 개만 읽었다(상한 $STORED_CHUNKS_LIMIT)")
-            else -> StoredChunks.Read(hits.map { hit ->
-                val source = (hit as? Map<*, *>)?.get("_source") as? Map<*, *>
+            total == null || sources == null -> StoredChunks.Unreadable("응답에 hits.total · hits.hits 가 없다")
+            total != sources.size.toLong() -> StoredChunks.Unreadable("기존 청크 $total 개 가운데 ${sources.size} 개만 읽었다(상한 $STORED_CHUNKS_LIMIT)")
+            // _source 가 없는 청크가 있으면 그 파일의 기존 청크를 다 안다고 할 수 없다
+            missingSourceAt >= 0 -> StoredChunks.Unreadable("${missingSourceAt + 1} 번째 청크에 _source 가 없다(${sources.size} 개 가운데)")
+            else -> StoredChunks.Read(sources.map { source ->
                 StoredChunk(source?.get("heading") as? String, source?.get("content") as? String, source?.get("dense"))
             })
         }

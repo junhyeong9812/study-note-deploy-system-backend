@@ -102,8 +102,9 @@ class IndexingService(
     }
 
     /**
-     * 그 경로의 기존 청크를 임베딩 입력 → 저장된 벡터로. 벡터가 수 1024개의 배열이 아닌 청크는 빼고(다시 임베딩된다),
-     * 읽지 못하면 빈 맵과 warning 한 줄(그 파일은 전부 다시 임베딩된다 — 색인은 멈추지 않는다).
+     * 그 경로의 기존 청크를 임베딩 입력 → 저장된 벡터로. heading · content 가 없거나 벡터가 수 1024개의 배열이 아닌 청크는
+     * 빼고(다시 임베딩된다) 뺀 것이 있으면 파일마다 warning 한 줄, 읽지 못하면 빈 맵과 warning 한 줄
+     * (그 파일은 전부 다시 임베딩된다 — 색인은 멈추지 않는다).
      */
     private fun storedVectorsByInput(requestId: String, path: String): Map<String, List<Double>> {
         val stored = try {
@@ -115,15 +116,24 @@ class IndexingService(
             requestLog.log(requestId, "index reuse skipped $path: ${stored.reason}", "warning")
             return emptyMap()
         }
+        val storedChunks = (stored as StoredChunks.Read).chunks
         val vectors = linkedMapOf<String, List<Double>>()
-        (stored as StoredChunks.Read).chunks.forEach { chunk ->
-            val heading = chunk.heading ?: return@forEach
-            val content = chunk.content ?: return@forEach
+        var unusableChunks = 0
+        storedChunks.forEach { chunk ->
+            val heading = chunk.heading
+            val content = chunk.content
             val dense = (chunk.dense as? List<*>)
                 ?.takeIf { values -> values.size == EMBEDDING_DIMENSIONS && values.all { it is Number } }
                 ?.map { (it as Number).toDouble() }
-                ?: return@forEach
+            if (heading == null || content == null || dense == null) {
+                unusableChunks++
+                return@forEach
+            }
             vectors.putIfAbsent(embedInput(heading, content), dense)
+        }
+        if (unusableChunks > 0) {
+            requestLog.log(requestId,
+                "index reuse partial $path: 저장된 청크 ${storedChunks.size} 개 가운데 $unusableChunks 개의 벡터를 쓸 수 없다", "warning")
         }
         return vectors
     }

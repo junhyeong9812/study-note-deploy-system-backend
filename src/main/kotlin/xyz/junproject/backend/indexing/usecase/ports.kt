@@ -15,7 +15,7 @@ data class StoredChunk(val heading: String?, val content: String?, val dense: An
 /** 그 경로의 기존 조각을 읽은 결과 — 조각이 없음(빈 Read)과 읽지 못함(Unreadable)을 가른다 */
 sealed interface StoredChunks {
     data class Read(val chunks: List<StoredChunk>) : StoredChunks
-    /** 저장소의 오류 · 한 번에 읽는 수를 넘김 — 기존 조각을 다 안다고 할 수 없다 */
+    /** 저장소의 오류 · 한 번에 읽는 수를 넘김 · `_source` 가 없는 조각 — 기존 조각을 다 안다고 할 수 없다 */
     data class Unreadable(val reason: String) : StoredChunks
 }
 
