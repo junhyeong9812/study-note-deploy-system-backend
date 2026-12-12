@@ -36,6 +36,7 @@ class HistoryIndexDeletionTest {
         }
         override fun countByPath(path: String): Long = (documents[path]?.size ?: 0).toLong()
         override fun deleteWhereShaNot(commitSha: String): Long = 0
+        override fun chunksByPath(path: String): xyz.junproject.backend.indexing.usecase.StoredChunks = xyz.junproject.backend.indexing.usecase.StoredChunks.Read(emptyList())
     }
 
     private class FixedEncoder : TextEncoder {

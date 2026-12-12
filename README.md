@@ -37,6 +37,11 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 - 깊게 받기가 실패했을 때 `.git/shallow.lock` 이 남아 있으면 `history.problem` 과 WARN 이 "잠금 파일이 남아 있다"와 그 경로로 시작한다. backend 는 이 잠금을 지우지 않는다(같은 볼륨을 쓰는 다른 자리의 git 이 쥔 것일 수 있다) — 사람이 그 볼륨에서 도는 git 이 없는지 확인한 뒤 지우면 다음 동기화가 다시 깊게 받는다.
 - 동기화 상태(`GET /internal/sync/status`)의 `history`: `{"shallow": true | false | null, "problem": 문구 | null}` — `shallow` 는 마지막 동기화가 알아낸 값(`null` = 동기화 전이거나 얕은지 알아내지 못함), `problem` 은 마지막 동기화에서 깊게 받기 · 얕은지 묻기가 실패한 git 의 문구이거나, 받기는 끝났는데 저장소가 아직 얕은 경우(원격이 얕은 사본 — `.git/shallow` 가 남음)의 "아직 얕다" 글.
 
+## 색인 — 바뀌지 않은 조각의 벡터 재사용
+
+- 파일을 다시 색인할 때 그 경로의 기존 조각(`heading` · `content` · `dense`)을 먼저 읽어, 임베딩 입력(`heading\ncontent` 를 9,000자에서 자른 것)이 글자 그대로 같은 조각은 임베딩하지 않고 저장된 벡터를 쓴다(짝은 조각 번호가 아니라 입력으로 맞춘다). 저장된 벡터가 수 1024개가 아니거나 기존 조각을 읽지 못하면(오류 · 한 경로에 500 조각 초과) 다시 임베딩한다(읽지 못함은 WARN `index reuse skipped`). 동기화의 끝 로그 `sync ok … chunks=N embedded=E reused=R …ms` 가 둘의 수를 따로 적는다.
+- 전체 색인(`full`)도 이 재사용을 탄다. **임베딩 모델 · 임베딩 서버의 설정이 바뀌면** 저장된 벡터는 옛 모델의 것이므로, 인덱스를 지워(`study-v1` — 앱이 다음 동기화에서 빈 인덱스로 다시 만든다) 재사용할 조각이 없는 상태로 전체 색인을 돌린다(그동안 검색 결과가 빈다).
+
 ## 변경 이력 API
 
 옛 `GET /api/history`(커밋 제목 30개)는 없앴다. 공개되는 글(`.md` 이고 `docs` · `templates` · 실습 폴더 밖 — 아래 "실습 폴더")만 싣고, 커밋은 sha · 커밋 시각(`at`) · 제목 한 줄만 낸다(본문 · 글쓴이 · 메일은 내지 않는다). 병합 커밋은 싣지 않는다.
