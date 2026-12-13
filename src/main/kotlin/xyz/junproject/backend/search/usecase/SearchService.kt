@@ -1,10 +1,15 @@
 package xyz.junproject.backend.search.usecase
 
 
+import xyz.junproject.backend.search.domain.RewriteOutcome
 import xyz.junproject.backend.search.domain.SearchHit
 
 import org.springframework.stereotype.Service
 import tools.jackson.databind.ObjectMapper
+import xyz.junproject.backend.chat.usecase.EscalationDecision
+import xyz.junproject.backend.chat.usecase.LlmServerStateKeeper
+import xyz.junproject.backend.chat.usecase.LocalModelUse
+import xyz.junproject.backend.chat.usecase.LocalRoute
 import xyz.junproject.backend.shared.infra.RequestLog
 
 /**
@@ -18,12 +23,18 @@ class SearchService(
     private val llm: QueryRewritePort,
     private val requestLog: RequestLog,
     private val objectMapper: ObjectMapper,
+    /** LLM 서버의 상태 — 꺼짐이면 질의 다듬기를 부르지 않는다. 주지 않으면 늘 알 수 없음(지금의 길 그대로) */
+    private val llmServer: LlmServerStateKeeper = LlmServerStateKeeper.UNWATCHED,
 ) {
     private val defaultKinds = listOf("summary", "answer", "post")   // D3: question·index·readme 제외
 
     fun search(requestId: String, query: String, topic: String?,
                docKinds: List<String>?, size: Int): Map<String, Any?> {
-        val rewrite = llm.rewrite(requestId, query)
+        // 꺼짐이면 꺼진 서버를 기다리지 않는다 — 다듬기가 실패했을 때와 같은 결과(다듬지 않은 질의)
+        val rewrite = if (EscalationDecision.beforeLocal(LocalModelUse.QUERY_REWRITE, llmServer.state) == LocalRoute.SKIP) {
+            requestLog.log(requestId, "rewrite skipped: llm server down")
+            RewriteOutcome(used = false)
+        } else llm.rewrite(requestId, query)
         val bm25Query = if (rewrite.used)
             (listOf(query) + rewrite.keywords + rewrite.expanded).distinct().joinToString(" ")
         else query

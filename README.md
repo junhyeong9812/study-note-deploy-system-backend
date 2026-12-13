@@ -14,7 +14,7 @@ study-note 검색 시스템의 backend(Kotlin/Spring Boot). GPU 서버(.158)에�
 ```
 shared/                    전역 인프라·표현 (도메인 무소속)
   api/    Envelope · GlobalErrorHandler
-  infra/  RequestLog · EsClient · GitRepository · EmbeddingClient · LlmClient
+  infra/  RequestLog · EsClient · GitRepository · EmbeddingClient · LlmClient · LlmHealthClient · LlmServerStateConfiguration
 sync/      {api, usecase}            SyncController · SyncService · SourceControlPort
 indexing/  {usecase, domain}         IndexingService · ports(DocumentReader·TextEncoder·IndexStore) · Chunker · DocClassifier
 search/    {api, usecase, domain}    SearchController · SearchService · ports(QueryRewrite·QueryEncoder·SearchIndex) · SearchHit
@@ -226,6 +226,9 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 
 - 설정: `CLAUDE_RUNNER_URL` · `CLAUDE_RUNNER_SECRET`(실행 자리의 호출용 비밀값과 같은 값). 둘 중 하나라도 비면 넘길 곳이 없다 — 자동 넘김은 없고 단추는 503 `escalate_unavailable`. 만드는 곳은 `EscalateConfiguration` 한 곳(뜰 때 INFO 한 줄 `claude escalation: runner (auto=true)` · 없으면 `claude escalation: none (auto=false)`).
 - 자동 넘김의 조건(모두): ① 주인(SSE 를 시작하기 전에 쿠키로 판정 — 옛 계약의 글자 흐름은 넘기지 않는다) 또는 한도 안의 방문자(아래) ② 그 질문의 **첫 시도가 연결 단계에서** 실패(연결 거부 · 연결 시간 초과 3초 · 주소를 풀지 못함 — 헤더 시간 초과 · 연결 직후 끊김 · 줄 밀림 · 도중 끊김 · 교체 중 다시 보낸 요청의 실패는 넘기지 않는다) ③ 실행 자리가 설정돼 있음 ④ 요청을 받은 때부터 170초의 마감까지 20초 이상 남음. 아니면 지금 그대로 `error{code:"llm_unreachable"}`.
+- LLM 서버의 상태(`LlmServerStateKeeper` — 인스턴스마다 메모리에 · 블루 · 그린이 각자): `LLM_URL` 의 `GET /health` 를 앞 확인이 끝난 뒤 10초마다 · 시간 제한 2초로 확인한다 — 한 번 200 이면 켜짐 · 잇달아 2번 실패(닿지 못함 · 시간 초과 · 503 등 200 이 아닌 답)하면 꺼짐 · 뜬 직후는 알 수 없음. 요청의 길에서 연결 단계의 실패(위 ②와 같은 것 · 질의 다듬기의 연결 거부 · 연결 시간 초과 · 주소를 풀지 못함)를 보면 곧바로 꺼짐 — 회복은 확인이 알아챈다. `LLM_URL` 이 없으면 확인하지 않고 늘 알 수 없음. 상수(환경 변수 없음).
+  - **꺼짐**이면 채팅 · 학습 채팅 · 채점 의견은 로컬을 시도하지 않고 곧바로 위의 조건(②는 맞은 것으로)으로 넘긴다 — 넘기지 못하면 지금과 같은 답(`llm_unreachable` · 채점 의견은 `unavailable`). 검색은 질의 다듬기를 부르지 않는다(다듬지 않은 질의 · info `rewrite skipped: llm server down`). 켜짐 · 알 수 없음이면 지금 그대로(로컬 먼저). 헬스는 200 인데 요청이 503 · 연결된 뒤의 실패 · 시간 초과(켜져 있지만 바쁨)는 상태를 바꾸지 않고 넘기지 않는다.
+  - 로그: 바뀔 때만 info 한 줄 `llm server state: <unknown|up|down> -> <up|down> reason=<health_check|request_connect_failure>`(주소 없음) · 뜰 때 `llm server state: watching /health every 10s` 또는 `not watching (no LLM_URL)`. 이 상태는 `/api/health/dependencies` 에 넣지 않는다(매일 꺼지는 서버다).
 - 방문자의 한도: 방문자는 ①~④에 더해 **주소를 알고 두 한도 안**일 때만 넘긴다 — 하루 전체 `CLAUDE_VISITOR_DAILY_TOTAL`(compose 기본 20) · 한 주소 하루 `CLAUDE_VISITOR_DAILY_PER_ADDRESS`(compose 기본 5) · 코드의 기본 0 = 끔. 하루의 경계는 서울 자정. 주인은 한도와 무관하다.
   - 주소: 머리글 `X-Visitor-Address` — front 의 채팅 중계(`/api/chat`)만 싣는다. SSE 길에서만 읽고, 꼭 하나일 때 IPv4 는 그대로 · IPv6 는 앞 64비트로 센다. 없거나 둘 이상이거나 꼴이 틀리면 방문자는 넘기지 않는다.
   - 계수: Redis(`LOG_REDIS_URL`)의 `INCR` — 키 `claude-visitor:<날짜>:address:<주소의 HMAC-SHA256>` · `claude-visitor:<날짜>:total`(TTL 이틀). 한 주소를 먼저 세고 넘으면 전체를 올리지 않는다. 부르기 전에 세고 실패해도 되돌리지 않는다. 해시 열쇠는 `CLAUDE_RUNNER_SECRET` 에서 가른다. Redis 가 답하지 않으면 방문자는 넘기지 않는다.
