@@ -70,8 +70,6 @@ class ChatService(
         val TTL: Duration = Duration.ofDays(7)
         /** 자동 넘김의 마감 — 요청을 받은 때부터(명세 §20.3) */
         val AUTO_ESCALATION_DEADLINE: Duration = Duration.ofSeconds(170)
-        /** 마감까지 이보다 적게 남았으면 넘기지 않는다 */
-        val AUTO_ESCALATION_MINIMUM: Duration = Duration.ofSeconds(20)
         /** 단추의 기한(명세 §20.4) */
         val BUTTON_DEADLINE: Duration = Duration.ofSeconds(135)
         /** 프롬프트에 싣는 문서의 상한 · 프롬프트 전체의 상한(실행 자리의 상한 — 명세 §20.2 · §21-6) */
@@ -419,7 +417,7 @@ class ChatService(
      * [owner]: 컨트롤러가 스트림 전에 판정한 주인 여부. [receivedAt]: 요청을 받은 시각(넘김의 마감은 여기서 170초).
      * [visitorAddress]: 방문자 주소([xyz.junproject.backend.chat.domain.VisitorAddress.normalize] 를 거친 값 — 여기서 다시 정규화하지 않는다) · 모르면 null.
      * 로컬 모델의 첫 시도가 연결 단계에서 실패했고([LlmUnreachable.neverConnected]) 자동 넘김을 할 수 있고 20초 이상 남았으며
-     * 주인이거나 한도 안의 방문자면 Claude 로 넘긴다 — escalated → token → (truncated) → done, 거절이면 error(claude_*). 그 밖에는 LlmUnreachable 을 그대로 던진다.
+     * 주인이거나 한도 안의 방문자면 Claude 로 넘긴다([EscalationDecision.autoEscalation]) — escalated → token → (truncated) → done, 거절이면 error(claude_*). 그 밖에는 LlmUnreachable 을 그대로 던진다.
      * [companionDocPath]: 함께 보는 글(컨트롤러가 검증한 값 · `docPath` 와 같으면 null 로 받는다) — 프롬프트에만 싣고 이력의 키는 [docPath] 그대로.
      * [visitorToken]: `study_visitor` 쿠키의 값(없으면 null) — 진행 조각에만 쓴다(이력의 키 · 요청의 꼴은 그대로)
      * [sectionId]: 지금 보는 절(컨트롤러가 꼴을 본 값 · null 이면 절을 고르지 않은 요청) — 그 글에 없는 절이면 WARN 한 줄을 남기고
@@ -482,23 +480,6 @@ class ChatService(
         }
     }
 
-    /** 주인 · 방문자 공통의 넘김 조건 셋 — 첫 시도의 연결 단계 실패 · 자동 넘김을 할 수 있는 곳(실행 자리) · 마감까지 20초 이상 */
-    private fun canAutoEscalate(unreachable: LlmUnreachable, deadline: java.time.Instant): Boolean =
-        unreachable.neverConnected && escalate.autoEscalation &&
-            Duration.between(clock.instant(), deadline) >= AUTO_ESCALATION_MINIMUM
-
-    /**
-     * 방문자의 한도 — 주소를 모르면 묻지 않고 닫는다. 계수가 던지면 닫는다(예외의 글은 남기지 않는다 — 주소가 섞일 수 있다).
-     * 로그는 `visitor escalation: <낱말>` 한 줄뿐(주소 · 해시를 싣지 않는다 — 명세 불변식 7). 참이면 이미 센 것이다(되돌리지 않는다)
-     */
-    private fun visitorQuotaAllows(requestId: String, visitorAddress: String?): Boolean {
-        if (visitorAddress == null) {
-            logVisitorWithoutAddress(requestId)
-            return false
-        }
-        return countVisitor(requestId, visitorAddress) == VisitorQuotaResult.ALLOWED
-    }
-
     /**
      * 자동 넘김의 차례 — 재료를 한 번 만들고(남은 시간은 여기서 한 번만 잰다) [EscalationDecision.autoEscalation] 이 묻는 것만 채워 다시 부른다:
      * 조건 셋 → (맞은 때에만) [owner] 한 번 → 주인이 아니면 계수 한 번(되돌리지 않는다). 넘기면 참 — 방문자면 이미 센 것이다
@@ -555,7 +536,7 @@ class ChatService(
     }
 
     /**
-     * 단추 — 주인 판정 · 검증은 컨트롤러가 한 뒤. 기한 135초. 답이면 이력 두 줄(Claude 의 답에 source). 부를 곳이 없으면 IllegalStateException.
+     * 단추 — 주인 판정 · 검증은 컨트롤러가 한 뒤. 기한 135초. 답이면 이력 두 줄(Claude 의 답에 source). 부를 곳이 없으면([EscalationDecision.escalateButton]) IllegalStateException.
      * [visitorToken]: `study_visitor` 쿠키의 값 — 진행 조각 · 학습 채팅의 열린 절에만 쓴다. [sectionId]: 지금 보는 절(프롬프트에 그 한 줄만 더한다)
      * [studyTopic]: 학습 채팅 — [chat] 과 같은 규칙(열린 절만 · 학습의 이력 키 · 진행 조각 없음)
      */
@@ -570,7 +551,7 @@ class ChatService(
     }
 
     /**
-     * 다른 경로(채점 의견)의 자동 넘김 — 채팅의 자동 넘김과 같은 판정(첫 시도의 연결 단계 실패 · 자동 넘김을 할 수 있는 곳 · [receivedAt] 부터의 마감에
+     * 다른 경로(채점 의견)의 자동 넘김 — 채팅의 자동 넘김과 같은 판정([EscalationDecision.autoEscalation] — 첫 시도의 연결 단계 실패 · 자동 넘김을 할 수 있는 곳 · [receivedAt] 부터의 마감에
      * 20초 이상 남음 · 주인이거나 한도 안의 방문자 — 주소를 모르면 넘기지 않는다. [owner] 는 앞의 셋을 지난 뒤에만 묻는다)과 같은 방문자 한도의 계수(채팅과 함께 센다 · 되돌리지 않는다).
      * 넘기지 않으면 null. 넘기면 Claude 의 결과 — 채팅의 이력에는 쓰지 않는다. 프롬프트는 부르는 쪽의 것(상한을 넘거나 UTF-8 로 바꿀 수 없으면 부르지 않고 rejected).
      * 기다리는 동안 끊기면(InterruptedException) 그대로 올린다
