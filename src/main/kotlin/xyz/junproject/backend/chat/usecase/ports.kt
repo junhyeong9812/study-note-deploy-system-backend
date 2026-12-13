@@ -65,8 +65,9 @@ sealed interface EscalateResult {
 }
 
 /**
- * 에스컬레이션 — Claude 실행 자리(`ClaudeRunnerClient`) 또는 옛 통로(`ClaudeBridgeClient`). 주입되는 구현은 하나(명세 §21-5).
- * [available]: 부를 곳이 설정돼 있다. [autoEscalation]: 자동 넘김을 할 수 있다(실행 자리일 때만).
+ * 에스컬레이션 — Claude 실행 자리(`ClaudeRunnerClient`). 주입되는 구현은 하나(명세 §21-5).
+ * [available]: 부를 곳이 설정돼 있다(단추가 부를 수 있다). [autoEscalation]: 자동 넘김을 할 수 있다 — 실행 자리에서는 [available] 과 같다
+ * (단추만 되고 자동 넘김은 안 되는 구현은 지금 없다 — 두 속성을 따로 읽는 곳이 여럿이라 남겨 둔다).
  * [ask]: [deadline](절대 시각)까지 연결 · 머리글 · 몸을 다 받지 못하면 취소하고 TIMEOUT. 재시도 없음.
  * 기다리는 동안 스레드가 끊기면(interrupt) 결과로 삼키지 않고 InterruptedException 을 던진다
  */
