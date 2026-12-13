@@ -31,12 +31,14 @@ class ChatService(
     private val learnerProgress: LearnerProgressPort = LearnerProgressPort.NONE,
     /** 학습 채팅(`study_topic`)의 재료 — 주지 않으면 늘 문서 없이(닫는 쪽) */
     private val studyChat: StudyChatPort = StudyChatPort.NONE,
+    /** LLM 서버의 상태 — 꺼짐이면 로컬을 시도하지 않는다. 주지 않으면 늘 알 수 없음(지금의 길 그대로) */
+    private val llmServer: LlmServerStateKeeper = LlmServerStateKeeper.UNWATCHED,
 ) {
     @org.springframework.beans.factory.annotation.Autowired
     constructor(source: NoteSourcePort, chatStream: ChatStreamPort, escalate: EscalatePort, redis: StringRedisTemplate,
                 requestLog: RequestLog, objectMapper: ObjectMapper, visitorQuota: VisitorQuotaPort, learnerProgress: LearnerProgressPort,
-                studyChat: StudyChatPort) :
-        this(source, chatStream, escalate, redis, requestLog, objectMapper, java.time.Clock.systemUTC(), visitorQuota, learnerProgress, studyChat)
+                studyChat: StudyChatPort, llmServer: LlmServerStateKeeper) :
+        this(source, chatStream, escalate, redis, requestLog, objectMapper, java.time.Clock.systemUTC(), visitorQuota, learnerProgress, studyChat, llmServer)
 
     constructor(source: NoteSourcePort, chatStream: ChatStreamPort, escalate: EscalatePort, redis: StringRedisTemplate,
                 requestLog: RequestLog, objectMapper: ObjectMapper) :
@@ -418,6 +420,7 @@ class ChatService(
      * [visitorAddress]: 방문자 주소([xyz.junproject.backend.chat.domain.VisitorAddress.normalize] 를 거친 값 — 여기서 다시 정규화하지 않는다) · 모르면 null.
      * 로컬 모델의 첫 시도가 연결 단계에서 실패했고([LlmUnreachable.neverConnected]) 자동 넘김을 할 수 있고 20초 이상 남았으며
      * 주인이거나 한도 안의 방문자면 Claude 로 넘긴다([EscalationDecision.autoEscalation]) — escalated → token → (truncated) → done, 거절이면 error(claude_*). 그 밖에는 LlmUnreachable 을 그대로 던진다.
+     * LLM 서버가 꺼짐이면([EscalationDecision.beforeLocal]) 로컬을 시도하지 않고 첫 시도의 연결 단계 실패와 같게 이 판정으로 간다.
      * [companionDocPath]: 함께 보는 글(컨트롤러가 검증한 값 · `docPath` 와 같으면 null 로 받는다) — 프롬프트에만 싣고 이력의 키는 [docPath] 그대로.
      * [visitorToken]: `study_visitor` 쿠키의 값(없으면 null) — 진행 조각에만 쓴다(이력의 키 · 요청의 꼴은 그대로)
      * [sectionId]: 지금 보는 절(컨트롤러가 꼴을 본 값 · null 이면 절을 고르지 않은 요청) — 그 글에 없는 절이면 WARN 한 줄을 남기고
@@ -451,6 +454,8 @@ class ChatService(
         var failure: String? = null
         try {
             try {
+                // 꺼짐이면 로컬을 기다리지 않는다 — 첫 시도의 연결 단계 실패와 같은 길(아래 catch)로 자동 넘김의 판정에 간다(넘기지 못하면 지금의 llm_unreachable)
+                if (EscalationDecision.beforeLocal(LocalModelUse.CHAT, llmServer.state) == LocalRoute.SKIP_LOCAL) throw LlmUnreachable.localNotTried()
                 chatStream.stream(requestId, messages) { event ->
                     when (event) {
                         is ChatEvent.Token -> answer.append(event.text)

@@ -5,7 +5,11 @@ import xyz.junproject.backend.chat.usecase.ChatEvent
 import xyz.junproject.backend.chat.usecase.ChatService
 import xyz.junproject.backend.chat.usecase.ChatStreamPort
 import xyz.junproject.backend.chat.usecase.EscalateResult
+import xyz.junproject.backend.chat.usecase.EscalationDecision
+import xyz.junproject.backend.chat.usecase.LlmServerStateKeeper
 import xyz.junproject.backend.chat.usecase.LlmUnreachable
+import xyz.junproject.backend.chat.usecase.LocalModelUse
+import xyz.junproject.backend.chat.usecase.LocalRoute
 import xyz.junproject.backend.progress.domain.Grade
 import xyz.junproject.backend.progress.domain.ReviewSchedule
 import xyz.junproject.backend.progress.usecase.OpinionSource
@@ -60,7 +64,8 @@ sealed interface OpinionStart {
  * 정답 조각(답을 낼 때 보인 것과 같은 조각 — 얻지 못하면 409) → 시도마다의 점유(Redis `SET NX` 값 = 요청의 ID · 200초 — 두 자리가 함께 본다 · 쥐지 못하면 409 in_progress) →
  * 저장된 의견을 한 번 더(있으면 점유를 풀고 그것) → 인스턴스의 동시 하나(차 있으면 503 busy — 세지 않는다) → 방문자의 하루(한국 날짜) 한도(Redis INCR · 넘으면 되돌리고 429) → 모델.
  * 모델의 답은 브라우저와 떨어져 끝까지 받고, 저장한 뒤에 done 을 보낸다. 모델 시간은 요청을 받은 때부터 [MODEL_DEADLINE] 까지(점유의 만료보다 짧다).
- * 한도: 어느 모델도 답의 글자를 내기 시작하지 못했으면 돌려준다. 로컬 모델에 연결 단계에서 닿지 못하면 채팅과 같은 판정 · 같은 방문자 한도로 Claude 에 넘긴다.
+ * 한도: 어느 모델도 답의 글자를 내기 시작하지 못했으면 돌려준다. 로컬 모델에 연결 단계에서 닿지 못하면 채팅과 같은 판정 · 같은 방문자 한도로 Claude 에 넘긴다
+ * (LLM 서버가 꺼짐이면 로컬을 시도하지 않고 곧바로 같은 판정으로).
  * 의견은 채점이 아니다 — 채점 표(`quiz_grade`)에 쓰지 않는다. 로그에는 시도 번호 · 길이 · 걸린 시간 · 출처 · 결과만(답 · 의견 · 정답의 글자는 없다).
  */
 class QuizOpinionService(
@@ -75,6 +80,8 @@ class QuizOpinionService(
     private val dailyLimit: Int = DAILY_LIMIT,
     /** 요청 하나의 모델 시간의 마감 — 테스트가 줄인다 */
     private val modelDeadline: Duration = MODEL_DEADLINE,
+    /** LLM 서버의 상태 — 꺼짐이면 로컬을 시도하지 않는다. 주지 않으면 늘 알 수 없음(지금의 길 그대로) */
+    private val llmServer: LlmServerStateKeeper = LlmServerStateKeeper.UNWATCHED,
 ) {
     companion object {
         /** 방문자 하나의 한국 날짜 하루 모델 호출 */
@@ -346,6 +353,8 @@ class QuizOpinionService(
             synchronized(guard) { if (streaming) { timedOut.set(true); worker.interrupt() } }
         }, remaining, TimeUnit.MILLISECONDS)
         try {
+            // 꺼짐이면 로컬을 기다리지 않는다 — 첫 시도의 연결 단계 실패와 같은 길(아래 catch)로 넘김의 판정에 간다(넘기지 못하면 지금의 unavailable)
+            if (EscalationDecision.beforeLocal(LocalModelUse.QUIZ_OPINION, llmServer.state) == LocalRoute.SKIP_LOCAL) throw LlmUnreachable.localNotTried()
             chatStream.stream(requestId, messages) { event ->
                 if (timedOut.get() || Instant.now().isAfter(deadline)) { timedOut.set(true); throw DeadlineReached() }
                 when (event) {
