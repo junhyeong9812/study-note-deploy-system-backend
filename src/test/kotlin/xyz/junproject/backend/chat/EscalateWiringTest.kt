@@ -78,7 +78,7 @@ class EscalateWiringRunnerTest {
 }
 
 /**
- * 실행 자리의 주소만 비었다 — 비밀값 · 방문자 한도는 있어서 계수의 열쇠도 한도도 열려 있고, 막는 것은 "실행 자리 없음" 하나뿐이다.
+ * 실행 자리의 주소만 비었다 — 계수는 앱의 것이 아니라 늘 `ALLOWED` 를 돌려주는 [FakeVisitorQuota] 를 이어 세므로, 막는 것은 "실행 자리 없음" 하나뿐이다.
  * 앱의 [EscalatePort] 를 실제 [ChatService] · [ChatController] 에 잇고, 로컬은 첫 시도의 연결 단계에서 실패한다(넘김의 다른 조건은 모두 맞다).
  */
 @SpringBootTest(properties = [DEAD_DATABASE, "study.db.user=study", "study.db.password=unused", "management.health.redis.enabled=false",
