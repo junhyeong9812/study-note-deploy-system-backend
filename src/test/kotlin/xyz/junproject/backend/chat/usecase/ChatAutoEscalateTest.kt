@@ -43,10 +43,10 @@ class ChatAutoEscalateTest {
                         visitorQuota: VisitorQuotaPort = VisitorQuotaPort.CLOSED) =
         ChatService(EscalateFixtures.source(), stream, escalate, redis.redis, logs.requestLog, EscalateFixtures.objectMapper, clock, visitorQuota)
 
-    /** 실행 자리 · 없음 · 옛 통로만 */
+    /** 실행 자리 · 없음 · 단추만(부를 곳은 있으나 자동 넘김을 하지 않는 곳 — 지금의 구현에는 없지만 포트는 두 속성을 따로 갖는다) */
     private fun runner() = FakeEscalate(available = true, autoEscalation = true)
     private fun nowhere() = FakeEscalate(available = false, autoEscalation = false)
-    private fun bridgeOnly() = FakeEscalate(available = true, autoEscalation = false)
+    private fun buttonOnly() = FakeEscalate(available = true, autoEscalation = false)
 
     /** 로컬 모델의 실패 — 이름 · 넘김의 조건인가 · 하는 일 */
     private data class LocalFailure(val name: String, val escalates: Boolean, val behave: (onEvent: (ChatEvent) -> Unit) -> Unit)
@@ -76,7 +76,7 @@ class ChatAutoEscalateTest {
     @Test
     fun `주소 없는 방문자는 넘기지 않고 주인은 첫 시도의 연결 단계 실패와 실행 자리가 모두 맞을 때만 넘긴다`() {
         val wrong = mutableListOf<String>()
-        for (owner in listOf(true, false)) for (failure in failures) for ((place, escalate) in listOf("실행 자리" to runner(), "없음" to nowhere(), "옛 통로만" to bridgeOnly())) {
+        for (owner in listOf(true, false)) for (failure in failures) for ((place, escalate) in listOf("실행 자리" to runner(), "없음" to nowhere(), "단추만" to buttonOnly())) {
             val stream = FakeStream(failure.behave)
             val openQuota = FakeVisitorQuota { VisitorQuotaResult.ALLOWED }   // 한도는 열려 있다 — 막는 것은 주소가 없다는 것뿐
             val (events, thrown) = run(service(stream, escalate, visitorQuota = openQuota), owner)

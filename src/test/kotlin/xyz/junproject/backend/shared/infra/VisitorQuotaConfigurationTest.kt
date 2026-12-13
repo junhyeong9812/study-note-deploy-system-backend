@@ -38,7 +38,7 @@ class VisitorQuotaConfigurationTest {
         }
 
     private val noAutoEscalation = mapOf(
-        "옛 통로만(단추만)" to FakeEscalate(available = true, autoEscalation = false),
+        "단추만(자동 넘김 불가)" to FakeEscalate(available = true, autoEscalation = false),
         "부를 곳 없음" to FakeEscalate(available = false, autoEscalation = false),
     )
 
