@@ -561,7 +561,7 @@ class ChatService(
      */
     fun escalateAnswer(requestId: String, sessionId: String, docPath: String, question: String,
                        companionDocPath: String? = null, visitorToken: String? = null, sectionId: String? = null, studyTopic: String? = null): EscalateResult {
-        check(escalate.available) { "claude escalation unavailable" }
+        check(EscalationDecision.escalateButton(escalate.available) == ButtonRoute.CLAUDE) { "claude escalation unavailable" }
         val study = studyTopic?.let { studyViewOf(requestId, visitorToken, it) }
         val historyPath = historyPathOf(docPath, studyTopic, study)
         val progressFragment = if (study != null) null else learnerProgressOf(requestId, visitorToken, docPath)
