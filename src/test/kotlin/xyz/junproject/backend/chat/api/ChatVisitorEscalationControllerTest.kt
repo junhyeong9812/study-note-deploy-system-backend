@@ -239,4 +239,24 @@ class ChatVisitorEscalationControllerTest {
         assertTrue(command.values[1].contains("\"source\":\"claude\""), command.values.toString())
         assertTrue(logs.lines.any { it.contains("req-visitor-leak:") && it.endsWith("visitor escalation: allowed") }, logs.lines.toString())
     }
+
+    // ---- 옛 글자 흐름의 no_address ----
+
+    @Test
+    fun `옛 글자 흐름에서 연결된 뒤에 실패하면 no_address 를 남기지 않는다`() {
+        val escalate = FakeEscalate()
+        val quota = FakeVisitorQuota { VisitorQuotaResult.ALLOWED }
+        val connectedThenFailed = FakeStream { throw LlmUnreachable(java.io.IOException("no bytes"), neverConnected = false) }
+        val requestId = "req-visitor-plain-connected"
+        val result = mockMvc(service(connectedThenFailed, escalate, quota))
+            .perform(chatRequest(MediaType.TEXT_PLAIN_VALUE).header("X-Request-Id", requestId)).andReturn()
+        val deadline = System.currentTimeMillis() + 3_000
+        while (System.currentTimeMillis() < deadline && !result.response.getContentAsString(Charsets.UTF_8).contains("[오류]")) Thread.sleep(20)
+        Thread.sleep(100)
+        assertTrue(logs.lines.any { it.contains("$requestId:") && it.contains("chat failed: LlmUnreachable") }, "준비: 실패의 줄이 없다 ${logs.lines}")
+        assertTrue(result.response.getContentAsString(Charsets.UTF_8).contains("[오류]"), result.response.getContentAsString(Charsets.UTF_8))
+        assertEquals(0, escalate.calls.get())
+        assertEquals(0, quota.calls.get())
+        assertEquals(emptyList<String>(), logs.lines.filter { it.contains("$requestId:") && it.contains("visitor escalation:") })
+    }
 }
