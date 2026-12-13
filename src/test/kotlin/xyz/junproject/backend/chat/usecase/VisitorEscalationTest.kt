@@ -566,4 +566,58 @@ class VisitorEscalationTest {
         assertTrue(lines.single().startsWith("INFO ") && lines.single().endsWith("visitor escalation: no_address"), lines.single())
         assertEquals(emptyList<String>(), promptOverLines(requestId))
     }
+
+    // ---- 남은 시간은 한 번만 잰다 — 계수 · 주인을 묻는 동안 흐른 시간으로 판정이 뒤집히지 않는다 ----
+
+    /** 마감(받은 때부터 170초)까지 꼭 20초 남은 때 받은 요청 */
+    private fun receivedJustInTime(): Instant = now.minusSeconds(150)
+
+    /** 남은 시간을 20초 아래로(마감 전) 옮기는 만큼 */
+    private val elapsedWhileAsking = java.time.Duration.ofSeconds(10)
+
+    @Test
+    fun `계수를 세는 동안 시간이 흘러도 센 방문자는 채팅에서 넘긴다`() {
+        val escalate = runner()
+        val quota = FakeVisitorQuota { clock.now = clock.now.plus(elapsedWhileAsking); VisitorQuotaResult.ALLOWED }
+        val receivedAt = receivedJustInTime()
+        val (events, thrown) = run(service(neverConnected(), escalate, quota), owner = false, visitorAddress = ADDRESS,
+            requestId = "req-visitor-elapsed-count", receivedAt = receivedAt)
+        assertEquals(now.plus(elapsedWhileAsking), clock.now, "준비: 계수가 시계를 옮기지 않았다")
+        assertNull(thrown, "$thrown")
+        assertEquals(listOf(ChatEvent.Escalated, ChatEvent.Token(ANSWER), ChatEvent.Done), events)
+        assertEquals(1, escalate.calls.get())
+        assertEquals(1, quota.calls.get())
+        assertEquals(listOf(receivedAt.plusSeconds(170)), escalate.deadlines, "기한이 받은 때부터 170초가 아니다")
+    }
+
+    @Test
+    fun `계수를 세는 동안 시간이 흘러도 센 방문자는 채점 의견에서 넘긴다`() {
+        val escalate = runner()
+        val quota = FakeVisitorQuota { clock.now = clock.now.plus(elapsedWhileAsking); VisitorQuotaResult.ALLOWED }
+        val receivedAt = receivedJustInTime()
+        val result = service(FakeStream {}, escalate, quota).escalateElsewhere("req-opinion-elapsed-count",
+            LlmUnreachable(ConnectException("refused"), neverConnected = true), "PROMPT", { false }, receivedAt, ADDRESS)
+        assertEquals(now.plus(elapsedWhileAsking), clock.now, "준비: 계수가 시계를 옮기지 않았다")
+        assertEquals(EscalateResult.Answered(ANSWER, false), result)
+        assertEquals(1, escalate.calls.get())
+        assertEquals(1, quota.calls.get())
+        assertEquals(listOf(receivedAt.plusSeconds(170)), escalate.deadlines, "기한이 받은 때부터 170초가 아니다")
+    }
+
+    @Test
+    fun `주인을 묻는 동안 시간이 흘러도 주인의 채점 의견은 넘긴다`() {
+        val escalate = runner()
+        val quota = FakeVisitorQuota()
+        var ownerAsked = 0
+        val receivedAt = receivedJustInTime()
+        val result = service(FakeStream {}, escalate, quota).escalateElsewhere("req-opinion-elapsed-owner",
+            LlmUnreachable(ConnectException("refused"), neverConnected = true), "PROMPT",
+            { ownerAsked += 1; clock.now = clock.now.plus(elapsedWhileAsking); true }, receivedAt, null)
+        assertEquals(now.plus(elapsedWhileAsking), clock.now, "준비: 주인 판정이 시계를 옮기지 않았다")
+        assertEquals(EscalateResult.Answered(ANSWER, false), result)
+        assertEquals(1, ownerAsked)
+        assertEquals(1, escalate.calls.get())
+        assertEquals(0, quota.calls.get())
+        assertEquals(listOf(receivedAt.plusSeconds(170)), escalate.deadlines, "기한이 받은 때부터 170초가 아니다")
+    }
 }
