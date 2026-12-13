@@ -295,6 +295,9 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 
 - 본문: `{"status": "UP"|"DOWN", "components": {<의존>: {"status": "UP"|"DOWN", "took_ms": <정수>|null, "detail"?: <글>}}}` — `detail` 은 DOWN 일 때만(120자까지).
 - `took_ms`: **응답하는 쪽(backend)이 잰 그 확인 하나의 걸린 시간**(단조 시계 · 정수 ms). 그 의존에서 응답을 받았으면 쓸 수 없는 답이어도(200 이 아닌 상태 · ES red · PONG 이 아닌 답 · SQL 오류) 정수다. 응답을 받지 못했거나(연결 거절 · 시간 초과 · 끊김 · 연결을 얻지 못함) 예산을 넘겨 끝을 보지 못했으면 `null`. Redis 는 답을 기다리다 명령 시간 초과(1초)로 끝난 경우도(Redis 가 멈추거나 죽었을 때 이렇게 끝난다), PostgreSQL 은 질의 시간 초과도 `null`. 칸은 늘 있다.
+- **임베딩 컨테이너의 GPU**(#71): `docker-compose.yml` 의 `embedding` 은 GPU 요청(`deploy.resources.reservations.devices` — 드라이버의 라이브러리를 넣어 준다)에 더해 장치 파일 넷(`/dev/nvidia0` · `/dev/nvidiactl` · `/dev/nvidia-uvm` · `/dev/nvidia-uvm-tools`)을 `devices:` 로 이름으로 요청한다. GPU 요청만으로는 장치 허용이 컨테이너 설정 밖에서 더해져, 호스트의 `systemctl daemon-reload`(패키지 설치 · 자동 갱신) 때 지워지기 때문이다.
+  - 증상: 이미 떠 있는 서버 프로세스는 GPU 로 계속 돌고(`/health/deep` 도 healthy) 컨테이너 안의 **새 프로세스**만 GPU 를 못 잡는다 — `docker exec backend-embedding nvidia-smi` 가 `Failed to initialize NVML: Unknown Error`. 서버 프로세스가 죽어 같은 컨테이너 안에서 다시 뜨면 임베딩이 죽는다. 허용 목록은 `systemctl show docker-<컨테이너 id>.scope -p DeviceAllow` 로 보고, 주 번호 195(`/dev/char/195:0` · `195:255`)와 234(`234:0` · `234:1`)가 있어야 한다.
+  - 되살리기: `docker compose up -d --force-recreate embedding` — 컨테이너를 다시 만든다(다시 시작만으로는 되살아나지 않는다). 모델을 다시 올리는 몇 분 동안 검색은 글자 맞춤으로 물러난다.
 
 ## 한계 — Redis 의 디스크 저장
 
