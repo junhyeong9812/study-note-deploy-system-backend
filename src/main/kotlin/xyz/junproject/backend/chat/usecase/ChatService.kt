@@ -578,8 +578,7 @@ class ChatService(
     fun escalateElsewhere(requestId: String, unreachable: LlmUnreachable, prompt: String, owner: () -> Boolean,
                           receivedAt: java.time.Instant, visitorAddress: String?): EscalateResult? {
         val deadline = receivedAt.plus(AUTO_ESCALATION_DEADLINE)
-        if (!canAutoEscalate(unreachable, deadline)) return null
-        if (!owner() && !visitorQuotaAllows(requestId, visitorAddress)) return null
+        if (!autoEscalates(requestId, unreachable, deadline, owner, visitorAddress)) return null
         val cleanPrompt = encodable(prompt)
         if (cleanPrompt.length > PROMPT_CHARS || !strictlyEncodable(cleanPrompt)) {
             requestLog.log(requestId, "claude not run: prompt over $PROMPT_CHARS chars or not encodable auto=true", "error")
