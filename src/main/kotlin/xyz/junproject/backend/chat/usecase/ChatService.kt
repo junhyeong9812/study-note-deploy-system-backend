@@ -465,9 +465,8 @@ class ChatService(
                 }
             } catch (unreachable: LlmUnreachable) {
                 val deadline = (receivedAt ?: clock.instant()).plus(AUTO_ESCALATION_DEADLINE)
-                if (!canAutoEscalate(unreachable, deadline)) throw unreachable
                 // 주인은 계수를 묻지 않는다 · 방문자는 센 뒤에 부른다(명세 불변식 2)
-                if (!owner && !visitorQuotaAllows(requestId, visitorAddress)) throw unreachable
+                if (!autoEscalates(requestId, unreachable, deadline, { owner }, visitorAddress)) throw unreachable
                 escalateInStream(requestId, sessionId, docPath, companionDocPath, question, deadline, progressFragment, foundSectionId, study, historyPath, onEvent)
                 return
             }
@@ -493,14 +492,51 @@ class ChatService(
      * 로그는 `visitor escalation: <낱말>` 한 줄뿐(주소 · 해시를 싣지 않는다 — 명세 불변식 7). 참이면 이미 센 것이다(되돌리지 않는다)
      */
     private fun visitorQuotaAllows(requestId: String, visitorAddress: String?): Boolean {
-        val word = if (visitorAddress == null) "no_address" else try {
-            visitorQuota.tryUse(visitorAddress).word
+        if (visitorAddress == null) {
+            logVisitorWithoutAddress(requestId)
+            return false
+        }
+        return countVisitor(requestId, visitorAddress) == VisitorQuotaResult.ALLOWED
+    }
+
+    /**
+     * 자동 넘김의 차례 — 재료를 한 번 만들고(남은 시간은 여기서 한 번만 잰다) [EscalationDecision.autoEscalation] 이 묻는 것만 채워 다시 부른다:
+     * 조건 셋 → (맞은 때에만) [owner] 한 번 → 주인이 아니면 계수 한 번(되돌리지 않는다). 넘기면 참 — 방문자면 이미 센 것이다
+     */
+    private fun autoEscalates(requestId: String, unreachable: LlmUnreachable, deadline: java.time.Instant, owner: () -> Boolean,
+                              visitorAddress: String?): Boolean {
+        var facts = AutoEscalationFacts(LocalAttemptFailure.of(unreachable), escalate.autoEscalation, Duration.between(clock.instant(), deadline))
+        var step = EscalationDecision.autoEscalation(facts)
+        if (step == AutoEscalationStep.AskCaller) {
+            facts = facts.copy(caller = EscalationCaller.of(owner(), visitorAddress))
+            step = EscalationDecision.autoEscalation(facts)
+        }
+        if (step is AutoEscalationStep.CountVisitor) {
+            facts = facts.copy(visitorQuota = countVisitor(requestId, step.visitorAddress))
+            step = EscalationDecision.autoEscalation(facts)
+        }
+        if (step == AutoEscalationStep.NotEscalate(NotEscalateReason.VISITOR_WITHOUT_ADDRESS)) logVisitorWithoutAddress(requestId)
+        return step == AutoEscalationStep.Escalate
+    }
+
+    /**
+     * 방문자의 계수를 한 번 센다 — 계수가 던지면 [VisitorQuotaResult.COUNTER_UNAVAILABLE](예외의 글은 남기지 않는다 — 주소가 섞일 수 있다).
+     * 로그는 `visitor escalation: <낱말>` 한 줄뿐(주소 · 해시를 싣지 않는다 — 명세 불변식 7). [VisitorQuotaResult.ALLOWED] 면 이미 센 것이다(되돌리지 않는다)
+     */
+    private fun countVisitor(requestId: String, visitorAddress: String): VisitorQuotaResult {
+        val result = try {
+            visitorQuota.tryUse(visitorAddress)
         } catch (_: Exception) {
-            VisitorQuotaResult.COUNTER_UNAVAILABLE.word
+            VisitorQuotaResult.COUNTER_UNAVAILABLE
         }
         // 계수가 답하지 못해 닫은 것만 warning — 운영에서 묻히지 않게(다른 낱말은 info)
-        requestLog.log(requestId, "visitor escalation: $word", if (word == VisitorQuotaResult.COUNTER_UNAVAILABLE.word) "warning" else "info")
-        return word == VisitorQuotaResult.ALLOWED.word
+        requestLog.log(requestId, "visitor escalation: ${result.word}", if (result == VisitorQuotaResult.COUNTER_UNAVAILABLE) "warning" else "info")
+        return result
+    }
+
+    /** 주소를 모르는 방문자 — 세지 않고 닫는다(`visitor escalation: no_address` 를 info 로) */
+    private fun logVisitorWithoutAddress(requestId: String) {
+        requestLog.log(requestId, "visitor escalation: no_address", "info")
     }
 
     /** 자동 넘김 — escalated → token → (truncated) → done, 거절이면 escalated → error(claude_*). Claude 의 답은 이력을 먼저 쓰고 보낸다 */
