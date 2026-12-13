@@ -56,4 +56,61 @@ class SearchServiceTest {
         assertEquals(false, result["dense_used"])               // 리뷰 B4 — search() 레벨 검증
         assertEquals(1, (result["results"] as List<*>).size)
     }
+
+    /**
+     * 질의 다듬기가 실패하면 다듬지 않고 검색한다(지금의 동작) — 실제 [xyz.junproject.backend.shared.infra.LlmClient] 를 닫힌 포트 · 503 · 답하지 않는
+     * 가짜 llm(JDK `HttpServer`)에 잇고 검색 전체를 부른다. 검색은 던지지 않고 `rewrite_used=false` 이며 BM25 의 질의는 받은 질의 그대로다
+     */
+    @Test
+    fun `질의 다듬기가 실패하면 다듬지 않고 검색한다`() {
+        val releaseStalled = java.util.concurrent.CountDownLatch(1)
+        val servers = mutableListOf<com.sun.net.httpserver.HttpServer>()
+        fun fakeLlm(stall: Boolean): String {
+            val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 8)
+            server.executor = java.util.concurrent.Executors.newCachedThreadPool()
+            server.createContext("/rewrite") { exchange ->
+                exchange.requestBody.readAllBytes()
+                if (stall) releaseStalled.await(30, java.util.concurrent.TimeUnit.SECONDS)
+                exchange.sendResponseHeaders(503, -1)
+                exchange.close()
+            }
+            server.start()
+            servers += server
+            return "http://127.0.0.1:${server.address.port}"
+        }
+        try {
+            val llmUrls = mapOf(
+                "닫힌 포트" to "http://127.0.0.1:${java.net.ServerSocket(0).use { it.localPort }}",
+                "503" to fakeLlm(stall = false),
+                "읽기 시간 초과" to fakeLlm(stall = true),
+            )
+            val query = "세마포어가 뭐야"
+            val wrong = mutableListOf<String>()
+            llmUrls.forEach { (name, url) ->
+                val bodies = java.util.Collections.synchronizedList(mutableListOf<String>())
+                val es = mockk<SearchIndexPort>()
+                io.mockk.every { es.search(any()) } answers {
+                    bodies += firstArg<String>()
+                    mapOf("hits" to mapOf("hits" to listOf(mapOf("_score" to 1.0, "_source" to mapOf(
+                        "path" to "a.md", "chunk_no" to 0, "heading" to "h", "content" to "c", "doc_kind" to "summary")))))
+                }
+                val embedding = mockk<QueryEncoder>()
+                io.mockk.every { embedding.embedQuery(any()) } returns listOf(0.1, 0.2)
+                val searchService = SearchService(embedding, es, xyz.junproject.backend.shared.infra.LlmClient(mockk(relaxed = true), url),
+                    mockk(relaxed = true), tools.jackson.databind.ObjectMapper())
+                val result = try { searchService.search("req-search-$name", query, null, null, 5) } catch (error: Exception) {
+                    wrong += "$name: 검색이 던졌다 ${error.javaClass.simpleName}"; return@forEach
+                }
+                if (result["rewrite_used"] != false) wrong += "$name: rewrite_used=${result["rewrite_used"]}"
+                if ((result["results"] as List<*>).size != 1) wrong += "$name: 결과 ${result["results"]}"
+                val bm25Queries = bodies.map { tools.jackson.databind.ObjectMapper().readTree(it) }.filter { it.has("query") }
+                    .map { it.path("query").path("bool").path("must").path(0).path("multi_match").path("query").asString("") }
+                if (bm25Queries != listOf(query)) wrong += "$name: BM25 의 질의 $bm25Queries"
+            }
+            assertEquals(emptyList<String>(), wrong)
+        } finally {
+            releaseStalled.countDown()
+            servers.forEach { it.stop(0) }
+        }
+    }
 }

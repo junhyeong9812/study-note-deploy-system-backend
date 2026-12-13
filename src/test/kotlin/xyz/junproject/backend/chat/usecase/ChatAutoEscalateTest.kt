@@ -337,6 +337,37 @@ class ChatAutoEscalateTest {
         assertTrue(line!!.contains("result=abandoned") && line.contains("auto=false") && Regex("duration_ms=\\d+").containsMatchIn(line), line)
     }
 
+    // ---- 다른 경로(채점 의견)의 넘김 — 채팅과 같은 조건의 표 ----
+
+    @Test
+    fun `채점 의견의 넘김도 같은 조건의 표다 - 연결 단계의 실패와 실행 자리와 남은 시간이 맞은 뒤에 주인이거나 주소를 알고 한도 안이어야 넘긴다`() {
+        val wrong = mutableListOf<String>()
+        for (who in listOf("주인", "주소를 아는 방문자", "주소를 모르는 방문자")) for (runnerConfigured in listOf(true, false))
+            for (connectStage in listOf(true, false)) for (enoughTime in listOf(true, false)) for (quotaLeft in listOf(true, false)) {
+                val escalate = if (runnerConfigured) runner() else nowhere()
+                val quota = FakeVisitorQuota { if (quotaLeft) VisitorQuotaResult.ALLOWED else VisitorQuotaResult.PER_ADDRESS_LIMIT }
+                var ownerAsked = 0
+                val owner = { ownerAsked += 1; who == "주인" }
+                val address = if (who == "주소를 아는 방문자") VisitorQuotaFixtures.ADDRESS else null
+                // 마감(받은 때부터 170초)까지 꼭 20초 남음 · 20초에서 1밀리초 모자람
+                val receivedAt = if (enoughTime) now.minusSeconds(150) else now.minusSeconds(150).minusMillis(1)
+                val unreachable = LlmUnreachable(ConnectException("Connection refused"), neverConnected = connectStage)
+                val result = service(FakeStream {}, escalate, visitorQuota = quota)
+                    .escalateElsewhere("req-elsewhere-1", unreachable, "PROMPT-MARKER", owner, receivedAt, address)
+                val gatePassed = connectStage && runnerConfigured && enoughTime
+                val shouldEscalate = gatePassed && (who == "주인" || (address != null && quotaLeft))
+                val cell = "$who · 실행 자리 ${if (runnerConfigured) "있음" else "없음"} · ${if (connectStage) "연결 단계" else "연결 뒤"} · " +
+                    "시간 ${if (enoughTime) "충분" else "모자람"} · 계수 ${if (quotaLeft) "남음" else "바닥"}"
+                if (escalate.calls.get() != (if (shouldEscalate) 1 else 0)) wrong += "$cell: Claude 쪽 호출 ${escalate.calls.get()}"
+                if (shouldEscalate && result != EscalateResult.Answered(ANSWER, false)) wrong += "$cell: 결과 $result"
+                if (!shouldEscalate && result != null) wrong += "$cell: 넘기지 않는데 결과 $result"
+                if (ownerAsked != (if (gatePassed) 1 else 0)) wrong += "$cell: 주인을 물은 수 $ownerAsked"
+                if (quota.calls.get() != (if (gatePassed && who == "주소를 아는 방문자") 1 else 0)) wrong += "$cell: 계수를 물은 수 ${quota.calls.get()}"
+                if (shouldEscalate && escalate.deadlines != listOf(receivedAt.plusSeconds(170))) wrong += "$cell: 기한 ${escalate.deadlines}"
+            }
+        assertEquals(emptyList<String>(), wrong)
+    }
+
     @Test
     fun `코드가 없는 rejected 는 로그에 code 칸이 없다`() {
         val escalate = runner().also { it.answer = { EscalateResult.Refused(EscalateRefusal.REJECTED, null) } }

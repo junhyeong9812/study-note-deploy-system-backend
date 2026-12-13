@@ -535,6 +535,25 @@ class QuizOpinionApiTest {
         assertEquals("claude", storedOpinion(attemptId, cookie)?.get("source"))
     }
 
+    @Test
+    fun `연결된 뒤의 실패는 넘기지 않는다 - 의견의 로컬이 start 뒤 error upstream 이면 주인도 한도 안의 방문자도 upstream 으로 끝난다`() {
+        fakes.clock.instant = Instant.now()
+        val (cookie, visitor) = fakes.knownVisitor()
+        fakes.chatStream.behave = { _, onEvent -> listOf(ChatEvent.Start, ChatEvent.Error("upstream")).forEach(onEvent) }
+        fakes.visitorQuota.answer = { VisitorQuotaResult.ALLOWED }
+        val wrong = mutableListOf<String>()
+        listOf("주인", "주소를 아는 방문자").forEach { who ->
+            val attemptId = attempt(visitor)
+            val response = if (who == "주인") opinion(attemptId, cookie, TopicAgentFakes.ownerCookie) else opinion(attemptId, cookie, address = ADDRESS)
+            if (response.events.map { it.name } != listOf("start", "error")) wrong += "$who: 사건 ${response.body}"
+            if (response.errorCodes() != listOf<Any?>("upstream")) wrong += "$who: 오류 코드 ${response.errorCodes()}"
+            if (storedOpinion(attemptId, cookie) != null) wrong += "$who: 실패한 의견을 저장했다"
+        }
+        if (fakes.escalate.calls.get() != 0) wrong += "Claude 를 ${fakes.escalate.calls.get()}번 불렀다"
+        if (fakes.visitorQuota.calls.get() != 0) wrong += "방문자 한도를 물었다 ${fakes.visitorQuota.addresses}"
+        assertEquals(emptyList<String>(), wrong)
+    }
+
     /** 주소마다 [limit] 번까지 허락하는 계수 — 채팅과 의견이 같은 계수를 쓰는지 본다 */
     private fun sharedQuota(limit: Int) {
         val used = ConcurrentHashMap<String, Int>()

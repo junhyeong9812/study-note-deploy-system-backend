@@ -332,6 +332,72 @@ class VisitorEscalationTest {
         assertEquals(emptyList<String>(), leaked)
     }
 
+    // ---- 학습 채팅(`study_topic`) — 위키 채팅과 같은 넘김의 표 ----
+
+    /** 열린 절이 하나인 학습 채팅의 재료 */
+    private val studyChatPort = object : StudyChatPort {
+        override fun viewFor(requestId: String, visitorToken: String?, topic: String): StudyChatView =
+            StudyChatView(xyz.junproject.backend.content.domain.DocumentSections.of("# 정리\n\n## 첫 절\n\nDOCUMENT-MARKER 열린 절\n"), null, emptyMap(), "abcd1234/anon")
+    }
+
+    @Test
+    fun `학습 채팅도 위키 채팅과 같은 넘김의 표다 - 주인 주소를 아는 방문자 주소를 모르는 방문자`() {
+        val afterStartError: (onEvent: (ChatEvent) -> Unit) -> Unit = { onEvent -> onEvent(ChatEvent.Start); onEvent(ChatEvent.Error("upstream")) }
+        val wrong = mutableListOf<String>()
+        for (who in listOf("주인", "주소를 아는 방문자", "주소를 모르는 방문자")) for (runnerConfigured in listOf(true, false))
+            for (connectStage in listOf(true, false)) for (enoughTime in listOf(true, false)) for (quotaLeft in listOf(true, false)) {
+                val escalate = FakeEscalate(available = runnerConfigured, autoEscalation = runnerConfigured)
+                val quota = FakeVisitorQuota { if (quotaLeft) VisitorQuotaResult.ALLOWED else VisitorQuotaResult.TOTAL_LIMIT }
+                val stream = if (connectStage) neverConnected() else FakeStream(afterStartError)
+                val service = ChatService(EscalateFixtures.source(), stream, escalate, EscalateFixtures.FakeRedis().redis, logs.requestLog,
+                    EscalateFixtures.objectMapper, clock, quota, LearnerProgressPort.NONE, studyChatPort)
+                val address = if (who == "주소를 아는 방문자") ADDRESS else null
+                val receivedAt = if (enoughTime) now else now.minusSeconds(150).minusMillis(1)
+                val events = mutableListOf<ChatEvent>()
+                val thrown = try {
+                    service.studyChat("req-study-escalation", SESSION, "cs/os/study-topic/2-summary.md", QUESTION, "cs/os/study-topic",
+                        who == "주인", receivedAt, address) { events += it }
+                    null
+                } catch (error: Throwable) { error }
+                val gatePassed = connectStage && runnerConfigured && enoughTime
+                val shouldEscalate = gatePassed && (who == "주인" || (address != null && quotaLeft))
+                val cell = "$who · 실행 자리 ${if (runnerConfigured) "있음" else "없음"} · ${if (connectStage) "연결 단계" else "연결 뒤"} · " +
+                    "시간 ${if (enoughTime) "충분" else "모자람"} · 계수 ${if (quotaLeft) "남음" else "바닥"}"
+                if (escalate.calls.get() != (if (shouldEscalate) 1 else 0)) wrong += "$cell: 실행 자리 호출 ${escalate.calls.get()}"
+                if (quota.calls.get() != (if (gatePassed && who == "주소를 아는 방문자") 1 else 0)) wrong += "$cell: 계수를 물은 수 ${quota.calls.get()}"
+                when {
+                    shouldEscalate -> if (thrown != null || events != listOf(ChatEvent.Escalated, ChatEvent.Token(ANSWER), ChatEvent.Done)) wrong += "$cell: $events · $thrown"
+                    connectStage -> if (thrown !is LlmUnreachable || events.isNotEmpty()) wrong += "$cell: llm_unreachable 로 끝나지 않았다 — $events · $thrown"
+                    else -> if (thrown != null || events != listOf(ChatEvent.Start, ChatEvent.Error("upstream"))) wrong += "$cell: 로컬의 이벤트 그대로가 아니다 — $events · $thrown"
+                }
+            }
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    // ---- 채점 의견의 넘김도 센 것을 되돌리지 않는다 ----
+
+    @Test
+    fun `채점 의견의 넘김이 거절되거나 끊겨도 방문자의 계수는 되돌리지 않는다`() {
+        val outcomes: List<() -> EscalateResult> = EscalateRefusal.entries.map { reason -> { EscalateResult.Refused(reason) } } +
+            listOf({ throw InterruptedException("client gone") })
+        val counter = AtomicFakeRedis()
+        val quota = RedisVisitorQuota(counter.redis, 20, 5, HASH_KEY, clock)
+        val wrong = mutableListOf<String>()
+        outcomes.forEachIndexed { index, outcome ->
+            val address = VisitorQuotaFixtures.address(index)
+            val escalate = FakeEscalate().also { fake -> fake.answer = { outcome() } }
+            runCatching {
+                service(FakeStream {}, escalate, quota).escalateElsewhere("req-opinion-refused-$index",
+                    LlmUnreachable(ConnectException("refused"), neverConnected = true), "PROMPT", { false }, now, address)
+            }
+            if (escalate.calls.get() != 1) wrong += "$index: 준비 — 실행 자리를 부르지 않았다"
+            val addressKey = "claude-visitor:2026-12-03:address:${VisitorQuotaFixtures.hmacHex(HASH_KEY, address)}"
+            if (counter.value(addressKey) != 1L) wrong += "$index: 한 주소의 계수 ${counter.value(addressKey)}"
+        }
+        if (counter.value("claude-visitor:2026-12-03:total") != outcomes.size.toLong()) wrong += "전체 계수 ${counter.value("claude-visitor:2026-12-03:total")}"
+        assertEquals(emptyList<String>(), wrong)
+    }
+
     // ---- 로컬 모델이 살아 있으면 ----
 
     @Test
