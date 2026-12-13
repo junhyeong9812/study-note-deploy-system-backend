@@ -226,6 +226,14 @@ services:
     container_name: backend-embedding
     expose:
       - "8080"               # 내부 전용 — backend만 호출
+    # GPU 장치 파일을 이름으로도 요청한다(#71). 아래 deploy 의 GPU 요청만으로는 장치 허용을 NVIDIA 훅이 systemd 모르게 더해,
+    # 호스트의 `systemctl daemon-reload`(패키지 설치 · 자동 갱신) 때 허용이 지워지고 컨테이너 안의 새 프로세스가
+    # "Failed to initialize NVML: Unknown Error" 로 GPU 를 못 잡는다. 이름으로 요청한 장치는 컨테이너 설정에 남는다.
+    devices:
+      - /dev/nvidia0
+      - /dev/nvidiactl
+      - /dev/nvidia-uvm
+      - /dev/nvidia-uvm-tools
     deploy:
       resources:
         reservations:
