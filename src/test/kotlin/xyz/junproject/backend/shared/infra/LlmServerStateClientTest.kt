@@ -255,4 +255,85 @@ class LlmServerStateClientTest {
         open.checkOnce()
         assertEquals(LlmServerState.UP, open.state)
     }
+
+    /**
+     * 헬스에 200 머리글을 보내고 몸을 보내지 않은 채 연결을 붙잡는다(상대 PC 가 응답 도중 꺼지거나 절전) — [healthyAgain] 이 참이 되면 그 뒤의 연결에는 200 과 몸을 끝까지 보낸다.
+     * 붙잡은 연결이 상대 쪽에서 닫혔는지는 [stalledClosed] 가 센다
+     */
+    private inner class BodyStallingHealth {
+        @Volatile var healthyAgain = false
+        val stalledClosed = CountDownLatch(1)
+        private val server = ServerSocket(0).also { sockets += it }
+        val url = "http://127.0.0.1:${server.localPort}"
+
+        init {
+            thread(isDaemon = true) {
+                runCatching {
+                    while (true) {
+                        val connection = server.accept().also { sockets += it }
+                        thread(isDaemon = true) { runCatching { answer(connection) } }
+                    }
+                }
+            }
+        }
+
+        private fun answer(connection: Socket) {
+            val input = connection.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+            while (true) { val line = input.readLine() ?: return; if (line.isEmpty()) break }
+            val output = connection.getOutputStream()
+            if (healthyAgain) {
+                output.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".toByteArray(Charsets.ISO_8859_1))
+                output.flush()
+                connection.close()
+                return
+            }
+            output.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+            output.flush()
+            // 몸은 보내지 않는다 — 상대가 연결을 닫으면 읽기가 끝난다
+            if (input.read() == -1) stalledClosed.countDown()
+        }
+    }
+
+    @Test
+    fun `헬스 확인은 몸에서 멈춘 답에도 시간 제한 안에 거짓으로 끝나고 연결을 남기지 않는다`() {
+        val timeout = Duration.ofMillis(800)
+        val stalling = BodyStallingHealth()
+        val started = System.nanoTime()
+        val waiting = Executors.newSingleThreadExecutor()
+        val healthy = try {
+            waiting.submit<Boolean> { LlmHealthClient(stalling.url, timeout).healthy() }.get(5, TimeUnit.SECONDS)
+        } catch (error: java.util.concurrent.TimeoutException) {
+            fail("5초가 지나도 헬스 확인이 끝나지 않았다(시간 제한 ${timeout.toMillis()}ms)")
+        } finally {
+            waiting.shutdownNow()
+        }
+        val tookMillis = (System.nanoTime() - started) / 1_000_000
+        assertFalse(healthy, "몸에서 멈춘 답을 켜짐으로 봤다")
+        assertTrue(tookMillis < timeout.toMillis() * 3, "${tookMillis}ms 걸렸다(시간 제한 ${timeout.toMillis()}ms)")
+        assertTrue(stalling.stalledClosed.await(3, TimeUnit.SECONDS), "시간을 넘은 확인이 연결을 닫지 않았다")
+    }
+
+    @Test
+    fun `꺼짐에 갇히지 않는다 - 헬스가 몸에서 멈춘 뒤 정상으로 답하면 다음 확인이 켜짐으로 돌린다`() {
+        val stalling = BodyStallingHealth()
+        val keeper = LlmServerStateKeeper(LlmHealthClient(stalling.url, Duration.ofMillis(800)), logs.requestLog)
+        keeper.connectionFailed("req-health-stall")
+        assertEquals(LlmServerState.DOWN, keeper.state, "준비: 꺼짐이 아니다")
+
+        val waiting = Executors.newSingleThreadExecutor()
+        try {
+            try {
+                waiting.submit { keeper.checkOnce() }.get(5, TimeUnit.SECONDS)
+            } catch (error: java.util.concurrent.TimeoutException) {
+                fail<Unit>("5초가 지나도 몸에서 멈춘 확인이 끝나지 않았다 — 그 뒤의 확인이 돌지 않는다")
+            }
+            assertEquals(LlmServerState.DOWN, keeper.state)
+
+            stalling.healthyAgain = true
+            waiting.submit { keeper.checkOnce() }.get(5, TimeUnit.SECONDS)
+            assertEquals(LlmServerState.UP, keeper.state, "서버가 정상으로 답했는데 꺼짐에 남았다")
+        } finally {
+            waiting.shutdownNow()
+        }
+    }
 }
