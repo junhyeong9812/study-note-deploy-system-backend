@@ -151,11 +151,29 @@ class QuizOpinionLlmServerDownTest {
         val cookies = if (caller == Caller.OWNER) arrayOf(cookie, TopicAgentFakes.ownerCookie) else arrayOf<Cookie>(cookie)
         val builder = opinionRequest(attemptId, *cookies).header("X-Request-Id", requestId)
         if (caller == Caller.VISITOR_WITH_ADDRESS) builder.header(ADDRESS_HEADER, ADDRESS)
-        val response = SseReading.send(mockMvc, builder)
+        val response = sendUntilLastEventClosed(builder)
         val lines = logs.lines.filter { it.contains("$requestId:") }.map {
             it.replace("$requestId:", "<request>:").replace(attemptId.toString(), "<attempt>").replace(Regex("duration_ms=\\d+"), "duration_ms=<n>")
         }
         return response to lines
+    }
+
+    /**
+     * 스트림이면 끝 사건(done · error)의 블록이 빈 줄로 닫힐 때까지 기다린 뒤 읽는다 — `event:` 줄만 써지고 `data:` 줄이 아직인 순간을
+     * 끝으로 읽지 않게(그 순간에 읽으면 사건의 JSON 이 비어 있다). 스트림이 아니면 그대로
+     */
+    private fun sendUntilLastEventClosed(builder: org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder): StreamedResponse {
+        val result = SseReading.start(mockMvc, builder)
+        if (result.request.isAsyncStarted) {
+            val deadline = System.currentTimeMillis() + 10_000
+            while (System.currentTimeMillis() < deadline && !lastEventClosed(result.response.getContentAsString(Charsets.UTF_8))) Thread.sleep(5)
+        }
+        return SseReading.await(result)
+    }
+
+    private fun lastEventClosed(body: String): Boolean {
+        val lastEvent = maxOf(body.lastIndexOf("event:done"), body.lastIndexOf("event:error"))
+        return lastEvent >= 0 && body.indexOf("\n\n", lastEvent) >= 0
     }
 
     @Test

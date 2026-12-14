@@ -76,7 +76,11 @@ class ChatLlmServerDownControllerTest {
         return result.response.getContentAsString(Charsets.UTF_8) to lines
     }
 
-    private val sseFinished = { text: String -> text.contains("event:done") || text.contains("event:error") }
+    /** 끝 사건(done · error)의 블록이 빈 줄로 닫혔다 — `event:` 줄만 써지고 `data:` 줄이 아직인 순간을 끝으로 보지 않는다 */
+    private val sseFinished = { text: String ->
+        val lastEvent = maxOf(text.lastIndexOf("event:done"), text.lastIndexOf("event:error"))
+        lastEvent >= 0 && text.indexOf("\n\n", lastEvent) >= 0
+    }
 
     @Test
     fun `꺼져 있으면 로컬을 시도하지 않는다 - SSE 에서 넘길 수 있으면 넘기고 없으면 켜짐에서 연결 단계에 실패한 것과 본문과 로그가 같다`() {
