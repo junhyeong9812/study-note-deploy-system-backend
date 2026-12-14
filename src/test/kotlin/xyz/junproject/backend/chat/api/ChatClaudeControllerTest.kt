@@ -145,6 +145,36 @@ class ChatClaudeControllerTest {
         assertEquals(0, escalate.calls.get())
     }
 
+    @Test
+    fun `옛 계약의 흐름은 넘기지 않는다 - 주인도 주소를 아는 방문자도 실패의 글 한 줄로 끝난다`() {
+        val failureText = "\n[오류] 응답 생성에 실패했습니다. 잠시 후 다시 시도해주세요."
+        val locals = mapOf(
+            "연결 단계의 실패" to neverConnected,
+            "연결 뒤의 실패" to FakeStream { onEvent -> onEvent(ChatEvent.Start); onEvent(ChatEvent.Error("upstream")) },
+        )
+        val requests = mapOf<String, () -> MockHttpServletRequestBuilder>(
+            "주인" to { asOwner(post("/api/chat").contentType(MediaType.APPLICATION_JSON).accept(MediaType.TEXT_PLAIN_VALUE).content(body)) },
+            "주소를 아는 방문자" to {
+                post("/api/chat").contentType(MediaType.APPLICATION_JSON).accept(MediaType.TEXT_PLAIN_VALUE).content(body)
+                    .header("X-Visitor-Address", xyz.junproject.backend.chat.usecase.VisitorQuotaFixtures.ADDRESS)
+            },
+        )
+        val wrong = mutableListOf<String>()
+        locals.forEach { (failure, stream) -> requests.forEach { (who, request) ->
+            val escalate = FakeEscalate()
+            val quota = FakeVisitorQuota { VisitorQuotaResult.ALLOWED }
+            val result = mockMvc(streamingService(stream, escalate, visitorQuota = quota)).perform(request()).andReturn()
+            val deadline = System.currentTimeMillis() + 3_000
+            while (System.currentTimeMillis() < deadline && !result.response.getContentAsString(Charsets.UTF_8).endsWith("시도해주세요.")) Thread.sleep(20)
+            Thread.sleep(100)
+            val text = result.response.getContentAsString(Charsets.UTF_8)
+            if (text != failureText) wrong += "$failure · $who: 글 '$text'"
+            if (escalate.calls.get() != 0) wrong += "$failure · $who: Claude 쪽을 불렀다"
+            if (quota.calls.get() != 0) wrong += "$failure · $who: 계수를 물었다"
+        } }
+        assertEquals(emptyList<String>(), wrong)
+    }
+
     // ---- 단추 ----
 
     private fun button(service: ChatService, question: String = "질문"): MockHttpServletResponse =
