@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import xyz.junproject.backend.progress.LogCapture
+import xyz.junproject.backend.shared.infra.LlmAddress
 import xyz.junproject.backend.shared.infra.LlmHealthClient
 import xyz.junproject.backend.shared.infra.LlmServerStateConfiguration
 import java.net.ServerSocket
@@ -234,7 +235,7 @@ class LlmServerStateKeeperTest {
         assertEquals(LlmServerState.DOWN, keeper.state, "준비: 닫힌 포트인데 꺼짐이 아니다")
         assertEquals(1, stateLines().size, "준비: 상태의 줄이 없다 ${logs.lines}")
         // 조립(뜰 때의 한 줄)에도 주소가 없다
-        LlmServerStateConfiguration().llmServerStateKeeper("http://$address", logs.requestLog)
+        LlmServerStateConfiguration().llmServerStateKeeper(LlmAddress("http://$address"), logs.requestLog)
         assertTrue(logs.lines.any { it.contains("llm server state: watching") }, "준비: 뜰 때의 줄이 없다 ${logs.lines}")
         val leaked = logs.lines.filter { it.contains("127.0.0.1") || it.contains(closedPort.toString()) }
         assertEquals(emptyList<String>(), leaked, "로그에 주소가 있다")

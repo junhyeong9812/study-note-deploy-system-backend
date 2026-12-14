@@ -1,7 +1,6 @@
 package xyz.junproject.backend.shared.infra
 
 import org.slf4j.LoggerFactory
-import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.scheduling.annotation.EnableScheduling
@@ -19,8 +18,8 @@ class LlmServerStateConfiguration {
     private val logger = LoggerFactory.getLogger(LlmServerStateConfiguration::class.java)
 
     @Bean
-    fun llmServerStateKeeper(@Value("\${LLM_URL:}") llmUrl: String, requestLog: RequestLog): LlmServerStateKeeper {
-        val keeper = LlmServerStateKeeper(llmUrl.takeIf { it.isNotBlank() }?.let { LlmHealthClient(it) }, requestLog)
+    fun llmServerStateKeeper(address: LlmAddress, requestLog: RequestLog): LlmServerStateKeeper {
+        val keeper = LlmServerStateKeeper(address.configured?.let { LlmHealthClient(it) }, requestLog)
         // 확인을 하는지만 — 주소는 싣지 않는다
         logger.info("llm server state: ${if (keeper.watching) "watching /health every ${LlmServerStateKeeper.CHECK_INTERVAL_MILLIS / 1000}s" else "not watching (no LLM_URL)"}")
         return keeper

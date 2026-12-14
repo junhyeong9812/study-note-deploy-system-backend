@@ -24,9 +24,9 @@ class LlmClient(
     /** 연결 단계의 실패를 알린다(곧바로 꺼짐) — 주지 않으면 알리지 않는다 */
     private val llmServer: LlmServerStateKeeper = LlmServerStateKeeper.UNWATCHED,
 ) : QueryRewritePort {
-    /** 운영의 주소 — 테스트는 가짜 llm 의 주소를 준다 */
+    /** 운영의 주소([LlmAddress] — 헬스 확인과 같은 출처) — 테스트는 가짜 llm 의 주소를 준다 */
     @org.springframework.beans.factory.annotation.Autowired
-    constructor(requestLog: RequestLog, llmServer: LlmServerStateKeeper) : this(requestLog, System.getenv("LLM_URL") ?: "http://llm:8000", llmServer)
+    constructor(requestLog: RequestLog, llmServer: LlmServerStateKeeper, address: LlmAddress) : this(requestLog, address.url, llmServer)
 
     private val client = RestClient.builder()
         .baseUrl(llmUrl)

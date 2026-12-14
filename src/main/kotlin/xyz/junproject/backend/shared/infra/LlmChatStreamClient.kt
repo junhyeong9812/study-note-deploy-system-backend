@@ -34,11 +34,12 @@ class LlmChatStreamClient(
     private val log = org.slf4j.LoggerFactory.getLogger(LlmChatStreamClient::class.java)
 
     // 유휴 상한 150s — llm이 Ollama를 기다리는 한도(read 120s)보다 길게: llm이 스스로 오류를 낼 시간을 준다
+    // 주소는 [LlmAddress] — 헬스 확인과 같은 출처
     @Autowired
-    constructor(objectMapper: ObjectMapper, llmServer: LlmServerStateKeeper) :
-        this(objectMapper, System.getenv("LLM_URL") ?: "http://llm:8000", Duration.ofSeconds(150), llmServer = llmServer)
+    constructor(objectMapper: ObjectMapper, llmServer: LlmServerStateKeeper, address: LlmAddress) :
+        this(objectMapper, address.url, Duration.ofSeconds(150), llmServer = llmServer)
 
-    constructor(objectMapper: ObjectMapper) : this(objectMapper, LlmServerStateKeeper.UNWATCHED)
+    constructor(objectMapper: ObjectMapper) : this(objectMapper, LlmServerStateKeeper.UNWATCHED, LlmAddress(""))
 
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build()
     private val idleWatchdog = Executors.newSingleThreadScheduledExecutor { task ->
