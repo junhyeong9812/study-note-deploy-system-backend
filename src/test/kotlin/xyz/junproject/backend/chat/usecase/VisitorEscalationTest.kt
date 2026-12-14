@@ -412,4 +412,212 @@ class VisitorEscalationTest {
         assertEquals(0, quota.calls.get())
         assertEquals(0, escalate.calls.get())
     }
+
+    // ---- 주소 없는 요청의 no_address 줄은 조건 셋을 지난 방문자에게만 ----
+
+    /** 마감(받은 때부터 170초)까지 20초에서 1밀리초 모자란 때 받은 요청 */
+    private fun receivedTooLate(): Instant = now.minusSeconds(150).minusMillis(1)
+
+    @Test
+    fun `조건이 맞지 않으면 주소 없는 요청에도 no_address 를 남기지 않는다`() {
+        data class Mismatch(val name: String, val stream: () -> FakeStream, val escalate: () -> FakeEscalate, val receivedAt: Instant)
+        val mismatches = listOf(
+            Mismatch("연결된 뒤의 실패", { FakeStream { throw LlmUnreachable(IOException("no bytes"), neverConnected = false) } }, { runner() }, now),
+            Mismatch("자동 넘김을 못 하는 곳", { neverConnected() }, { FakeEscalate(available = true, autoEscalation = false) }, now),
+            Mismatch("남은 시간 20초 미만", { neverConnected() }, { runner() }, receivedTooLate()),
+        )
+        val wrong = mutableListOf<String>()
+        mismatches.forEachIndexed { index, mismatch ->
+            for (owner in listOf(false, true)) {
+                val requestId = "req-visitor-no-address-mismatch-$index-$owner"
+                val cell = "${mismatch.name} · ${if (owner) "주인" else "방문자"}"
+                val escalate = mismatch.escalate()
+                val quota = FakeVisitorQuota()
+                val (events, thrown) = run(service(mismatch.stream(), escalate, quota), owner = owner, visitorAddress = null,
+                    requestId = requestId, receivedAt = mismatch.receivedAt)
+                if (thrown !is LlmUnreachable) wrong += "$cell: 준비 — llm_unreachable 로 끝나지 않았다 $events · $thrown"
+                if (escalate.calls.get() != 0) wrong += "$cell: 실행 자리 호출 ${escalate.calls.get()}"
+                if (quota.calls.get() != 0) wrong += "$cell: 계수를 물은 수 ${quota.calls.get()}"
+                val lines = visitorLines(requestId)
+                if (lines.isNotEmpty()) wrong += "$cell: visitor escalation 줄 $lines"
+            }
+        }
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    @Test
+    fun `주인은 주소가 없어도 넘어가고 visitor escalation 줄을 남기지 않는다`() {
+        val escalate = runner()
+        val quota = FakeVisitorQuota()
+        val requestId = "req-owner-no-address"
+        val (events, thrown) = run(service(neverConnected(), escalate, quota), owner = true, visitorAddress = null, requestId = requestId)
+        assertNull(thrown, "$thrown")
+        assertEquals(listOf(ChatEvent.Escalated, ChatEvent.Token(ANSWER), ChatEvent.Done), events)
+        assertEquals(1, escalate.calls.get())
+        assertEquals(0, quota.calls.get())
+        assertTrue(logs.lines.any { it.contains("$requestId:") && it.contains("claude run: result=") }, "준비: 넘김의 줄이 없다 ${logs.lines}")
+        assertEquals(emptyList<String>(), visitorLines(requestId))
+    }
+
+    // ---- 채점 의견의 넘김 — 판정이 먼저 · 프롬프트 검사는 넘기기로 정한 뒤 ----
+
+    /** 상한을 한 글자 넘는 프롬프트 */
+    private val overflowingPrompt = "가".repeat(ChatService.PROMPT_CHARS + 1)
+
+    private fun promptOverLines(requestId: String) = logs.lines.filter { it.contains("$requestId:") && it.contains("claude not run: prompt over") }
+
+    @Test
+    fun `채점 의견의 넘김은 조건이 맞지 않으면 프롬프트가 넘쳐도 null 이고 주인과 계수를 묻지 않는다`() {
+        data class Mismatch(val name: String, val unreachable: LlmUnreachable, val escalate: FakeEscalate, val receivedAt: Instant)
+        val mismatches = listOf(
+            Mismatch("연결된 뒤의 실패", LlmUnreachable(IOException("no bytes"), neverConnected = false), runner(), now),
+            Mismatch("자동 넘김을 못 하는 곳", LlmUnreachable(ConnectException("refused"), neverConnected = true),
+                FakeEscalate(available = true, autoEscalation = false), now),
+            Mismatch("남은 시간 20초 미만", LlmUnreachable(ConnectException("refused"), neverConnected = true), runner(), receivedTooLate()),
+        )
+        val wrong = mutableListOf<String>()
+        mismatches.forEachIndexed { index, mismatch ->
+            for (address in listOf(ADDRESS, null)) {
+                val requestId = "req-opinion-mismatch-$index-${address != null}"
+                val quota = FakeVisitorQuota()
+                var ownerAsked = 0
+                val result = service(FakeStream {}, mismatch.escalate, quota).escalateElsewhere(requestId, mismatch.unreachable, overflowingPrompt,
+                    { ownerAsked += 1; false }, mismatch.receivedAt, address)
+                val cell = "${mismatch.name} · 주소 ${address ?: "없음"}"
+                if (result != null) wrong += "$cell: 결과 $result"
+                if (ownerAsked != 0) wrong += "$cell: 주인을 물은 수 $ownerAsked"
+                if (quota.calls.get() != 0) wrong += "$cell: 계수를 물은 수 ${quota.calls.get()}"
+                if (mismatch.escalate.calls.get() != 0) wrong += "$cell: 실행 자리 호출 ${mismatch.escalate.calls.get()}"
+                if (promptOverLines(requestId).isNotEmpty()) wrong += "$cell: 프롬프트를 보았다 ${promptOverLines(requestId)}"
+                if (visitorLines(requestId).isNotEmpty()) wrong += "$cell: visitor escalation 줄 ${visitorLines(requestId)}"
+            }
+        }
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    @Test
+    fun `채점 의견의 넘김은 방문자를 센 뒤에 프롬프트를 보고 넘치면 rejected 다`() {
+        val escalate = runner()
+        val quota = FakeVisitorQuota { VisitorQuotaResult.ALLOWED }
+        var ownerAsked = 0
+        val requestId = "req-opinion-overflow-visitor"
+        val result = service(FakeStream {}, escalate, quota).escalateElsewhere(requestId,
+            LlmUnreachable(ConnectException("refused"), neverConnected = true), overflowingPrompt, { ownerAsked += 1; false }, now, ADDRESS)
+        assertEquals(EscalateResult.Refused(EscalateRefusal.REJECTED), result)
+        assertEquals(0, escalate.calls.get(), "넘치는 프롬프트로 실행 자리를 불렀다")
+        assertEquals(1, quota.calls.get(), "프롬프트를 보기 전에 세지 않았다")
+        assertEquals(listOf(ADDRESS), quota.addresses)
+        assertEquals(1, ownerAsked)
+        val visitor = visitorLines(requestId)
+        assertEquals(1, visitor.size, "${logs.lines}")
+        assertTrue(visitor.single().endsWith("visitor escalation: allowed"), visitor.single())
+        val promptOver = promptOverLines(requestId)
+        assertEquals(1, promptOver.size, "${logs.lines}")
+        assertTrue(logs.lines.indexOf(visitor.single()) < logs.lines.indexOf(promptOver.single()), "센 줄이 프롬프트 줄보다 뒤다 ${logs.lines}")
+    }
+
+    @Test
+    fun `채점 의견의 넘김은 주인을 한 번 물은 뒤에 프롬프트를 보고 넘치면 rejected 다`() {
+        val escalate = runner()
+        val quota = FakeVisitorQuota()
+        var ownerAsked = 0
+        val requestId = "req-opinion-overflow-owner"
+        val result = service(FakeStream {}, escalate, quota).escalateElsewhere(requestId,
+            LlmUnreachable(ConnectException("refused"), neverConnected = true), overflowingPrompt, { ownerAsked += 1; true }, now, null)
+        assertEquals(EscalateResult.Refused(EscalateRefusal.REJECTED), result)
+        assertEquals(1, ownerAsked)
+        assertEquals(0, quota.calls.get())
+        assertEquals(0, escalate.calls.get())
+        assertEquals(1, promptOverLines(requestId).size, "${logs.lines}")
+        assertEquals(emptyList<String>(), visitorLines(requestId))
+    }
+
+    @Test
+    fun `채점 의견의 넘김은 계수가 닫으면 프롬프트에 닿지 않고 null 이다`() {
+        val closedAnswers = listOf<() -> VisitorQuotaResult>(
+            { VisitorQuotaResult.PER_ADDRESS_LIMIT },
+            { VisitorQuotaResult.TOTAL_LIMIT },
+            { VisitorQuotaResult.COUNTER_UNAVAILABLE },
+            { throw RedisConnectionFailureException("redis down") },
+        )
+        val wrong = mutableListOf<String>()
+        closedAnswers.forEachIndexed { index, closedAnswer ->
+            val escalate = runner()
+            val quota = FakeVisitorQuota { closedAnswer() }
+            val requestId = "req-opinion-overflow-closed-$index"
+            val result = service(FakeStream {}, escalate, quota).escalateElsewhere(requestId,
+                LlmUnreachable(ConnectException("refused"), neverConnected = true), overflowingPrompt, { false }, now, ADDRESS)
+            if (result != null) wrong += "$index: 결과 $result"
+            if (quota.calls.get() != 1) wrong += "$index: 계수를 물은 수 ${quota.calls.get()}"
+            if (escalate.calls.get() != 0) wrong += "$index: 실행 자리 호출 ${escalate.calls.get()}"
+            if (promptOverLines(requestId).isNotEmpty()) wrong += "$index: 프롬프트를 보았다 ${promptOverLines(requestId)}"
+        }
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    @Test
+    fun `채점 의견의 넘김도 조건을 지난 주소 없는 방문자에게만 no_address 한 줄을 남긴다`() {
+        val requestId = "req-opinion-no-address"
+        val result = service(FakeStream {}, runner(), FakeVisitorQuota()).escalateElsewhere(requestId,
+            LlmUnreachable(ConnectException("refused"), neverConnected = true), overflowingPrompt, { false }, now, null)
+        assertNull(result)
+        val lines = visitorLines(requestId)
+        assertEquals(1, lines.size, "${logs.lines}")
+        assertTrue(lines.single().startsWith("INFO ") && lines.single().endsWith("visitor escalation: no_address"), lines.single())
+        assertEquals(emptyList<String>(), promptOverLines(requestId))
+    }
+
+    // ---- 남은 시간은 한 번만 잰다 — 계수 · 주인을 묻는 동안 흐른 시간으로 판정이 뒤집히지 않는다 ----
+
+    /** 마감(받은 때부터 170초)까지 꼭 20초 남은 때 받은 요청 */
+    private fun receivedJustInTime(): Instant = now.minusSeconds(150)
+
+    /** 남은 시간을 20초 아래로(마감 전) 옮기는 만큼 */
+    private val elapsedWhileAsking = java.time.Duration.ofSeconds(10)
+
+    @Test
+    fun `계수를 세는 동안 시간이 흘러도 센 방문자는 채팅에서 넘긴다`() {
+        val escalate = runner()
+        val quota = FakeVisitorQuota { clock.now = clock.now.plus(elapsedWhileAsking); VisitorQuotaResult.ALLOWED }
+        val receivedAt = receivedJustInTime()
+        val (events, thrown) = run(service(neverConnected(), escalate, quota), owner = false, visitorAddress = ADDRESS,
+            requestId = "req-visitor-elapsed-count", receivedAt = receivedAt)
+        assertEquals(now.plus(elapsedWhileAsking), clock.now, "준비: 계수가 시계를 옮기지 않았다")
+        assertNull(thrown, "$thrown")
+        assertEquals(listOf(ChatEvent.Escalated, ChatEvent.Token(ANSWER), ChatEvent.Done), events)
+        assertEquals(1, escalate.calls.get())
+        assertEquals(1, quota.calls.get())
+        assertEquals(listOf(receivedAt.plusSeconds(170)), escalate.deadlines, "기한이 받은 때부터 170초가 아니다")
+    }
+
+    @Test
+    fun `계수를 세는 동안 시간이 흘러도 센 방문자는 채점 의견에서 넘긴다`() {
+        val escalate = runner()
+        val quota = FakeVisitorQuota { clock.now = clock.now.plus(elapsedWhileAsking); VisitorQuotaResult.ALLOWED }
+        val receivedAt = receivedJustInTime()
+        val result = service(FakeStream {}, escalate, quota).escalateElsewhere("req-opinion-elapsed-count",
+            LlmUnreachable(ConnectException("refused"), neverConnected = true), "PROMPT", { false }, receivedAt, ADDRESS)
+        assertEquals(now.plus(elapsedWhileAsking), clock.now, "준비: 계수가 시계를 옮기지 않았다")
+        assertEquals(EscalateResult.Answered(ANSWER, false), result)
+        assertEquals(1, escalate.calls.get())
+        assertEquals(1, quota.calls.get())
+        assertEquals(listOf(receivedAt.plusSeconds(170)), escalate.deadlines, "기한이 받은 때부터 170초가 아니다")
+    }
+
+    @Test
+    fun `주인을 묻는 동안 시간이 흘러도 주인의 채점 의견은 넘긴다`() {
+        val escalate = runner()
+        val quota = FakeVisitorQuota()
+        var ownerAsked = 0
+        val receivedAt = receivedJustInTime()
+        val result = service(FakeStream {}, escalate, quota).escalateElsewhere("req-opinion-elapsed-owner",
+            LlmUnreachable(ConnectException("refused"), neverConnected = true), "PROMPT",
+            { ownerAsked += 1; clock.now = clock.now.plus(elapsedWhileAsking); true }, receivedAt, null)
+        assertEquals(now.plus(elapsedWhileAsking), clock.now, "준비: 주인 판정이 시계를 옮기지 않았다")
+        assertEquals(EscalateResult.Answered(ANSWER, false), result)
+        assertEquals(1, ownerAsked)
+        assertEquals(1, escalate.calls.get())
+        assertEquals(0, quota.calls.get())
+        assertEquals(listOf(receivedAt.plusSeconds(170)), escalate.deadlines, "기한이 받은 때부터 170초가 아니다")
+    }
 }
