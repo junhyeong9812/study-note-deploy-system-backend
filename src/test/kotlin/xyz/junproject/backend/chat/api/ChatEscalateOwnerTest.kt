@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * 주인이 아닌 방문자의 질문은 단추(`POST /api/chat/escalate`)로는 어떤 경우에도 Claude 로 가지 않는다(명세 §2 첫 불변식 · §17).
  * (방문자의 자동 넘김 — 로컬 모델이 꺼져 있을 때 한도 안에서 — 은 12-03 명세 "방문자의 질문도 Claude 로"의 것이다: ChatVisitorEscalationControllerTest)
- * 단추의 길: `POST /api/chat/escalate` → [ChatService.escalateAnswer] → [EscalatePort.ask](ClaudeBridgeClient).
+ * 단추의 길: `POST /api/chat/escalate` → [ChatService.escalateAnswer] → [EscalatePort.ask](Claude 실행 자리).
  * - 주인이 아니면 403 `owner_only` — 몸의 검증(문서 경로 · 질문)보다 먼저 판정한다(주인이 아니면 다른 검증의 결과를 보이지 않는다).
  *   Claude 쪽을 한 번도 부르지 않고, 대화 이력(Redis)을 읽지도 쓰지도 않으며, 세션 쿠키를 심지 않는다.
  * - 주인의 요청은 지금 동작 그대로(답 · 이력 둘 · 통로가 없으면 503 escalate_unavailable · 실패면 503 escalate_failed · 몸이 틀리면 422).
@@ -47,14 +47,14 @@ class ChatEscalateOwnerTest {
     @AfterEach fun closeLogs() = logs.close()
 
     private val asked = AtomicInteger()
-    private var bridgeAvailable = true
-    private var bridgeFails = false
-    private val bridge = object : EscalatePort {
-        override val available: Boolean get() = bridgeAvailable
+    private var claudeAvailable = true
+    private var claudeFails = false
+    private val claude = object : EscalatePort {
+        override val available: Boolean get() = claudeAvailable
         override val autoEscalation: Boolean get() = false
         override fun ask(requestId: String, prompt: String, deadline: Instant): xyz.junproject.backend.chat.usecase.EscalateResult {
             asked.incrementAndGet()
-            if (bridgeFails) return xyz.junproject.backend.chat.usecase.EscalateResult.Refused(xyz.junproject.backend.chat.usecase.EscalateRefusal.UNAVAILABLE)
+            if (claudeFails) return xyz.junproject.backend.chat.usecase.EscalateResult.Refused(xyz.junproject.backend.chat.usecase.EscalateRefusal.UNAVAILABLE)
             return xyz.junproject.backend.chat.usecase.EscalateResult.Answered("claude answer", false)
         }
     }
@@ -64,7 +64,7 @@ class ChatEscalateOwnerTest {
     private val redis = mockk<StringRedisTemplate>(relaxed = true).also { every { it.opsForList() } returns listOperations }
     private val source = mockk<NoteSourcePort>().also { every { it.readFile(any()) } returns "# note\n" }
 
-    private val chatService = ChatService(source, mockk(relaxed = true), bridge, redis, logs.requestLog, ObjectMapper())
+    private val chatService = ChatService(source, mockk(relaxed = true), claude, redis, logs.requestLog, ObjectMapper())
 
     private fun mockMvc(judgeSecret: String? = secret) = MockMvcBuilders
         .standaloneSetup(ChatController(chatService, logs.requestLog, ObjectMapper(), OwnerJudge(judgeSecret, clock, logs.requestLog)))
@@ -170,13 +170,13 @@ class ChatEscalateOwnerTest {
 
     @Test
     fun `주인의 요청이라도 통로가 없거나 실패하면 지금처럼 503 이다`() {
-        bridgeAvailable = false
+        claudeAvailable = false
         val unavailable = escalate(customize = ::asOwner)
         assertEquals(503, unavailable.status, unavailable.contentAsString)
         assertTrue(unavailable.contentAsString.contains("\"escalate_unavailable\""), unavailable.contentAsString)
 
-        bridgeAvailable = true
-        bridgeFails = true
+        claudeAvailable = true
+        claudeFails = true
         val failed = escalate(customize = ::asOwner)
         assertEquals(503, failed.status, failed.contentAsString)
         assertTrue(failed.contentAsString.contains("\"escalate_failed\""), failed.contentAsString)

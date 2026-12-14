@@ -220,7 +220,7 @@ class ChatClaudeControllerTest {
     }
 
     @Test
-    fun `옛 통로만 있어도 단추는 부른다`() {
+    fun `자동 넘김을 못 하는 곳이어도 단추는 부른다`() {
         val escalate = FakeEscalate(available = true, autoEscalation = false)
         assertEquals(200, button(buttonService(escalate)).status)
         assertEquals(1, escalate.calls.get())

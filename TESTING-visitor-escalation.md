@@ -87,14 +87,14 @@ bash scripts/engine-test.sh --tests '*RedisVisitorQuotaEngineTest'  # 계수의 
 ### 해시 열쇠의 출처 — `CLAUDE_RUNNER_SECRET` 에서 가른다
 
 - `deriveHashKey(secret) = HMAC-SHA256(열쇠 = secret 의 UTF-8, 글 = "visitor-quota-v1" 의 UTF-8)`(32바이트) · null · 빈 · 공백뿐 → null(→ 계수가 닫힌다).
-- 까닭: backend 의 비밀값 넷(`.env.example` · `docker-compose.yml`) 가운데 `CLAUDE_RUNNER_SECRET` 은 **실행 자리가 있을 때만 있고, 실행 자리가 없으면 자동 넘김 자체가 없다** — 열쇠가 없어 닫히는 경우가 "어차피 넘기지 않는 경우"와 겹친다. `OWNER_COOKIE_SECRET` 은 주인 판정과 묶여 있고(비면 방문자 계수까지 닫힌다 — 다른 기능이 엮인다) · `SYNC_SECRET` 은 동기화 호출의 인증이고 · `BRIDGE_SECRET` 은 옛 통로다. 비밀값 원문은 쓰지 않고 가른 값을 쓴다(실행 자리에 같은 비밀값이 있어도 키의 해시를 거꾸로 맞춰 보려면 Redis 도 있어야 한다).
+- 까닭: 그때 backend 의 비밀값 넷(`.env.example` · `docker-compose.yml`) 가운데 `CLAUDE_RUNNER_SECRET` 은 **실행 자리가 있을 때만 있고, 실행 자리가 없으면 자동 넘김 자체가 없다** — 열쇠가 없어 닫히는 경우가 "어차피 넘기지 않는 경우"와 겹친다. `OWNER_COOKIE_SECRET` 은 주인 판정과 묶여 있고(비면 방문자 계수까지 닫힌다 — 다른 기능이 엮인다) · `SYNC_SECRET` 은 동기화 호출의 인증이고 · `BRIDGE_SECRET` 은 옛 통로의 것이었다(지금은 옛 통로와 함께 지워져 compose 에 없다). 비밀값 원문은 쓰지 않고 가른 값을 쓴다(실행 자리에 같은 비밀값이 있어도 키의 해시를 거꾸로 맞춰 보려면 Redis 도 있어야 한다).
 - 한계: `CLAUDE_RUNNER_SECRET` 을 바꾸면 그날의 계수가 새 키로 다시 시작된다(전체 20 · 실행 자리의 상한은 남는다).
 
 ### 설정
 
 뜰 때의 한 줄(리뷰 1차 — `VisitorQuotaConfiguration` 이 INFO 로 꼭 한 줄):
 - `visitor escalation quota: on (total=<전체> per_address=<한 주소>)` — 방문자가 **실제로 넘어갈 수 있을 때만**: 두 한도 > 0 · 해시 열쇠 있음(`deriveHashKey(CLAUDE_RUNNER_SECRET) != null`) · 받은 `EscalatePort.autoEscalation` 참.
-- 아니면 `visitor escalation quota: off (<까닭>)` — `limit_zero`(한도 하나라도 0 이하 · 없음) → `no_secret`(열쇠 없음) → `no_runner`(자동 넘김을 하는 실행 자리 없음 — 옛 통로만이거나 부를 곳 없음) 의 차례로 먼저 걸리는 하나.
+- 아니면 `visitor escalation quota: off (<까닭>)` — `limit_zero`(한도 하나라도 0 이하 · 없음) → `no_secret`(열쇠 없음) → `no_runner`(자동 넘김을 하는 실행 자리 없음) 의 차례로 먼저 걸리는 하나.
 - 값은 한도의 수뿐 — 비밀값 · 실행 자리의 주소는 싣지 않는다.
 
 `CLAUDE_VISITOR_DAILY_TOTAL` · `CLAUDE_VISITOR_DAILY_PER_ADDRESS` — 코드의 기본 0(끔). compose 의 기본값 20 · 5(명세 7절)는 **이 테스트가 보지 않는다**(Docker 의 test 단계에 compose 파일이 없다) — 구현 워커가 `docker-compose.yml` 의 `x-app.environment` 에 `${CLAUDE_VISITOR_DAILY_TOTAL:-20}` · `${CLAUDE_VISITOR_DAILY_PER_ADDRESS:-5}` 로 더하고 `.env.example` 에 줄을 단다.

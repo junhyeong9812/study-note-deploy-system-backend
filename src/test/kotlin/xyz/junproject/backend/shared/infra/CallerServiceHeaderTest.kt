@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * backend 가 **우리 서비스**를 부르는 호출에 자기 규약 이름을 `X-Caller-Service: backend` 로 싣는다(⑬ T4b · 통신 규약 §2.2 · §7.1 의 T4 줄).
  * - 우리 서비스로 가는 호출 = llm 의 `/rewrite` · `/chat`(첫 요청과 교체 중 다시 보내는 요청 모두). 머리글은 **정확히 하나** · 값은 `backend`(소문자 · 코드의 상수).
  * - 들어온 요청의 `X-Caller-Service` 를 옮겨 싣지 않는다 · 설정(`SERVER_NAME` 등)에서 읽지 않는다.
- * - 바깥(의존)에는 싣지 않는다 — 임베딩 · 검색 엔진 · 의존 상태의 확인 · Claude 실행 자리 · 옛 통로(규약 §2.1 의 서비스가 아니고 nginx 뒤에 있지 않다).
+ * - 바깥(의존)에는 싣지 않는다 — 임베딩 · 검색 엔진 · 의존 상태의 확인 · Claude 실행 자리(규약 §2.1 의 서비스가 아니고 nginx 뒤에 있지 않다).
  * - 그 밖의 머리글(요청 ID · Content-Type) · 본문은 그대로.
  * 가짜는 실제 소켓의 JDK `HttpServer` — 받은 머리글을 그대로 본다.
  */
@@ -186,13 +186,11 @@ class CallerServiceHeaderTest {
     }
 
     @Test
-    fun `Claude 실행 자리와 옛 통로에는 싣지 않는다`() {
+    fun `Claude 실행 자리에는 싣지 않는다`() {
         val runner = FakeServer()
         ClaudeRunnerClient(runner.url, "runner-secret-for-caller-test", ObjectMapper()).ask("req-caller-3", "prompt", Instant.now().plusSeconds(5))
-        val bridge = FakeServer()
-        ClaudeBridgeClient(ObjectMapper(), bridge.url, "bridge-secret-for-caller-test").ask("req-caller-4", "prompt", Instant.now().plusSeconds(5))
-        val calls = runner.received + bridge.received
-        assertEquals(listOf("/runs", "/ask"), calls.map { it.path }, "준비")
+        val calls = runner.received
+        assertEquals(listOf("/runs"), calls.map { it.path }, "준비")
         calls.forEach { request -> assertNull(request.headers["x-caller-service"], "${request.path} 에 실었다") }
         assertEquals(listOf("runner-secret-for-caller-test"), runner.received.single().headers["x-claude-runner-secret"], "다른 머리글이 바뀌었다")
     }

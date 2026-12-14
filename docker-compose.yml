@@ -7,10 +7,8 @@ x-app: &app
     ES_URL: http://elasticsearch:9200
     EMBEDDING_URL: http://embedding:8080
     LLM_URL: ${LLM_URL:?set-in-env}          # .164 wrapper (배포 .env — repo에 IP 금지)
-    CLAUDE_BRIDGE_URL: ${CLAUDE_BRIDGE_URL:-} # 에스컬레이션 브리지 — 비우면 escalate_unavailable
-    BRIDGE_SECRET: ${BRIDGE_SECRET:-}          # 브리지 인증
     OWNER_COOKIE_SECRET: ${OWNER_COOKIE_SECRET:-} # 주인 표시 쿠키의 서명 열쇠(어드민과 같은 값) — 비우면 누구도 주인이 아니다
-    CLAUDE_RUNNER_URL: ${CLAUDE_RUNNER_URL:-}       # Claude 실행 자리 — 비우면 실행 자리 없음(자동 넘김 없음)
+    CLAUDE_RUNNER_URL: ${CLAUDE_RUNNER_URL:-}       # Claude 실행 자리 — 비우면 실행 자리 없음(자동 넘김 없음 · 단추는 escalate_unavailable)
     CLAUDE_RUNNER_SECRET: ${CLAUDE_RUNNER_SECRET:-} # 실행 자리의 호출용 비밀값과 같은 값
     CLAUDE_VISITOR_DAILY_TOTAL: ${CLAUDE_VISITOR_DAILY_TOTAL:-20}             # 방문자의 자동 넘김 — 하루 전체 횟수(0 이면 방문자는 넘기지 않는다)
     CLAUDE_VISITOR_DAILY_PER_ADDRESS: ${CLAUDE_VISITOR_DAILY_PER_ADDRESS:-5}  # 방문자의 자동 넘김 — 한 주소의 하루 횟수(0 이면 방문자는 넘기지 않는다)

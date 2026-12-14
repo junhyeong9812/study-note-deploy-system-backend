@@ -83,7 +83,7 @@ class VisitorEscalationTest {
             Local("줄이 가득 참", false) { onEvent -> onEvent(ChatEvent.Queued(9)); onEvent(ChatEvent.Error("queue_full")) },
             Local("로컬의 답", false) { onEvent -> listOf(ChatEvent.Start, ChatEvent.Token("로컬"), ChatEvent.Done).forEach(onEvent) },
         )
-        val places = listOf("실행 자리", "없음", "옛 통로만")
+        val places = listOf("실행 자리", "없음", "단추만")
         val wrong = mutableListOf<String>()
         for (local in locals) for (place in places) for (enoughTime in listOf(true, false)) for (address in listOf(ADDRESS, null))
             for (allowed in listOf(true, false)) {

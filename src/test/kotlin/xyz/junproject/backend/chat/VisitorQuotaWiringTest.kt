@@ -17,7 +17,7 @@ import xyz.junproject.backend.shared.infra.RedisVisitorQuota
  */
 @SpringBootTest(properties = ["study.db.url=jdbc:postgresql://127.0.0.1:1/study", "study.db.user=study", "study.db.password=unused",
     "management.health.redis.enabled=false", "CLAUDE_RUNNER_URL=http://127.0.0.1:1", "CLAUDE_RUNNER_SECRET=runner-secret-for-wiring-test",
-    "CLAUDE_BRIDGE_URL=", "CLAUDE_VISITOR_DAILY_TOTAL=20", "CLAUDE_VISITOR_DAILY_PER_ADDRESS=5"])
+    "CLAUDE_VISITOR_DAILY_TOTAL=20", "CLAUDE_VISITOR_DAILY_PER_ADDRESS=5"])
 @DirtiesContext
 class VisitorQuotaWiringTest {
     @Autowired private lateinit var context: ApplicationContext
