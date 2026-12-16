@@ -57,6 +57,22 @@ enum class NotEscalateReason { MAYBE_CONNECTED, NO_AUTO_ESCALATION, TOO_LITTLE_T
 
 enum class ButtonRoute { CLAUDE, REFUSED_NO_RUNNER }
 
+/** LLM 서버의 상태([LlmServerStateKeeper] 가 간직한다) — 로그에는 [word] */
+enum class LlmServerState(val word: String) { UNKNOWN("unknown"), UP("up"), DOWN("down") }
+
+/** 로컬 모델을 쓰는 곳 — 채팅(위키 · 학습) · 채점 의견 · 검색의 질의 다듬기 */
+enum class LocalModelUse { CHAT, QUIZ_OPINION, QUERY_REWRITE }
+
+/** 로컬 모델을 부르기 전의 길 */
+enum class LocalRoute {
+    /** 로컬을 먼저 시도한다(지금의 길 — 연결 단계에서 실패하면 자동 넘김의 판정으로) */
+    LOCAL_FIRST,
+    /** 로컬을 시도하지 않고 곧바로 자동 넘김의 판정으로 — 첫 시도의 연결 단계 실패와 같게([LocalAttemptFailure.NEVER_CONNECTED]) 다룬다(채팅 · 채점 의견) */
+    SKIP_LOCAL,
+    /** 부르지 않는다 — 다듬지 않은 질의로 검색한다(질의 다듬기) */
+    SKIP,
+}
+
 /** 순수 함수 — 시계 · 계수 · 로그 · 네트워크에 닿지 않는다. 채점 제안(늘 Claude · 따로 세는 한도)은 이 자리에 넣지 않는다 */
 object EscalationDecision {
     /** 넘김의 마감까지 이보다 적게 남았으면 넘기지 않는다(정확히 이만큼이면 넘긴다) */
@@ -65,6 +81,17 @@ object EscalationDecision {
     /** 단추 — 부를 곳([EscalatePort.available])이 있으면 Claude, 없으면 거절 */
     fun escalateButton(runnerAvailable: Boolean): ButtonRoute =
         if (runnerAvailable) ButtonRoute.CLAUDE else ButtonRoute.REFUSED_NO_RUNNER
+
+    /**
+     * 로컬 모델을 부르기 전 — 꺼짐이면 기다리지 않는다: 채팅 · 채점 의견은 [LocalRoute.SKIP_LOCAL] · 질의 다듬기는 [LocalRoute.SKIP].
+     * 켜짐 · 알 수 없음이면 [LocalRoute.LOCAL_FIRST](상태가 틀렸을 때 · 막 꺼진 순간은 연결 단계의 실패 뒤 넘김이 받친다).
+     * "켜져 있지만 바쁨"은 꺼짐이 아니다 — 그것은 상태를 바꾸지 않으므로 여기 오지 않는다
+     */
+    fun beforeLocal(use: LocalModelUse, llmServer: LlmServerState): LocalRoute = when {
+        llmServer != LlmServerState.DOWN -> LocalRoute.LOCAL_FIRST
+        use == LocalModelUse.QUERY_REWRITE -> LocalRoute.SKIP
+        else -> LocalRoute.SKIP_LOCAL
+    }
 
     /**
      * 자동 넘김 — 조건 셋(첫 시도의 연결 단계 실패 · 자동 넘김을 할 수 있는 곳 · 남은 시간)을 먼저 보고, 셋이 맞은 뒤에만

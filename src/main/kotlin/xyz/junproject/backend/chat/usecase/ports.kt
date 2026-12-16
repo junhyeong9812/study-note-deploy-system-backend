@@ -43,7 +43,20 @@ sealed interface ChatEvent {
  * [neverConnected]: 그 질문의 **첫 시도가 연결 단계에서** 실패했다(연결 거부 · 연결 시간 초과 · 주소를 풀지 못함) — 자동 넘김의 조건(명세 §21-1).
  * 헤더 시간 초과 · 연결 직후 끊김 · 교체 중 다시 보낸 요청의 실패는 거짓(서버가 요청을 받았을 수 있다)
  */
-class LlmUnreachable(cause: Throwable, val neverConnected: Boolean = false) : RuntimeException("llm unreachable: ${cause.message}", cause)
+class LlmUnreachable(cause: Throwable, val neverConnected: Boolean = false) : RuntimeException("llm unreachable: ${cause.message}", cause) {
+    companion object {
+        /** LLM 서버가 꺼짐이라 로컬을 시도하지 않았다 — 첫 시도의 연결 단계 실패와 같게(neverConnected 참) 다룬다([LocalRoute.SKIP_LOCAL]) */
+        fun localNotTried(): LlmUnreachable = LlmUnreachable(IllegalStateException("llm server down — local model not tried"), neverConnected = true)
+    }
+}
+
+/**
+ * llm 의 `/health` 를 한 번 확인한다(구현: shared/infra/LlmHealthClient) — 시간 제한 안에 200 을 받으면 참.
+ * 닿지 못함 · 시간 초과 · 200 이 아닌 답(503 `ollama_unreachable` · `model_missing` 등)은 거짓. 던지면 부르는 쪽이 실패로 센다
+ */
+interface LlmHealthPort {
+    fun healthy(): Boolean
+}
 
 /** llm /chat 이벤트 스트림 (구현: shared/infra/LlmChatStreamClient).
  * 연결 실패는 LlmUnreachable, 그 밖의 실패는 Error 이벤트로 끝난다. onEvent가 던지면 스트림을 닫는다. */

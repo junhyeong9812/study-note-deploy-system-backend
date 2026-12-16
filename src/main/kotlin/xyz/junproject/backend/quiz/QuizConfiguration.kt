@@ -7,6 +7,7 @@ import org.springframework.data.redis.core.StringRedisTemplate
 import xyz.junproject.backend.chat.usecase.ChatHistoryPort
 import xyz.junproject.backend.chat.usecase.ChatService
 import xyz.junproject.backend.chat.usecase.ChatStreamPort
+import xyz.junproject.backend.chat.usecase.LlmServerStateKeeper
 import xyz.junproject.backend.content.usecase.NoteSourcePort
 import xyz.junproject.backend.progress.usecase.StudyProgressService
 import xyz.junproject.backend.quiz.usecase.NewVisitorLimit
@@ -36,6 +37,7 @@ class QuizConfiguration {
     @Bean
     fun quizOpinionService(
         quizService: QuizService, studyProgressService: StudyProgressService, chatStream: ChatStreamPort, chatService: ChatService,
-        redis: StringRedisTemplate, requestLog: RequestLog, clock: ObjectProvider<Clock>,
-    ) = QuizOpinionService(quizService, studyProgressService, chatStream, chatService, redis, requestLog, clock.getIfAvailable { Clock.systemUTC() })
+        redis: StringRedisTemplate, requestLog: RequestLog, clock: ObjectProvider<Clock>, llmServer: LlmServerStateKeeper,
+    ) = QuizOpinionService(quizService, studyProgressService, chatStream, chatService, redis, requestLog, clock.getIfAvailable { Clock.systemUTC() },
+        llmServer = llmServer)
 }

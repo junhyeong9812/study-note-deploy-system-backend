@@ -5,6 +5,7 @@ import org.springframework.stereotype.Component
 import tools.jackson.databind.ObjectMapper
 import xyz.junproject.backend.chat.usecase.ChatEvent
 import xyz.junproject.backend.chat.usecase.ChatStreamPort
+import xyz.junproject.backend.chat.usecase.LlmServerStateKeeper
 import xyz.junproject.backend.chat.usecase.LlmUnreachable
 import java.io.IOException
 import java.net.ConnectException
@@ -28,13 +29,17 @@ class LlmChatStreamClient(
     private val headerTimeout: Duration = Duration.ofSeconds(30),   // 응답 헤더까지 — 대기열도 헤더는 즉시 보낸다
     private val maxHandoffs: Int = 2,     // llm 교체 중 "다시 보내라"를 따르는 횟수 상한(한 질문당)
     private val resendPause: Duration = Duration.ofMillis(200),   // 다시 보낸 요청이 연결 단계에서 끊겼을 때 한 번 더 보내기 전 쉼
+    private val llmServer: LlmServerStateKeeper = LlmServerStateKeeper.UNWATCHED,   // 첫 시도의 연결 단계 실패를 알린다(곧바로 꺼짐)
 ) : ChatStreamPort {
     private val log = org.slf4j.LoggerFactory.getLogger(LlmChatStreamClient::class.java)
 
     // 유휴 상한 150s — llm이 Ollama를 기다리는 한도(read 120s)보다 길게: llm이 스스로 오류를 낼 시간을 준다
+    // 주소는 [LlmAddress] — 헬스 확인과 같은 출처
     @Autowired
-    constructor(objectMapper: ObjectMapper) :
-        this(objectMapper, System.getenv("LLM_URL") ?: "http://llm:8000", Duration.ofSeconds(150))
+    constructor(objectMapper: ObjectMapper, llmServer: LlmServerStateKeeper, address: LlmAddress) :
+        this(objectMapper, address.url, Duration.ofSeconds(150), llmServer = llmServer)
+
+    constructor(objectMapper: ObjectMapper) : this(objectMapper, LlmServerStateKeeper.UNWATCHED, LlmAddress(""))
 
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build()
     private val idleWatchdog = Executors.newSingleThreadScheduledExecutor { task ->
@@ -79,6 +84,12 @@ class LlmChatStreamClient(
     private fun failedToConnect(error: IOException): Boolean =
         error is ConnectException || error is HttpConnectTimeoutException || error.cause is UnresolvedAddressException
 
+    /** 연결 단계의 실패면 LLM 서버의 상태를 곧바로 꺼짐으로 적는다(회복은 주기적인 확인이 알아챈다) — 그 밖의 실패는 상태를 바꾸지 않는다 */
+    private fun connectionFailed(requestId: String, unreachable: LlmUnreachable): LlmUnreachable {
+        if (unreachable.neverConnected) llmServer.connectionFailed(requestId)
+        return unreachable
+    }
+
     /** 한 번의 요청. llm 이 retry 로 넘겼으면 true(다시 보내야 함), 그 밖에는 false(끝났거나 오류 이벤트를 냈음). */
     private fun streamOnce(requestId: String, messages: List<Map<String, String>>,
                            onEvent: (ChatEvent) -> Unit, resend: Boolean): Boolean {
@@ -106,9 +117,9 @@ class LlmChatStreamClient(
         } catch (error: IOException) {
             // 연결 거부·연결/헤더 타임아웃·연결 직후 끊김 — 응답을 시작도 못 했으면 서버가 꺼진 것으로 본다.
             // 그 가운데 첫 시도가 연결 단계에서 실패한 것만 "연결되지 못함"(서버가 요청을 받지 못했다 — 자동 넘김의 조건)
-            throw LlmUnreachable(error, neverConnected = !resend && failedToConnect(error))
+            throw connectionFailed(requestId, LlmUnreachable(error, neverConnected = !resend && failedToConnect(error)))
         } catch (error: UnresolvedAddressException) {
-            throw LlmUnreachable(error, neverConnected = !resend)
+            throw connectionFailed(requestId, LlmUnreachable(error, neverConnected = !resend))
         }
         response.body().use { input ->
             if (response.statusCode() != 200) {

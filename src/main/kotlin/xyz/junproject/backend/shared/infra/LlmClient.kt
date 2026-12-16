@@ -6,16 +6,27 @@ import xyz.junproject.backend.search.domain.RewriteOutcome
 
 import org.springframework.http.client.SimpleClientHttpRequestFactory
 import org.springframework.stereotype.Component
+import org.springframework.web.client.ResourceAccessException
 import org.springframework.web.client.RestClient
+import xyz.junproject.backend.chat.usecase.LlmServerStateKeeper
 import xyz.junproject.backend.shared.infra.RequestLog
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.time.Duration
 
 /** llm wrapper /rewrite 호출 — 실패는 전부 "생략 폴백"(검색이 LLM에 인질로 잡히지 않는다). */
 @Component
-class LlmClient(private val requestLog: RequestLog, llmUrl: String) : QueryRewritePort {
-    /** 운영의 주소 — 테스트는 가짜 llm 의 주소를 준다 */
+class LlmClient(
+    private val requestLog: RequestLog,
+    llmUrl: String,
+    /** 연결 단계의 실패를 알린다(곧바로 꺼짐) — 주지 않으면 알리지 않는다 */
+    private val llmServer: LlmServerStateKeeper = LlmServerStateKeeper.UNWATCHED,
+) : QueryRewritePort {
+    /** 운영의 주소([LlmAddress] — 헬스 확인과 같은 출처) — 테스트는 가짜 llm 의 주소를 준다 */
     @org.springframework.beans.factory.annotation.Autowired
-    constructor(requestLog: RequestLog) : this(requestLog, System.getenv("LLM_URL") ?: "http://llm:8000")
+    constructor(requestLog: RequestLog, llmServer: LlmServerStateKeeper, address: LlmAddress) : this(requestLog, address.url, llmServer)
 
     private val client = RestClient.builder()
         .baseUrl(llmUrl)
@@ -46,7 +57,18 @@ class LlmClient(private val requestLog: RequestLog, llmUrl: String) : QueryRewri
             )
         } else fallback(requestId, "success=false")
     } catch (error: Exception) {
+        if (failedToConnect(error)) llmServer.connectionFailed(requestId)
         fallback(requestId, error.javaClass.simpleName)
+    }
+
+    /**
+     * 연결 단계의 실패인가 — 연결 거부 · 경로 없음 · 주소를 풀지 못함 · 연결 시간 초과(2초). 읽기 시간 초과(7초 — 켜져 있지만 바쁨) · 503 · 연결된 뒤의 끊김은 아니다.
+     * 연결과 읽기의 시간 초과는 같은 종류(SocketTimeoutException)라 JDK 의 글("Connect timed out")로 가른다 — 글이 바뀌면 연결 시간 초과를 놓친다(넘기지 않는 쪽 · 주기적인 확인이 받친다)
+     */
+    private fun failedToConnect(error: Exception): Boolean {
+        val cause = (error as? ResourceAccessException)?.cause ?: return false
+        return cause is ConnectException || cause is NoRouteToHostException || cause is UnknownHostException ||
+            (cause is SocketTimeoutException && cause.message == "Connect timed out")
     }
 
     private fun fallback(requestId: String, reason: String): RewriteOutcome {

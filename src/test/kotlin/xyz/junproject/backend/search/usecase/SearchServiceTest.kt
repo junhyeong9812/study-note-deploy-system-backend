@@ -113,4 +113,89 @@ class SearchServiceTest {
             servers.forEach { it.stop(0) }
         }
     }
+
+    // ---- LLM 서버의 상태(명세 2절 task 04) ----
+
+    /** 질의 다듬기의 가짜 — 부른 수를 세고 [outcome] 을 돌려준다 */
+    private class CountingRewrite(val outcome: RewriteOutcome) : QueryRewritePort {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        override fun rewrite(requestId: String, query: String): RewriteOutcome { calls.incrementAndGet(); return outcome }
+    }
+
+    /** 한 번의 검색 — 결과 · ES 에 보낸 BM25 의 질의들 · 그 요청의 로그(추적 ID 를 뺀 글) */
+    private data class SearchRun(val result: Map<String, Any?>, val bm25Queries: List<String>, val requestLines: List<String>)
+
+    private fun searchOnce(rewrite: QueryRewritePort, state: xyz.junproject.backend.chat.usecase.LlmServerState,
+                           logs: xyz.junproject.backend.progress.LogCapture, requestId: String): SearchRun {
+        val bodies = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val es = mockk<SearchIndexPort>()
+        io.mockk.every { es.search(any()) } answers {
+            bodies += firstArg<String>()
+            mapOf("hits" to mapOf("hits" to listOf(mapOf("_score" to 1.0, "_source" to mapOf(
+                "path" to "a.md", "chunk_no" to 0, "heading" to "h", "content" to "c", "doc_kind" to "summary")))))
+        }
+        val embedding = mockk<QueryEncoder>()
+        io.mockk.every { embedding.embedQuery(any()) } returns listOf(0.1, 0.2)
+        val keeper = xyz.junproject.backend.chat.usecase.SteeredLlmServer.at(state, logs.requestLog).keeper
+        val result = SearchService(embedding, es, rewrite, logs.requestLog, tools.jackson.databind.ObjectMapper(), keeper)
+            .search(requestId, "세마포어가 뭐야", null, null, 5)
+        val bm25Queries = bodies.map { tools.jackson.databind.ObjectMapper().readTree(it) }.filter { it.has("query") }
+            .map { it.path("query").path("bool").path("must").path(0).path("multi_match").path("query").asString("") }
+        val lines = logs.lines.filter { it.contains("$requestId:") }.map { it.replace("$requestId:", "<request>:") }
+        return SearchRun(result, bm25Queries, lines)
+    }
+
+    @Test
+    fun `꺼져 있으면 질의 다듬기를 건너뛴다`() {
+        xyz.junproject.backend.progress.LogCapture().use { logs ->
+            val used = RewriteOutcome(used = true, keywords = listOf("세마포어"), expanded = listOf("semaphore"))
+            val skippedRewrite = CountingRewrite(used)
+            val skipped = searchOnce(skippedRewrite, xyz.junproject.backend.chat.usecase.LlmServerState.DOWN, logs, "req-search-down")
+            assertEquals(0, skippedRewrite.calls.get(), "꺼짐인데 다듬기를 불렀다")
+            assertEquals(false, skipped.result["rewrite_used"])
+            assertEquals(listOf("세마포어가 뭐야"), skipped.bm25Queries)
+            val skipLines = skipped.requestLines.filter { it.contains("rewrite skipped") }
+            assertEquals(1, skipLines.size, "${skipped.requestLines}")
+            assertTrue(Regex("^INFO <request>:[^:]+:rewrite skipped: llm server down$").matches(skipLines.single()), skipLines.single())
+
+            // 결과는 다듬기가 실패했을 때(켜짐 + 다듬기가 물러남)와 같은 꼴 — 나란히
+            val failedRewrite = CountingRewrite(RewriteOutcome(used = false))
+            val failed = searchOnce(failedRewrite, xyz.junproject.backend.chat.usecase.LlmServerState.UP, logs, "req-search-failed")
+            assertEquals(1, failedRewrite.calls.get())
+            assertEquals(failed.result, skipped.result)
+            assertEquals(failed.bm25Queries, skipped.bm25Queries)
+            assertEquals(failed.requestLines, skipped.requestLines.filterNot { it.contains("rewrite skipped") }, "건너뜀의 줄 말고 로그가 다르다")
+
+            // 대조 — 켜짐 · 알 수 없음이면 같은 가짜를 한 번 부르고 다듬은 질의로 찾는다
+            for (state in listOf(xyz.junproject.backend.chat.usecase.LlmServerState.UP, xyz.junproject.backend.chat.usecase.LlmServerState.UNKNOWN)) {
+                val rewrite = CountingRewrite(used)
+                val run = searchOnce(rewrite, state, logs, "req-search-${state.word}")
+                assertEquals(1, rewrite.calls.get(), "$state: 다듬기를 부르지 않았다")
+                assertEquals(true, run.result["rewrite_used"], "$state")
+                assertEquals(listOf("세마포어가 뭐야 세마포어 semaphore"), run.bm25Queries, "$state")
+                assertTrue(run.requestLines.none { it.contains("rewrite skipped") }, "$state: ${run.requestLines}")
+            }
+        }
+    }
+
+    @Test
+    fun `꺼져 있으면 질의 다듬기를 건너뛴다 - 꺼진 서버를 기다리지 않는다`() {
+        xyz.junproject.backend.progress.LogCapture().use { logs ->
+            val release = java.util.concurrent.CountDownLatch(1)
+            val slowRewrite = object : QueryRewritePort {
+                override fun rewrite(requestId: String, query: String): RewriteOutcome {
+                    release.await(30, java.util.concurrent.TimeUnit.SECONDS); return RewriteOutcome(used = false)
+                }
+            }
+            try {
+                val started = System.nanoTime()
+                val run = searchOnce(slowRewrite, xyz.junproject.backend.chat.usecase.LlmServerState.DOWN, logs, "req-search-slow")
+                val tookMillis = (System.nanoTime() - started) / 1_000_000
+                assertTrue(tookMillis < 5_000, "꺼짐인데 ${tookMillis}ms 걸렸다")
+                assertEquals(false, run.result["rewrite_used"])
+            } finally {
+                release.countDown()
+            }
+        }
+    }
 }
