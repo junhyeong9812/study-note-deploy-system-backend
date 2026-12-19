@@ -10,6 +10,7 @@
 # 그 주기는 compose 의 `${REDIS_AOF_REWRITE_INTERVAL_SECONDS:-1800}` 로 정한다(계약) — 이 검사는 그 변수를 몇 초로 주어 compose 를 다시 해석하고,
 # 해석된 곁 서비스의 명령을 그대로 띄운다(30분을 기다리지 않는다). 곁 서비스는 주기의 바닥(REDIS_AOF_REWRITE_MIN_INTERVAL_SECONDS — compose 의 글자 60)
 # 보다 짧은 주기를 받지 않으므로, 이 검사는 짧은 주기로 띄울 때만 그 바닥을 1 로 준다(S8 은 compose 의 바닥 그대로 본다).
+# 곁 서비스의 실패 줄(FAILED … · BAD-INTERVAL)은 로그 스트림 `logs` 에도 들어간다 — T17 · T18 · L1~L9 가 그 꼴과, 넣기가 실패해도 되풀이 · 줄 · SIGTERM 이 그대로인지 본다.
 # redis 의 명령은 뜰 때 /data 의 남은 임시 파일을 지우는 sh 를 앞에 두고 `redis-server …` 를 넘긴다 — 띄울 때는 명령 전체를, 인자의 검사는 `redis-server` 부터 본다.
 #
 # 값은 가짜만 쓴다(주소는 문서용 대역 192.0.2.0/24 · 198.51.100.0/24 · 203.0.113.0/24). 띄운 컨테이너 · 볼륨은 이름에 이 실행의 접미사가 붙고,
@@ -155,6 +156,23 @@ text_checks() {
 	if grep -q "while" <<<"$default_text" && ! grep -qE 'set -e|\|\|[ ]*exit|&&[ ]*exit' <<<"$default_text"; then
 		pass "T16 곁 서비스는 되풀이하고, 실패에 끝나는 길(set -e · || exit)이 없다"
 	else fail "T16 곁 서비스가 되풀이하지 않거나 실패에 끝난다: $default_text"; fi
+	# 실패 줄을 로그 스트림에 넣는 명령은 다른 앱과 같은 상한(MAXLEN ~ 10000)을 둔다 — 없으면 스트림이 끝없이 자란다
+	if grep -qE "XADD +logs +MAXLEN +'?~'? +10000 +'?\\*'? +level +error +line " <<<"$default_text"; then
+		pass "T17 곁 서비스가 로그 스트림에 넣는 명령이 'XADD logs MAXLEN ~ 10000 * level error line …' 이다"
+	else fail "T17 곁 서비스에 'XADD logs MAXLEN ~ 10000 * level error line …' 명령이 없다: $(grep -oE 'XADD[^&]*' <<<"$default_text" | head -1)"; fi
+	# 실패 줄(FAILED … · BAD-INTERVAL)을 내는 자리는 모두 report 를 지난다 — echo 로 표준 오류에만 내는 자리가 있으면 그 줄은 스트림에 가지 않는다.
+	# 자리의 수(BAD-INTERVAL · rewrite-error 둘 · rewrite-unknown · rewrite-timeout)도 본다 — 자리가 사라지면 그 실패는 드러나지 않는다
+	local sites marked_sites reported_sites
+	sites="$(list_field "$compose_json" "${rewriters[0]}" command | python3 -c '
+import re, sys
+script = sys.stdin.read().replace("\0", "\n")
+lines = [line.strip() for line in script.split("\n") if not line.strip().startswith("#")]
+marked = [line for line in lines if re.search(r"redis-aof-rewrite: (FAILED|BAD-INTERVAL)", line)]
+reported = [line for line in marked if re.search(r"(^|&& |\|\| )report \"redis-aof-rewrite: (FAILED|BAD-INTERVAL)", line)]
+print(len(marked), len(reported))')"
+	marked_sites="${sites% *}"; reported_sites="${sites#* }"
+	if [ "$marked_sites" = "5" ] && [ "$reported_sites" = "5" ]; then pass "T18 실패 줄(FAILED · BAD-INTERVAL)을 내는 자리 다섯이 모두 report 를 지난다(echo 로 직접 내는 자리 0)"
+	else fail "T18 실패 줄을 내는 자리 $marked_sites 개(기대 5) 가운데 report 를 지나는 것 $reported_sites 개 — 나머지는 스트림에 가지 않는다"; fi
 }
 
 # ============================================================================================================
@@ -163,13 +181,18 @@ cleanup() {
 	local name
 	for name in "$prefix-redis" "$prefix-fresh" "$prefix-cost" "$prefix-memory-default" "$prefix-memory-one" "$prefix-quiet" "$prefix-corrupt" \
 		"$prefix-killed" "$prefix-rewriter" "$prefix-rewriter-redis" "$prefix-interval-1" "$prefix-interval-2" "$prefix-interval-3" \
-		"$prefix-interval-4" "$prefix-interval-5" "$prefix-interval-6" "$prefix-stop"; do
+		"$prefix-interval-4" "$prefix-interval-5" "$prefix-interval-6" "$prefix-stop" \
+		"$prefix-stream-redis" "$prefix-stream-standin" "$prefix-stream-rewriter" "$prefix-stream-bad" "$prefix-stream-quoted" "$prefix-stream-unreached" \
+		"$prefix-stream-full" "$prefix-stream-errored" "$prefix-stream-silent" "$prefix-stream-silent-rewriter"; do
+		docker unpause "$name" >/dev/null 2>&1 || true   # 멈춘(pause) 컨테이너 — L9
 		docker rm -f -v "$name" >/dev/null 2>&1 || true
 	done
 	for name in "$data_volume" "$prefix-quiet-data" "$prefix-corrupt-data" "$prefix-permission-data" "$prefix-killed-data" "$prefix-rewriter-data"; do
 		docker volume rm "$name" >/dev/null 2>&1 || true
 	done
-	docker network rm "$prefix-network" >/dev/null 2>&1 || true
+	for name in "$prefix-network" "$prefix-stream-network"; do
+		docker network rm "$name" >/dev/null 2>&1 || true
+	done
 }
 
 # 지운 항목의 글자를 바이트로 찾으려고 `--rdbcompression no` 만 덧붙인다 — 압축(LZF)은 바탕 파일 · DUMP 의 바이트 꼴만 바꾸고 어떤 항목이 남는지는
@@ -523,6 +546,14 @@ rewriter_run() {   # rewriter_run <컨테이너> <네트워크> [이름=값 …]
 	fi
 	docker run "${arguments[@]}" "${rewriter_command[@]}" >/dev/null
 }
+# 곁 서비스의 해석된 정의를 부르는 쪽의 local(rewriter_command · rewriter_entrypoint · rewriter_environment · restart_policy · rewriter_image)에 읽어 둔다
+load_rewriter() {
+	mapfile -d '' -t rewriter_command < <(list_field "$short_compose_json" "${rewriters[0]}" command)
+	mapfile -d '' -t rewriter_entrypoint < <(list_field "$short_compose_json" "${rewriters[0]}" entrypoint)
+	mapfile -t rewriter_environment < <(rewriter_field "$short_compose_json" '"\n".join(k+"="+(v or "").replace("$$", "$") for k,v in (service.get("environment") or {}).items())')
+	restart_policy="$(rewriter_field "$short_compose_json" 'service.get("restart") or "no"')"
+	rewriter_image="$(rewriter_field "$short_compose_json" 'service["image"]')"
+}
 failed_lines() { docker logs "$1" 2>&1 | grep -c "redis-aof-rewrite: FAILED $2"; }   # failed_lines <곁 컨테이너> <종류>
 wait_failed_line() {   # wait_failed_line <곁 컨테이너> <종류> <이 수보다 커질 때까지> <최대 초>
 	local started; started=$(date +%s)
@@ -545,11 +576,7 @@ rewriter_checks() {
 	echo "== 곁 서비스(주기적 다시 쓰기) — 주기 \$$interval_variable=$short_interval"
 	if [ "${#rewriters[@]}" != "1" ]; then fail "S0 곁 서비스가 정확히 하나가 아니라 실행 검사를 할 수 없다(${#rewriters[@]} 개)"; return; fi
 	local rewriter_command rewriter_entrypoint rewriter_environment restart_policy rewriter_image
-	mapfile -d '' -t rewriter_command < <(list_field "$short_compose_json" "${rewriters[0]}" command)
-	mapfile -d '' -t rewriter_entrypoint < <(list_field "$short_compose_json" "${rewriters[0]}" entrypoint)
-	mapfile -t rewriter_environment < <(rewriter_field "$short_compose_json" '"\n".join(k+"="+(v or "").replace("$$", "$") for k,v in (service.get("environment") or {}).items())')
-	restart_policy="$(rewriter_field "$short_compose_json" 'service.get("restart") or "no"')"
-	rewriter_image="$(rewriter_field "$short_compose_json" 'service["image"]')"
+	load_rewriter
 	docker network create "$prefix-network" >/dev/null
 	docker volume create "$prefix-rewriter-data" >/dev/null
 
@@ -750,10 +777,251 @@ rewriter_checks() {
 	done
 }
 
+# ============================================================================================================
+# 곁 서비스가 실패 줄(FAILED … · BAD-INTERVAL)을 표준 오류에 남길 때 같은 글이 로그 스트림 `logs` 에 관측 서버가 읽는 꼴로 들어가는지 —
+# 수준 error · line = `-:redis-aof-rewrite:<그 글>`(줄바꿈은 빈칸). 넣기가 실패해도 되풀이 · 표준 오류의 줄 · SIGTERM 은 그대로인지.
+stderr_of() { docker logs "$1" 2>&1 >/dev/null; }   # stderr_of <컨테이너> — 표준 오류만
+report_lines() { stderr_of "$1" | grep -c "^redis-aof-rewrite: $2"; }   # report_lines <곁 컨테이너> <종류의 글자>
+wait_report_line() {   # wait_report_line <곁 컨테이너> <종류의 글자> <이 수보다 커질 때까지> <최대 초>
+	local started; started=$(date +%s)
+	while [ $(( $(date +%s) - started )) -lt "$4" ]; do
+		[ "$(report_lines "$1" "$2")" -gt "$3" ] && return 0
+		sleep 0.2
+	done
+	return 1
+}
+wait_stream_length() {   # wait_stream_length <Redis 컨테이너> <이 수 이상이 될 때까지> <최대 초> — 넣기는 뒤에서 돈다
+	local started; started=$(date +%s)
+	while [ $(( $(date +%s) - started )) -lt "$3" ]; do
+		[ "$(redis_in "$1" XLEN logs 2>/dev/null)" -ge "$2" ] 2>/dev/null && { sleep 0.5; return 0; }
+		sleep 0.2
+	done
+	return 1
+}
+# stream_verdict <Redis 컨테이너> <곁 컨테이너> [모든 항목의 line 에 들어야 하는 글자] → "ok <항목 수>" 또는 "bad <까닭>"
+# 스트림의 항목 전부와 곁 서비스의 표준 오류에 남은 보고 전부가 하나씩 맞는지 본다(빠진 것 · 더 들어간 것 · 두 번 들어간 것 모두 bad).
+# 관측 서버의 파서(LogConsumer)의 정규식으로 line 을 나눈다 — DOT 이 줄바꿈도 받고, 서비스 칸이 redis-aof-rewrite 여야 한다.
+stream_verdict() {
+	python3 - "$(redis_in "$1" --json XRANGE logs - + 2>&1)" "$(stderr_of "$2")" "${3-}" <<'PYTHON'
+import json, re, sys
+parser = re.compile(r"^([A-Za-z0-9_.-]{1,80}):([a-z0-9-]{1,40}):(.*)$", re.DOTALL)
+try:
+    entries = json.loads(sys.argv[1])
+except ValueError:
+    print("bad XRANGE 를 읽지 못했다: %r" % sys.argv[1][:200]); sys.exit()
+# 표준 오류: 'redis-aof-rewrite: ' 로 시작하는 줄이 보고 하나를 열고, 그 밖의 줄은 앞 보고의 이어짐(글 안의 줄바꿈 — 스트림에는 빈칸으로 간다)
+reports = []
+for text_line in sys.argv[2].split("\n") if sys.argv[2] else []:
+    if text_line.startswith("redis-aof-rewrite: "):
+        reports.append(text_line)
+    elif reports:
+        reports[-1] += " " + text_line
+    else:
+        print("bad 표준 오류에 보고가 아닌 줄이 있다: %r" % text_line[:200]); sys.exit()
+expected = ["-:redis-aof-rewrite:" + report for report in reports]
+lines = []
+for entry in entries:
+    fields = entry[1]
+    if len(fields) != 4 or fields[0] != "level" or fields[2] != "line":
+        print("bad 항목의 칸이 level · line 둘이 아니다: %r" % (fields,)); sys.exit()
+    if fields[1] != "error":
+        print("bad 항목의 수준이 error 가 아니다: %r" % fields[1]); sys.exit()
+    parsed = parser.fullmatch(fields[3])
+    if not parsed or parsed.group(1) != "-" or parsed.group(2) != "redis-aof-rewrite":
+        print("bad 관측 서버의 파서로 나눈 요청 ID · 서비스가 '-' · 'redis-aof-rewrite' 가 아니다: %r" % fields[3][:200]); sys.exit()
+    if sys.argv[3] and sys.argv[3] not in fields[3]:
+        print("bad line 에 %r 이 그대로 들지 않았다: %r" % (sys.argv[3], fields[3][:300])); sys.exit()
+    lines.append(fields[3])
+if sorted(lines) != sorted(expected):
+    print("bad 스트림 %d 항목과 표준 오류의 보고 %d 개가 맞지 않는다 — 스트림 %r · 표준 오류에서 기대한 것 %r" % (len(lines), len(expected), lines[:3], expected[:3])); sys.exit()
+print("ok %d" % len(lines))
+PYTHON
+}
+# 넣기 프로세스(args 가 `[timeout <수> ]redis-cli -h redis XADD` 로 시작) — 곁 서비스의 셸들도 args 에 스크립트 전체를 실어 그 글자가 들므로 앞에서부터 맞춘다
+push_process='^(timeout [0-9]+ )?redis-cli -h redis XADD'
+stream_checks() {
+	echo "== 실패 줄의 로그 스트림(logs) — 주기 \$$interval_variable=$short_interval"
+	if [ "${#rewriters[@]}" != "1" ]; then fail "L0 곁 서비스가 정확히 하나가 아니라 실행 검사를 할 수 없다(${#rewriters[@]} 개)"; return; fi
+	local rewriter_command rewriter_entrypoint rewriter_environment restart_policy rewriter_image
+	load_rewriter
+	local network="$prefix-stream-network" redis="$prefix-stream-redis" rewriter="$prefix-stream-rewriter" verdict attempt
+	docker network create "$network" >/dev/null
+	docker run -d --name "$redis" --network "$network" --network-alias redis "$image" "${launch_command[@]}" >/dev/null && wait_ping "$redis" \
+		|| { fail "L0 준비 실패 — 이름 redis 로 닿는 Redis 가 뜨지 않았다"; return; }
+
+	# L1 주기가 잘못되면(BAD-INTERVAL) 표준 오류의 그 줄이 그대로 스트림에 한 항목으로 들어간다
+	local bad="$prefix-stream-bad" bad_lines
+	rewriter_run "$bad" "$network" "$interval_variable=abc" || fail "L1 준비 실패"
+	wait_report_line "$bad" BAD-INTERVAL 0 5
+	wait_stream_length "$redis" 1 7
+	bad_lines="$(report_lines "$bad" BAD-INTERVAL)"; verdict="$(stream_verdict "$redis" "$bad")"
+	measure "주기 'abc' 의 BAD-INTERVAL" "표준 오류의 줄 $bad_lines · 스트림 $(redis_in "$redis" XLEN logs) 항목 · $verdict"
+	if [ "$bad_lines" != "1" ]; then fail "L1 대조 실패 — 주기 'abc' 에 표준 오류의 BAD-INTERVAL 줄이 $bad_lines 개다"
+	elif [ "$verdict" = "ok 1" ]; then pass "L1 BAD-INTERVAL 줄과 같은 글이 스트림 logs 에 한 항목(level error · line '-:redis-aof-rewrite:<그 줄>')으로 들어간다"
+	else fail "L1 BAD-INTERVAL 줄이 스트림에 계약의 꼴로 들어가지 않는다: $verdict"; fi
+	docker rm -f -v "$bad" >/dev/null 2>&1; redis_in "$redis" DEL logs >/dev/null
+
+	# L5 글에 따옴표 · 줄바꿈 · 명령 치환의 글자가 들어도 한 항목으로, 글자 그대로(줄바꿈만 빈칸으로) 들어간다
+	local quoted="$prefix-stream-quoted" quoted_value=$'a\'b"c\nd $(echo injected)' quoted_lines
+	rewriter_run "$quoted" "$network" "$interval_variable=$quoted_value" || fail "L5 준비 실패"
+	wait_report_line "$quoted" BAD-INTERVAL 0 5
+	wait_stream_length "$redis" 1 7
+	quoted_lines="$(report_lines "$quoted" BAD-INTERVAL)"; verdict="$(stream_verdict "$redis" "$quoted" "REDIS_AOF_REWRITE_INTERVAL_SECONDS='a'b\"c d \$(echo injected)'")"
+	measure "따옴표 · 줄바꿈이 든 주기의 BAD-INTERVAL" "표준 오류의 보고 $quoted_lines · 스트림 $(redis_in "$redis" XLEN logs) 항목 · $verdict"
+	if [ "$quoted_lines" != "1" ]; then fail "L5 대조 실패 — 따옴표 · 줄바꿈이 든 주기에 표준 오류의 BAD-INTERVAL 줄이 $quoted_lines 개다"
+	elif [ "$verdict" = "ok 1" ]; then pass "L5 글에 따옴표 · 줄바꿈이 들어도 스트림에 한 항목으로 글자 그대로(줄바꿈은 빈칸) 들어간다"
+	else fail "L5 따옴표 · 줄바꿈이 든 글이 스트림에 한 항목으로 그대로 들어가지 않는다: $verdict"; fi
+	docker rm -f -v "$quoted" >/dev/null 2>&1; redis_in "$redis" DEL logs >/dev/null
+
+	# L2 다시 쓰기가 성공한 차례는 스트림에 넣지 않는다 — 두 번 넘게 성공한 뒤에도 logs 가 없다
+	rewriter_run "$rewriter" "$network" "$floor_variable=1" || { fail "L2 준비 실패 — 곁 서비스가 뜨지 않았다"; return; }
+	local succeeded=0 started_at; started_at=$(date +%s)
+	while [ "$succeeded" -lt 2 ] && [ $(( $(date +%s) - started_at )) -lt $((short_interval * 3 + 4)) ]; do
+		succeeded="$(docker logs "$rewriter" 2>/dev/null | grep -c 'rewriting started')"; sleep 0.3
+	done
+	sleep 1
+	local success_length; success_length="$(redis_in "$redis" XLEN logs)"
+	measure "성공한 차례" "다시 쓰기 시작 $succeeded 번 · 스트림 $success_length 항목 · 표준 오류 $(stderr_of "$rewriter" | grep -c .) 줄"
+	if [ "$succeeded" -lt 2 ]; then fail "L2 대조 실패 — 곁 서비스의 다시 쓰기가 두 번 성공하지 않았다($succeeded)"
+	elif [ "$success_length" = "0" ]; then pass "L2 다시 쓰기가 성공한 차례($succeeded 번)는 스트림에 넣지 않는다"
+	else fail "L2 다시 쓰기가 성공했는데 스트림에 $success_length 항목이 들어갔다: $(redis_in "$redis" --json XRANGE logs - + | head -c 300)"; fi
+
+	# L3 이미 도는 다시 쓰기에 부딪힌 차례(already in progress)도 넣지 않는다 — 이 검사가 직접 느린 다시 쓰기(키 12 × 1초)를 시킨다
+	local key collisions reply=""; for key in $(seq 1 12); do redis_in "$redis" SET "slow:$key" value >/dev/null; done
+	# 곁 서비스의 차례가 막 지난 때(다시 쓰기를 시작해 끝남 — 다음 차례까지 약 한 주기)에 시킨다 — 그 사이 곁 서비스가 느린 다시 쓰기를 시키지 않게.
+	# 느리게 하는 설정은 fork 때의 것만 자식이 쓴다 — 시킨 바로 뒤 되돌려 곁 서비스의 다음 다시 쓰기는 빠르다(MULTI 안의 BGREWRITEAOF 는 fork 를 미루므로 쓰지 않는다)
+	for attempt in 1 2 3 4 5; do
+		local turns; turns="$(docker logs "$rewriter" 2>/dev/null | grep -c 'rewriting started')"; started_at=$(date +%s)
+		while [ "$(docker logs "$rewriter" 2>/dev/null | grep -c 'rewriting started')" -le "$turns" ] && [ $(( $(date +%s) - started_at )) -lt $((short_interval * 2 + 2)) ]; do sleep 0.1; done
+		wait_rewrite_done "$redis"
+		reply="$(printf 'CONFIG SET rdb-key-save-delay 1000000\nBGREWRITEAOF\nCONFIG SET rdb-key-save-delay 0\n' | docker exec -i "$redis" redis-cli 2>&1)"
+		[[ "$reply" == *started* ]] && break
+		redis_in "$redis" CONFIG SET rdb-key-save-delay 0 >/dev/null
+	done
+	collisions="$(docker logs "$rewriter" 2>/dev/null | grep -c 'already in progress')"
+	wait_rewrite_done "$redis"
+	collisions=$(( $(docker logs "$rewriter" 2>/dev/null | grep -c 'already in progress') - collisions ))
+	sleep 1
+	local collision_length; collision_length="$(redis_in "$redis" XLEN logs)"
+	measure "already in progress 의 차례" "부딪힌 차례 $collisions 번 · 스트림 $collision_length 항목 · 표준 오류 $(stderr_of "$rewriter" | grep -c .) 줄"
+	if [[ "$reply" != *started* ]] || [ "$collisions" -lt 1 ]; then fail "L3 대조 실패 — 느린 다시 쓰기에 곁 서비스의 차례가 부딪히지 않았다(시킨 응답 $(tr '\n' ' ' <<<"$reply") · 부딪힘 $collisions)"
+	elif [ "$collision_length" = "0" ]; then pass "L3 이미 도는 다시 쓰기에 부딪힌 차례(already in progress $collisions 번)는 스트림에 넣지 않는다"
+	else fail "L3 already in progress 의 차례에 스트림에 $collision_length 항목이 들어갔다"; fi
+
+	# L4 곁 서비스가 시킨 다시 쓰기가 한 주기 안에 끝나지 않으면(rewrite-timeout) 그 줄이 그대로 스트림에 들어간다
+	redis_in "$redis" DEL logs >/dev/null
+	redis_in "$redis" CONFIG SET rdb-key-save-delay 1000000 >/dev/null
+	local timeout_seen=no; wait_report_line "$rewriter" 'FAILED rewrite-timeout' 0 $((short_interval * 3 + 4)) && timeout_seen=yes
+	redis_in "$redis" CONFIG SET rdb-key-save-delay 0 >/dev/null
+	wait_stream_length "$redis" 1 7
+	verdict="$(stream_verdict "$redis" "$rewriter")"
+	measure "rewrite-timeout" "표준 오류의 줄 $(report_lines "$rewriter" 'FAILED rewrite-timeout') · 스트림 $(redis_in "$redis" XLEN logs) 항목 · $verdict"
+	if [ "$timeout_seen" != yes ]; then fail "L4 대조 실패 — 느린 다시 쓰기에 곁 서비스가 rewrite-timeout 줄을 남기지 않았다"
+	elif [[ "$verdict" == "ok "* ]] && [ "${verdict#ok }" -ge 1 ]; then pass "L4 FAILED rewrite-timeout 줄과 같은 글이 스트림에 계약의 꼴로 들어간다($verdict)"
+	else fail "L4 FAILED rewrite-timeout 줄이 스트림에 계약의 꼴로 들어가지 않는다: $verdict"; fi
+	wait_rewrite_done "$redis"
+
+	# L7 시킨 다시 쓰기를 기다리는 사이 Redis 가 멈추면(rewrite-unknown — 넣기도 닿지 못한다) 표준 오류의 줄은 남고, 되풀이는 이어지며, SIGTERM 에 곧 끝난다.
+	#     Redis 를 이름 redis 로 닿되 6379 를 듣지 않는 컨테이너로 바꾼다(곧바로 거절 — 이름 풀이의 매달림은 L6 에서 본다)
+	local standin="$prefix-stream-standin" slow_started=no refused_before refused_after unknown_seen=no state timeouts_before timeouts_after
+	timeouts_before="$(report_lines "$rewriter" 'FAILED rewrite-timeout')"
+	redis_in "$redis" CONFIG SET rdb-key-save-delay 1000000 >/dev/null
+	for attempt in $(seq 1 $(( (short_interval * 2 + 2) * 10 ))); do
+		[ "$(info_field "$redis" persistence aof_rewrite_in_progress)" = "1" ] && { slow_started=yes; break; }
+		sleep 0.1
+	done
+	docker run -d --name "$standin" --network "$network" --network-alias redis "$image" sleep 600 >/dev/null
+	docker rm -f -v "$redis" >/dev/null
+	wait_report_line "$rewriter" 'FAILED rewrite-unknown' 0 $((short_interval + 4)) && unknown_seen=yes
+	refused_before="$(docker logs "$rewriter" 2>/dev/null | grep -c 'Could not connect to Redis')"
+	sleep $((short_interval * 2 + 1))
+	refused_after="$(docker logs "$rewriter" 2>/dev/null | grep -c 'Could not connect to Redis')"
+	state="$(container_state "$rewriter")"; timeouts_after="$(report_lines "$rewriter" 'FAILED rewrite-timeout')"
+	local unknown_line; unknown_line="$(stderr_of "$rewriter" | grep '^redis-aof-rewrite: FAILED rewrite-unknown' | head -1)"
+	local stop_started stop_ms stop_code
+	stop_started=$(date +%s%N); docker stop -t 10 "$rewriter" >/dev/null; stop_ms=$(( ($(date +%s%N) - stop_started) / 1000000 ))
+	stop_code="$(docker inspect -f '{{.State.ExitCode}}' "$rewriter")"
+	measure "다시 쓰기를 기다리는 사이 Redis 가 멈출 때" "느린 다시 쓰기 시작=$slow_started · rewrite-unknown 줄: ${unknown_line:-없음} · 그 뒤 닿지 못한 차례 $refused_before → $refused_after · $state · docker stop ${stop_ms}ms 종료 코드 $stop_code · rewrite-timeout 줄 $(report_lines "$rewriter" 'FAILED rewrite-timeout')"
+	# 대조 — 곁 서비스가 시킨 느린 다시 쓰기가 시작됐고, 그 결과를 기다리는 한 주기가 다하기(rewrite-timeout) 전에 Redis 를 멈췄다
+	if [ "$slow_started" != yes ] || [ "$timeouts_after" != "$timeouts_before" ]; then fail "L7 대조 실패 — 시킨 다시 쓰기를 기다리는 사이에 Redis 를 멈춘 꼴을 만들지 못했다(느린 다시 쓰기 $slow_started · rewrite-timeout 줄 $timeouts_before → $timeouts_after)"
+	elif [ "$unknown_line" = "redis-aof-rewrite: FAILED rewrite-unknown — Redis 에서 다시 쓰기의 결과를 읽지 못했다. 지운 방문의 원문이 디스크에 남아 있을 수 있다" ] \
+		&& [ "$refused_after" -gt "$refused_before" ] && [ "$state" = "running restarts=0" ] && [ "$stop_ms" -lt 3000 ] && [ "$stop_code" = "0" ]; then
+		pass "L7 Redis 가 멈춰 넣기가 실패해도 표준 오류의 rewrite-unknown 줄은 그대로 남고, 되풀이가 이어지며($refused_before → $refused_after 차례), SIGTERM 에 곧 끝난다(${stop_ms}ms)"
+	else fail "L7 Redis 가 멈춘 뒤 표준 오류의 줄 · 되풀이($refused_before → $refused_after) · 곁 컨테이너($state) · SIGTERM(${stop_ms}ms · 종료 코드 $stop_code) 가운데 무엇이 그대로가 아니다"; fi
+	docker rm -f -v "$rewriter" "$standin" >/dev/null 2>&1
+
+	# L6 이름 redis 가 없는 네트워크(이름 풀이에 매달림 — 이 호스트에서 약 20초)에서 BAD-INTERVAL: 넣기가 매달린 동안에도 표준 오류의 줄은 남고
+	#     되풀이(sleep 1800)로 넘어가며, SIGTERM 에 곧 끝난다 — 넣기를 기다리지 않는다
+	local unreached="$prefix-stream-unreached" hung=no looping=no both=no
+	rewriter_run "$unreached" "$network" "$interval_variable=abc" || fail "L6 준비 실패"
+	for attempt in $(seq 1 40); do
+		local processes; processes="$(docker exec "$unreached" ps -o args 2>/dev/null)"
+		grep -qE "$push_process" <<<"$processes" && hung=yes
+		grep -qx 'sleep 1800' <<<"$processes" && looping=yes
+		grep -qE "$push_process" <<<"$processes" && grep -qx 'sleep 1800' <<<"$processes" && { both=yes; break; }
+		sleep 0.1
+	done
+	local unreached_lines; unreached_lines="$(report_lines "$unreached" BAD-INTERVAL)"
+	stop_started=$(date +%s%N); docker stop -t 10 "$unreached" >/dev/null; stop_ms=$(( ($(date +%s%N) - stop_started) / 1000000 ))
+	stop_code="$(docker inspect -f '{{.State.ExitCode}}' "$unreached")"
+	measure "Redis 에 닿지 못하는 동안의 BAD-INTERVAL" "넣기가 매달림=$hung · 되풀이(sleep 1800)=$looping · 함께=$both · 표준 오류의 BAD-INTERVAL 줄 $unreached_lines · docker stop ${stop_ms}ms 종료 코드 $stop_code"
+	if [ "$hung" != yes ]; then fail "L6 대조 실패 — Redis 에 닿지 못하는 넣기가 매달린 꼴을 만들지 못했다(이 환경의 이름 풀이가 빨리 실패한다)"
+	elif [ "$both" = yes ] && [ "$unreached_lines" = "1" ] && [ "$stop_ms" -lt 3000 ] && [ "$stop_code" = "0" ]; then
+		pass "L6 넣기가 Redis 에 닿지 못해 매달린 동안에도 표준 오류의 줄은 남고 되풀이로 넘어가며 SIGTERM 에 곧 끝난다(${stop_ms}ms · 종료 코드 0)"
+	else fail "L6 넣기가 매달린 동안 되풀이로 넘어가지 않거나(함께=$both) 표준 오류의 줄이 $unreached_lines 개이거나 SIGTERM 에 곧 끝나지 않는다(${stop_ms}ms · 종료 코드 $stop_code)"; fi
+	docker rm -f -v "$unreached" >/dev/null 2>&1
+
+	# L8 다시 쓰기만 실패하고 Redis 는 쓰기를 받을 때(작은 tmpfs 를 반쯤 채워 다시 쓰기의 임시 파일만 못 씀 — S7 의 꼴) FAILED rewrite-error 줄이
+	#     스트림에 계약의 꼴로 들어간다. 주기를 8초로 둔다 — 첫 줄 뒤 다음 차례 전에 스트림과 표준 오류를 함께 읽게
+	local full="$prefix-stream-full" errored="$prefix-stream-errored" error_seen=no error_status writable error_lines all_lines
+	if docker run -d --name "$full" --network "$network" --network-alias redis --mount type=tmpfs,destination=/data,tmpfs-size=2600k \
+		"$image" "${launch_command[@]}" --auto-aof-rewrite-percentage 0 >/dev/null && wait_ping "$full"; then
+		docker exec "$full" sh -c 'for i in $(seq 1 14); do redis-cli SET "fill:$i" "$(head -c 75000 /dev/urandom | base64 | tr -d "\n")" >/dev/null; done'
+		rewriter_run "$errored" "$network" "$floor_variable=1" "$interval_variable=8" || fail "L8 준비 실패 — 곁 서비스가 뜨지 않았다"
+		wait_report_line "$errored" 'FAILED rewrite-error' 0 14 && error_seen=yes
+		wait_stream_length "$full" 1 6
+		verdict="$(stream_verdict "$full" "$errored")"
+		error_status="$(info_field "$full" persistence aof_last_bgrewrite_status)"
+		error_lines="$(report_lines "$errored" 'FAILED rewrite-error aof_last_bgrewrite_status=err')"; all_lines="$(report_lines "$errored" '')"
+		writable="$(redis_in "$full" SET writable-probe 1 2>&1)"
+		measure "다시 쓰기만 실패할 때(rewrite-error)" "aof_last_bgrewrite_status=$error_status · 쓰기 '$writable' · 표준 오류의 rewrite-error(status=err) 줄 $error_lines / 보고 $all_lines · 스트림 $(redis_in "$full" XLEN logs) 항목 · $verdict"
+		if [ "$error_status" != "err" ] || [ "$writable" != "OK" ] || [ "$error_seen" != yes ]; then
+			fail "L8 대조 실패 — 다시 쓰기만 실패하고 쓰기는 받는 상태를 만들지 못했다(status $error_status · 쓰기 '$writable' · rewrite-error 줄 $error_seen)"
+		elif [ "$error_lines" -ge 1 ] && [ "$error_lines" = "$all_lines" ] && [ "$verdict" = "ok $error_lines" ]; then
+			pass "L8 FAILED rewrite-error(aof_last_bgrewrite_status=err) 줄과 같은 글이 스트림에 계약의 꼴로 들어간다($verdict)"
+		else fail "L8 FAILED rewrite-error 줄이 스트림에 계약의 꼴로 들어가지 않는다(rewrite-error 줄 $error_lines / 보고 $all_lines): $verdict"; fi
+	else fail "L8 준비 실패 — tmpfs 의 Redis 가 뜨지 않았다"; fi
+	docker rm -f -v "$errored" "$full" >/dev/null 2>&1
+
+	# L9 넣기에는 시간 제한이 있다 — 연결은 받고 답하지 않는 Redis(pause 한 컨테이너: 커널이 연결을 받아 두고 서버는 답하지 않는다)에 BAD-INTERVAL 을
+	#     넣으면 넣기는 5초 남짓 뒤 끝난다(시간 제한이 없으면 남는다). 대조 — 줄이 보인 뒤 1초에 넣기가 아직 매달려 있고, 같은 상대에 대한 PING 이
+	#     2초 동안 답도 거절도 받지 못한다(곧 끝나는 상대가 아니다). 이름 풀이의 매달림(약 20초)은 7초에 남아 있으므로 거짓 통과가 되지 않는다
+	local silent="$prefix-stream-silent" silent_rewriter="$prefix-stream-silent-rewriter" pushing_early=0 pushing_late=unknown probe_output probe_ms line_at
+	if docker run -d --name "$silent" --network "$network" --network-alias redis "$image" "${launch_command[@]}" >/dev/null && wait_ping "$silent" \
+		&& docker pause "$silent" >/dev/null; then
+		rewriter_run "$silent_rewriter" "$network" "$interval_variable=abc" || fail "L9 준비 실패 — 곁 서비스가 뜨지 않았다"
+		wait_report_line "$silent_rewriter" BAD-INTERVAL 0 5; line_at=$(date +%s%N)
+		sleep 1
+		pushing_early="$(docker exec "$silent_rewriter" ps -o args 2>/dev/null | grep -cE "$push_process")"
+		local probe_started=$(date +%s%N)
+		probe_output="$(docker exec "$silent_rewriter" timeout 2 redis-cli -h redis PING 2>&1)"; probe_ms=$(( ($(date +%s%N) - probe_started) / 1000000 ))
+		while [ $(( ($(date +%s%N) - line_at) / 1000000 )) -lt 7000 ]; do sleep 0.2; done
+		pushing_late="$(docker exec "$silent_rewriter" ps -o args 2>/dev/null | grep -cE "$push_process")"
+		measure "답하지 않는 Redis 에 넣기" "줄 뒤 1초의 넣기 프로세스 $pushing_early · 같은 상대에 PING ${probe_ms}ms '$(tr '\n' ' ' <<<"$probe_output")' · 줄 뒤 7초의 넣기 프로세스 $pushing_late"
+		if [ "$pushing_early" -lt 1 ] || [ "$probe_ms" -lt 1900 ] || [ -n "$probe_output" ]; then
+			fail "L9 대조 실패 — 답하지 않는 상대를 만들지 못했다(줄 뒤 1초의 넣기 $pushing_early · PING ${probe_ms}ms '$probe_output')"
+		elif [ "$pushing_late" = "0" ]; then pass "L9 답하지 않는 Redis 에 넣기는 시간 제한으로 끝난다(줄 뒤 7초에 넣기 프로세스 0)"
+		else fail "L9 답하지 않는 Redis 에 넣기가 줄 뒤 7초에도 남아 있다($pushing_late 개 — 시간 제한이 없다)"; fi
+	else fail "L9 준비 실패 — 멈춘 Redis 를 만들지 못했다"; fi
+	docker unpause "$silent" >/dev/null 2>&1
+	docker rm -f -v "$silent_rewriter" "$silent" >/dev/null 2>&1
+	docker network rm "$network" >/dev/null 2>&1
+}
+
 case "$mode" in
 	text) text_checks ;;
-	run) trap cleanup EXIT; run_checks; rewriter_checks ;;
-	all) text_checks; trap cleanup EXIT; run_checks; rewriter_checks ;;
+	run) trap cleanup EXIT; run_checks; rewriter_checks; stream_checks ;;
+	all) text_checks; trap cleanup EXIT; run_checks; rewriter_checks; stream_checks ;;
 	*) echo "쓰임: $0 [text|run|all]" >&2; exit 2 ;;
 esac
 
