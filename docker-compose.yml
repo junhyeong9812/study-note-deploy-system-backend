@@ -157,9 +157,16 @@ services:
       - -c
       - |
         trap 'exit 0' TERM INT
+        # report <글> — 표준 오류에 그 글을 한 줄 남기고, 같은 글을 로그 스트림에도 넣는다(`-:redis-aof-rewrite:<글>` · 수준 error — 관측 서버가 글자 규칙으로 알린다).
+        # 넣기는 뒤에서 5초 제한으로 한다 — Redis 가 없거나 느려도(이름 풀이 약 20초) 되풀이 · SIGTERM 을 붙잡지 않고, 실패는 버린다(표준 오류의 줄은 그대로 남는다).
+        # rewrite-unknown(Redis 에서 결과를 못 읽음)은 대개 Redis 가 죽은 때라 스트림에도 들어가지 못한다 — 그때는 알림 서버의 감시 backend-deps(/api/health/dependencies 의 redis)가 알린다.
+        report() {
+          echo "$$1" >&2
+          timeout 5 redis-cli -h redis XADD logs MAXLEN '~' 10000 '*' level error line "-:redis-aof-rewrite:$$(printf '%s' "$$1" | tr '\r\n' '  ')" >/dev/null 2>&1 &
+        }
         interval="$$REDIS_AOF_REWRITE_INTERVAL_SECONDS"
         if ! { case "$$interval" in ''|*[!0-9]*) false ;; esac && [ "$$interval" -ge "$$REDIS_AOF_REWRITE_MIN_INTERVAL_SECONDS" ]; } 2>/dev/null; then
-          echo "redis-aof-rewrite: BAD-INTERVAL REDIS_AOF_REWRITE_INTERVAL_SECONDS='$$interval' 는 $$REDIS_AOF_REWRITE_MIN_INTERVAL_SECONDS 이상의 정수가 아니다 — 1800초로 돈다" >&2
+          report "redis-aof-rewrite: BAD-INTERVAL REDIS_AOF_REWRITE_INTERVAL_SECONDS='$$interval' 는 $$REDIS_AOF_REWRITE_MIN_INTERVAL_SECONDS 이상의 정수가 아니다 — 1800초로 돈다"
           interval=1800
         fi
         field() { printf '%s\n' "$$info" | sed -n "s/^$$1://p"; }
@@ -172,23 +179,23 @@ services:
           case "$$reply" in
             *started*|*scheduled*) ;;
             *'already in progress'*) continue ;;
-            *) [ "$$reached" = 0 ] && echo "redis-aof-rewrite: FAILED rewrite-error reply='$$(printf '%s' "$$reply" | tr '\r\n' '  ')' — 다시 쓰기를 시작하지 못했다. 지운 방문의 원문이 디스크에 남아 있다(Redis 의 로그를 보라)" >&2
+            *) [ "$$reached" = 0 ] && report "redis-aof-rewrite: FAILED rewrite-error reply='$$(printf '%s' "$$reply" | tr '\r\n' '  ')' — 다시 쓰기를 시작하지 못했다. 지운 방문의 원문이 디스크에 남아 있다(Redis 의 로그를 보라)"
                continue ;;
           esac
           waited=0
           while true; do
             info="$$(redis-cli -h redis INFO persistence 2>/dev/null | tr -d '\r')"
             if [ -z "$$(field aof_rewrite_in_progress)" ]; then
-              echo "redis-aof-rewrite: FAILED rewrite-unknown — Redis 에서 다시 쓰기의 결과를 읽지 못했다. 지운 방문의 원문이 디스크에 남아 있을 수 있다" >&2
+              report "redis-aof-rewrite: FAILED rewrite-unknown — Redis 에서 다시 쓰기의 결과를 읽지 못했다. 지운 방문의 원문이 디스크에 남아 있을 수 있다"
               break
             fi
             # 시킨 것이 끝났다 = 아무것도 돌지 않는다 · 또는 그 뒤의 다시 쓰기가 이미 시작됐다(aof_rewrites 는 시작할 때 는다 — 시키기 전보다 2 이상)
             if [ "$$(field aof_rewrite_in_progress)$$(field aof_rewrite_scheduled)" = 00 ] || { [ -n "$$rewrites" ] && [ "$$(field aof_rewrites)" -ge $$((rewrites + 2)) ]; }; then
-              [ "$$(field aof_last_bgrewrite_status)" = ok ] || echo "redis-aof-rewrite: FAILED rewrite-error aof_last_bgrewrite_status=$$(field aof_last_bgrewrite_status) — 다시 쓰기가 실패했다. 지운 방문의 원문이 디스크에 남아 있다(Redis 의 로그를 보라)" >&2
+              [ "$$(field aof_last_bgrewrite_status)" = ok ] || report "redis-aof-rewrite: FAILED rewrite-error aof_last_bgrewrite_status=$$(field aof_last_bgrewrite_status) — 다시 쓰기가 실패했다. 지운 방문의 원문이 디스크에 남아 있다(Redis 의 로그를 보라)"
               break
             fi
             if [ "$$waited" -ge "$$interval" ]; then
-              echo "redis-aof-rewrite: FAILED rewrite-timeout — 다시 쓰기가 $${interval}초 안에 끝나지 않았다. 끝날 때까지 지운 방문의 원문이 디스크에 남아 있다" >&2
+              report "redis-aof-rewrite: FAILED rewrite-timeout — 다시 쓰기가 $${interval}초 안에 끝나지 않았다. 끝날 때까지 지운 방문의 원문이 디스크에 남아 있다"
               break
             fi
             sleep 1
