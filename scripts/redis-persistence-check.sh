@@ -10,7 +10,7 @@
 # 그 주기는 compose 의 `${REDIS_AOF_REWRITE_INTERVAL_SECONDS:-1800}` 로 정한다(계약) — 이 검사는 그 변수를 몇 초로 주어 compose 를 다시 해석하고,
 # 해석된 곁 서비스의 명령을 그대로 띄운다(30분을 기다리지 않는다). 곁 서비스는 주기의 바닥(REDIS_AOF_REWRITE_MIN_INTERVAL_SECONDS — compose 의 글자 60)
 # 보다 짧은 주기를 받지 않으므로, 이 검사는 짧은 주기로 띄울 때만 그 바닥을 1 로 준다(S8 은 compose 의 바닥 그대로 본다).
-# 곁 서비스의 실패 줄(FAILED … · BAD-INTERVAL)은 로그 스트림 `logs` 에도 들어간다 — T17 · L1~L7 이 그 꼴과, 넣기가 실패해도 되풀이 · 줄 · SIGTERM 이 그대로인지 본다.
+# 곁 서비스의 실패 줄(FAILED … · BAD-INTERVAL)은 로그 스트림 `logs` 에도 들어간다 — T17 · T18 · L1~L9 가 그 꼴과, 넣기가 실패해도 되풀이 · 줄 · SIGTERM 이 그대로인지 본다.
 # redis 의 명령은 뜰 때 /data 의 남은 임시 파일을 지우는 sh 를 앞에 두고 `redis-server …` 를 넘긴다 — 띄울 때는 명령 전체를, 인자의 검사는 `redis-server` 부터 본다.
 #
 # 값은 가짜만 쓴다(주소는 문서용 대역 192.0.2.0/24 · 198.51.100.0/24 · 203.0.113.0/24). 띄운 컨테이너 · 볼륨은 이름에 이 실행의 접미사가 붙고,
@@ -160,6 +160,19 @@ text_checks() {
 	if grep -qE "XADD +logs +MAXLEN +'?~'? +10000 +'?\\*'? +level +error +line " <<<"$default_text"; then
 		pass "T17 곁 서비스가 로그 스트림에 넣는 명령이 'XADD logs MAXLEN ~ 10000 * level error line …' 이다"
 	else fail "T17 곁 서비스에 'XADD logs MAXLEN ~ 10000 * level error line …' 명령이 없다: $(grep -oE 'XADD[^&]*' <<<"$default_text" | head -1)"; fi
+	# 실패 줄(FAILED … · BAD-INTERVAL)을 내는 자리는 모두 report 를 지난다 — echo 로 표준 오류에만 내는 자리가 있으면 그 줄은 스트림에 가지 않는다.
+	# 자리의 수(BAD-INTERVAL · rewrite-error 둘 · rewrite-unknown · rewrite-timeout)도 본다 — 자리가 사라지면 그 실패는 드러나지 않는다
+	local sites marked_sites reported_sites
+	sites="$(list_field "$compose_json" "${rewriters[0]}" command | python3 -c '
+import re, sys
+script = sys.stdin.read().replace("\0", "\n")
+lines = [line.strip() for line in script.split("\n") if not line.strip().startswith("#")]
+marked = [line for line in lines if re.search(r"redis-aof-rewrite: (FAILED|BAD-INTERVAL)", line)]
+reported = [line for line in marked if re.search(r"(^|&& |\|\| )report \"redis-aof-rewrite: (FAILED|BAD-INTERVAL)", line)]
+print(len(marked), len(reported))')"
+	marked_sites="${sites% *}"; reported_sites="${sites#* }"
+	if [ "$marked_sites" = "5" ] && [ "$reported_sites" = "5" ]; then pass "T18 실패 줄(FAILED · BAD-INTERVAL)을 내는 자리 다섯이 모두 report 를 지난다(echo 로 직접 내는 자리 0)"
+	else fail "T18 실패 줄을 내는 자리 $marked_sites 개(기대 5) 가운데 report 를 지나는 것 $reported_sites 개 — 나머지는 스트림에 가지 않는다"; fi
 }
 
 # ============================================================================================================
@@ -169,7 +182,9 @@ cleanup() {
 	for name in "$prefix-redis" "$prefix-fresh" "$prefix-cost" "$prefix-memory-default" "$prefix-memory-one" "$prefix-quiet" "$prefix-corrupt" \
 		"$prefix-killed" "$prefix-rewriter" "$prefix-rewriter-redis" "$prefix-interval-1" "$prefix-interval-2" "$prefix-interval-3" \
 		"$prefix-interval-4" "$prefix-interval-5" "$prefix-interval-6" "$prefix-stop" \
-		"$prefix-stream-redis" "$prefix-stream-standin" "$prefix-stream-rewriter" "$prefix-stream-bad" "$prefix-stream-quoted" "$prefix-stream-unreached"; do
+		"$prefix-stream-redis" "$prefix-stream-standin" "$prefix-stream-rewriter" "$prefix-stream-bad" "$prefix-stream-quoted" "$prefix-stream-unreached" \
+		"$prefix-stream-full" "$prefix-stream-errored" "$prefix-stream-silent" "$prefix-stream-silent-rewriter"; do
+		docker unpause "$name" >/dev/null 2>&1 || true   # 멈춘(pause) 컨테이너 — L9
 		docker rm -f -v "$name" >/dev/null 2>&1 || true
 	done
 	for name in "$data_volume" "$prefix-quiet-data" "$prefix-corrupt-data" "$prefix-permission-data" "$prefix-killed-data" "$prefix-rewriter-data"; do
@@ -822,6 +837,8 @@ if sorted(lines) != sorted(expected):
 print("ok %d" % len(lines))
 PYTHON
 }
+# 넣기 프로세스(args 가 `[timeout <수> ]redis-cli -h redis XADD` 로 시작) — 곁 서비스의 셸들도 args 에 스크립트 전체를 실어 그 글자가 들므로 앞에서부터 맞춘다
+push_process='^(timeout [0-9]+ )?redis-cli -h redis XADD'
 stream_checks() {
 	echo "== 실패 줄의 로그 스트림(logs) — 주기 \$$interval_variable=$short_interval"
 	if [ "${#rewriters[@]}" != "1" ]; then fail "L0 곁 서비스가 정확히 하나가 아니라 실행 검사를 할 수 없다(${#rewriters[@]} 개)"; return; fi
@@ -939,9 +956,9 @@ stream_checks() {
 	rewriter_run "$unreached" "$network" "$interval_variable=abc" || fail "L6 준비 실패"
 	for attempt in $(seq 1 40); do
 		local processes; processes="$(docker exec "$unreached" ps -o args 2>/dev/null)"
-		grep -q 'redis-cli -h redis XADD' <<<"$processes" && hung=yes
+		grep -qE "$push_process" <<<"$processes" && hung=yes
 		grep -qx 'sleep 1800' <<<"$processes" && looping=yes
-		grep -q 'redis-cli -h redis XADD' <<<"$processes" && grep -qx 'sleep 1800' <<<"$processes" && { both=yes; break; }
+		grep -qE "$push_process" <<<"$processes" && grep -qx 'sleep 1800' <<<"$processes" && { both=yes; break; }
 		sleep 0.1
 	done
 	local unreached_lines; unreached_lines="$(report_lines "$unreached" BAD-INTERVAL)"
@@ -953,6 +970,51 @@ stream_checks() {
 		pass "L6 넣기가 Redis 에 닿지 못해 매달린 동안에도 표준 오류의 줄은 남고 되풀이로 넘어가며 SIGTERM 에 곧 끝난다(${stop_ms}ms · 종료 코드 0)"
 	else fail "L6 넣기가 매달린 동안 되풀이로 넘어가지 않거나(함께=$both) 표준 오류의 줄이 $unreached_lines 개이거나 SIGTERM 에 곧 끝나지 않는다(${stop_ms}ms · 종료 코드 $stop_code)"; fi
 	docker rm -f -v "$unreached" >/dev/null 2>&1
+
+	# L8 다시 쓰기만 실패하고 Redis 는 쓰기를 받을 때(작은 tmpfs 를 반쯤 채워 다시 쓰기의 임시 파일만 못 씀 — S7 의 꼴) FAILED rewrite-error 줄이
+	#     스트림에 계약의 꼴로 들어간다. 주기를 8초로 둔다 — 첫 줄 뒤 다음 차례 전에 스트림과 표준 오류를 함께 읽게
+	local full="$prefix-stream-full" errored="$prefix-stream-errored" error_seen=no error_status writable error_lines all_lines
+	if docker run -d --name "$full" --network "$network" --network-alias redis --mount type=tmpfs,destination=/data,tmpfs-size=2600k \
+		"$image" "${launch_command[@]}" --auto-aof-rewrite-percentage 0 >/dev/null && wait_ping "$full"; then
+		docker exec "$full" sh -c 'for i in $(seq 1 14); do redis-cli SET "fill:$i" "$(head -c 75000 /dev/urandom | base64 | tr -d "\n")" >/dev/null; done'
+		rewriter_run "$errored" "$network" "$floor_variable=1" "$interval_variable=8" || fail "L8 준비 실패 — 곁 서비스가 뜨지 않았다"
+		wait_report_line "$errored" 'FAILED rewrite-error' 0 14 && error_seen=yes
+		wait_stream_length "$full" 1 6
+		verdict="$(stream_verdict "$full" "$errored")"
+		error_status="$(info_field "$full" persistence aof_last_bgrewrite_status)"
+		error_lines="$(report_lines "$errored" 'FAILED rewrite-error aof_last_bgrewrite_status=err')"; all_lines="$(report_lines "$errored" '')"
+		writable="$(redis_in "$full" SET writable-probe 1 2>&1)"
+		measure "다시 쓰기만 실패할 때(rewrite-error)" "aof_last_bgrewrite_status=$error_status · 쓰기 '$writable' · 표준 오류의 rewrite-error(status=err) 줄 $error_lines / 보고 $all_lines · 스트림 $(redis_in "$full" XLEN logs) 항목 · $verdict"
+		if [ "$error_status" != "err" ] || [ "$writable" != "OK" ] || [ "$error_seen" != yes ]; then
+			fail "L8 대조 실패 — 다시 쓰기만 실패하고 쓰기는 받는 상태를 만들지 못했다(status $error_status · 쓰기 '$writable' · rewrite-error 줄 $error_seen)"
+		elif [ "$error_lines" -ge 1 ] && [ "$error_lines" = "$all_lines" ] && [ "$verdict" = "ok $error_lines" ]; then
+			pass "L8 FAILED rewrite-error(aof_last_bgrewrite_status=err) 줄과 같은 글이 스트림에 계약의 꼴로 들어간다($verdict)"
+		else fail "L8 FAILED rewrite-error 줄이 스트림에 계약의 꼴로 들어가지 않는다(rewrite-error 줄 $error_lines / 보고 $all_lines): $verdict"; fi
+	else fail "L8 준비 실패 — tmpfs 의 Redis 가 뜨지 않았다"; fi
+	docker rm -f -v "$errored" "$full" >/dev/null 2>&1
+
+	# L9 넣기에는 시간 제한이 있다 — 연결은 받고 답하지 않는 Redis(pause 한 컨테이너: 커널이 연결을 받아 두고 서버는 답하지 않는다)에 BAD-INTERVAL 을
+	#     넣으면 넣기는 5초 남짓 뒤 끝난다(시간 제한이 없으면 남는다). 대조 — 줄이 보인 뒤 1초에 넣기가 아직 매달려 있고, 같은 상대에 대한 PING 이
+	#     2초 동안 답도 거절도 받지 못한다(곧 끝나는 상대가 아니다). 이름 풀이의 매달림(약 20초)은 7초에 남아 있으므로 거짓 통과가 되지 않는다
+	local silent="$prefix-stream-silent" silent_rewriter="$prefix-stream-silent-rewriter" pushing_early=0 pushing_late=unknown probe_output probe_ms line_at
+	if docker run -d --name "$silent" --network "$network" --network-alias redis "$image" "${launch_command[@]}" >/dev/null && wait_ping "$silent" \
+		&& docker pause "$silent" >/dev/null; then
+		rewriter_run "$silent_rewriter" "$network" "$interval_variable=abc" || fail "L9 준비 실패 — 곁 서비스가 뜨지 않았다"
+		wait_report_line "$silent_rewriter" BAD-INTERVAL 0 5; line_at=$(date +%s%N)
+		sleep 1
+		pushing_early="$(docker exec "$silent_rewriter" ps -o args 2>/dev/null | grep -cE "$push_process")"
+		local probe_started=$(date +%s%N)
+		probe_output="$(docker exec "$silent_rewriter" timeout 2 redis-cli -h redis PING 2>&1)"; probe_ms=$(( ($(date +%s%N) - probe_started) / 1000000 ))
+		while [ $(( ($(date +%s%N) - line_at) / 1000000 )) -lt 7000 ]; do sleep 0.2; done
+		pushing_late="$(docker exec "$silent_rewriter" ps -o args 2>/dev/null | grep -cE "$push_process")"
+		measure "답하지 않는 Redis 에 넣기" "줄 뒤 1초의 넣기 프로세스 $pushing_early · 같은 상대에 PING ${probe_ms}ms '$(tr '\n' ' ' <<<"$probe_output")' · 줄 뒤 7초의 넣기 프로세스 $pushing_late"
+		if [ "$pushing_early" -lt 1 ] || [ "$probe_ms" -lt 1900 ] || [ -n "$probe_output" ]; then
+			fail "L9 대조 실패 — 답하지 않는 상대를 만들지 못했다(줄 뒤 1초의 넣기 $pushing_early · PING ${probe_ms}ms '$probe_output')"
+		elif [ "$pushing_late" = "0" ]; then pass "L9 답하지 않는 Redis 에 넣기는 시간 제한으로 끝난다(줄 뒤 7초에 넣기 프로세스 0)"
+		else fail "L9 답하지 않는 Redis 에 넣기가 줄 뒤 7초에도 남아 있다($pushing_late 개 — 시간 제한이 없다)"; fi
+	else fail "L9 준비 실패 — 멈춘 Redis 를 만들지 못했다"; fi
+	docker unpause "$silent" >/dev/null 2>&1
+	docker rm -f -v "$silent_rewriter" "$silent" >/dev/null 2>&1
 	docker network rm "$network" >/dev/null 2>&1
 }
 
