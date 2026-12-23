@@ -45,7 +45,7 @@ data class LearningPlan(
         const val RESOURCE = "learning-paths.json"
         /** 뿌리 · 갈래를 적지 않은 묶음의 값 */
         const val CS = "cs"
-        /** 받는 갈래 — front 가 갈래마다 제목을 둔다 */
+        /** 받는 갈래 — front 가 갈래마다 제목을 둔다. 갈래의 이름은 뿌리 폴더의 이름이라 묶음의 `paths` 가 받는 뿌리도 이 목록이다 */
         val SECTIONS = setOf("cs", "languages", "history", "playground")
         /** 영역 · 뿌리 폴더의 이름 */
         private val AREA_NAME = Regex("[a-z0-9][a-z0-9-]{0,99}")
@@ -104,14 +104,17 @@ data class LearningPlan(
             return LearningPlan(groups, bundles, orders, bundleOrders)
         }
 
-        /** 묶음의 경로 목록 `[{"path": "<뿌리>/<영역>", "title"?}]` — 마디가 둘이 아니거나 폴더 이름의 꼴이 틀리면 실패 */
+        /** 묶음의 경로 목록 `[{"path": "<뿌리>/<영역>", "title"?}]` — 빈 목록 · 마디가 둘이 아니거나 폴더 이름의 꼴이 틀린 경로 · [SECTIONS] 에 없는 뿌리 · 빈 이름이면 실패 */
         private fun readPaths(group: Map<String, Any?>, groupWhere: String): List<PlanPath> =
-            listAt(group, "paths", groupWhere).mapIndexed { index, item ->
+            listAt(group, "paths", groupWhere).also { require(it.isNotEmpty()) { "$groupWhere.paths 가 비었다(묶음 ${group["id"]})" } }.mapIndexed { index, item ->
                 val where = "$groupWhere.paths[$index]"
                 val entry = objectAt(item, where, PATH_FIELDS)
                 val folders = stringAt(entry, "path", where).split("/")
                 require(folders.size == 2 && folders.all(AREA_NAME::matches)) { "$where.path 의 꼴이 틀렸다(<뿌리>/<영역>): ${entry["path"]}" }
-                PlanPath(folders[0], folders[1], if ("title" in entry) stringAt(entry, "title", where) else null)
+                require(folders[0] in SECTIONS) { "$where.path 의 뿌리를 모른다($SECTIONS 가운데 하나): ${entry["path"]}" }
+                val title = if ("title" in entry) stringAt(entry, "title", where) else null
+                require(title == null || title.isNotBlank()) { "$where.title 이 비었다" }
+                PlanPath(folders[0], folders[1], title)
             }
 
         /** 차례의 목록 `[{"path", "<names>": [...]}]` → 경로 id → 이름들. 같은 경로가 둘 · 한 목록 안의 같은 이름 · 설정에 없는 경로 · 이름의 꼴이면 실패 */
