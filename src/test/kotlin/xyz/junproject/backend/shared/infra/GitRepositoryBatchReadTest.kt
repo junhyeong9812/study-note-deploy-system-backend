@@ -10,6 +10,8 @@ import java.io.FileNotFoundException
 import java.nio.file.Path
 import java.time.Duration
 import java.util.concurrent.TimeUnit
+import java.util.zip.DeflaterOutputStream
+import java.util.zip.InflaterInputStream
 
 /**
  * 글 여럿을 한 번에 읽기(`readFilesAt` — `git cat-file --batch`). 넘긴 글은 [GitRepository.readFileAt] 과 글자까지 같고, 넘기지 않은 경로는 하나씩 읽게 둔다.
@@ -48,7 +50,8 @@ class GitRepositoryBatchReadTest {
     private fun GitRepository.received(sha: String, paths: List<String>): List<Pair<String, String>> =
         mutableListOf<Pair<String, String>>().also { received -> readFilesAt(sha, paths) { path, content -> received += path to content } }
 
-    private fun repository(gitCommand: String = "git", requestTimeout: Duration = Duration.ofSeconds(30)) = GitRepository(repoDir, gitCommand, requestTimeout)
+    private fun repository(gitCommand: String = "git", requestTimeout: Duration = Duration.ofSeconds(30), batchTimeout: Duration = GitRepository.BATCH_TIMEOUT) =
+        GitRepository(repoDir, gitCommand, requestTimeout, batchTimeout = batchTimeout)
 
     @Test
     fun `넘긴 글은 하나씩 읽은 글과 글자까지 같고 물은 차례대로다`() {
@@ -100,6 +103,20 @@ class GitRepositoryBatchReadTest {
             repository().readFilesAt(sha, List(4_000) { path }) { _, received -> if (received == content) count++ }
         }
         assertEquals(4_000, count)
+    }
+
+    @Test
+    fun `내용이 머리의 크기보다 짧은 객체는 git 이 0 으로 끝나도 잘린 글로 넘기지 않고 장애다`() {
+        val sha = commit(mapOf("cs/a.md" to "A\n".toByteArray(), "cs/b.md" to "글의 한 줄\n".repeat(50).toByteArray(), "cs/z.md" to "Z\n".toByteArray()))
+        val blob = realGit("rev-parse", "$sha:cs/b.md")
+        val objectFile = File(repoDir, ".git/objects/${blob.take(2)}/${blob.drop(2)}")
+        val whole = InflaterInputStream(objectFile.inputStream()).use { it.readAllBytes() }
+        assertTrue(objectFile.delete(), "준비: 객체 파일을 지우지 못했다")
+        DeflaterOutputStream(objectFile.outputStream()).use { it.write(whole, 0, whole.size / 2) }
+
+        val received = mutableListOf<String>()
+        assertThrows(IllegalStateException::class.java) { repository().readFilesAt(sha, listOf("cs/a.md", "cs/b.md", "cs/z.md")) { path, _ -> received += path } }
+        assertEquals(listOf("cs/a.md"), received)
     }
 
     // ── 가짜 git ──
@@ -156,7 +173,7 @@ class GitRepositoryBatchReadTest {
     @Test
     fun `다음 글이 시간 제한 안에 오지 않으면 종료 신호를 무시하는 git 도 끊고 장애다`() {
         val failure = failureOf("trap '' TERM; printf '$fakeSha blob 1\\nA\\n'; while :; do sleep 0.1; done", timeout = Duration.ofSeconds(2))
-        assertTrue(failure is IllegalStateException && failure.message!!.contains("timeout"), failure.toString())
+        assertTrue(failure is IllegalStateException && failure.message!!.contains("git timeout(2000ms)"), failure.toString())
         assertFalse(failure is FileNotFoundException)
     }
 
@@ -167,6 +184,33 @@ class GitRepositoryBatchReadTest {
         val started = System.nanoTime()
         assertEquals(24, git.received(fakeSha, List(24) { "cs/$it.md" }).size)
         assertTrue(Duration.ofNanos(System.nanoTime() - started) > Duration.ofSeconds(5), "준비: 합이 글 하나의 제한을 넘지 않았다")
+    }
+
+    @Test
+    fun `글마다 제한 안에 답해도 모두 합쳐 전체의 상한을 넘으면 끊고 장애다`() {
+        // 0.1초마다 답 하나 · 글 하나의 제한 30초 · 물은 것 1,000개(다 읽으면 100초) · 전체의 상한 3초
+        val git = repository(fakeGit("while :; do printf '$fakeSha blob 1\\nA\\n'; sleep 0.1; done"), batchTimeout = Duration.ofSeconds(3))
+        val failure = assertTimeoutPreemptively(Duration.ofSeconds(60), ThrowingSupplier {
+            assertThrows(IllegalStateException::class.java) { git.readFilesAt(fakeSha, List(1_000) { "cs/$it.md" }) { _, _ -> } }
+        })
+        assertTrue(failure.message!!.contains("git timeout(전체 3000ms)"), failure.toString())
+        assertNoneLeft()
+    }
+
+    @Test
+    fun `전체의 기본 상한은 60초다`() {
+        assertEquals(Duration.ofSeconds(60), GitRepository.BATCH_TIMEOUT)
+    }
+
+    @Test
+    fun `받은 글을 쓰는 시간은 글 하나의 제한에 들지 않는다`() {
+        val git = repository(fakeGit("printf '$fakeSha blob 1\\nA\\n$fakeSha blob 1\\nB\\n'"), Duration.ofSeconds(5))
+        val received = mutableListOf<String>()
+        git.readFilesAt(fakeSha, listOf("cs/a.md", "cs/b.md")) { path, _ ->
+            if (received.isEmpty()) Thread.sleep(7_000)
+            received += path
+        }
+        assertEquals(listOf("cs/a.md", "cs/b.md"), received)
     }
 
     @Test
