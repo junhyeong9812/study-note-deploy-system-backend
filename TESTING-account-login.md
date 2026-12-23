@@ -18,7 +18,7 @@
 | `.../progress/engine/AccountEngineRows.kt` | 엔진 시험의 자료 — 줄을 SQL 로 넣기 · 모든 표의 사본 · 잠금을 기다리는 문장 세기 | 설계에서 |
 | `.../progress/engine/AccountMergeRulesEngineTest.kt`(`@Tag("engine")`) | 합치는 규칙 — 단위마다 쓴 시각의 어느 칸이든 · 무작위 자료 열두 벌을 설계의 표로 따로 계산한 기대값과 견줌 | 설계에서 |
 | `.../progress/engine/AccountMergeConcurrencyEngineTest.kt`(`@Tag("engine")`) | 겹침 — 합치기의 네 자리에서 온 쓰기 아홉 가지 · 되돌림 · 지우기 · 1년 정리 · 여러 기기 | 설계에서 |
-| `.../progress/engine/AccountMergeEngineTest.kt`(`@Tag("engine")`) | 합치기 트랜잭션 — 잠금의 차례 · 5,000 + 5,000 줄 | 함께 |
+| `.../progress/engine/AccountMergeEngineTest.kt`(`@Tag("engine")`) | 합치기 트랜잭션 — 잠금의 차례 · 다시 시도에서의 포기 · 익명의 지우기와 겹침(옮김 · 입양) · 받아들인 한계 하나 · 5,000 + 5,000 줄 | 함께 |
 
 ## 불변식 → 지키는 테스트
 
@@ -34,15 +34,15 @@
 | I9 로그아웃 | `AccountFlowEngineTest` T-I9 · `AccountCallbackBoundaryTest` 로그아웃 둘 |
 | I10 세션 고정 | `AccountFlowEngineTest` T-I4b T-I10 |
 | I11 돌아갈 주소 | `AccountCallbackBoundaryTest` 돌아갈 주소 둘 · `LoginStateMarkTest` |
-| I12 꺼짐 | `AccountWiringTest`(다섯 값을 하나씩 비움) · `AccountApiUnchangedTest` 기능이 꺼지면 · `AccountControllerTest` |
+| I12 꺼짐 | `AccountWiringTest`(다섯 값과 `CLAUDE_RUNNER_SECRET` 을 하나씩 비움 · 다섯이 모두 비면 INFO · 일부면 WARN) · `AccountApiUnchangedTest` 기능이 꺼지면 · `AccountControllerTest` |
 | I13 허용 목록에서 빠짐 | `AccountFlowEngineTest` T-I13 T-I12 · `AccountSessionTest` |
 | I14 열쇠와 내용은 그대로 | `AccountMergeRulesEngineTest` 무엇이 어떻게 겹쳐 있든(시도에 매인 다섯 표까지) |
 | I15 담아 두지 않음 | `AccountBed.perform` 이 모든 응답에서 본다 · `Referrer-Policy` 는 콜백의 성공과 실패 모두 |
 | I16 계산은 그대로 | `AccountFlowEngineTest` T-I16(같은 기록을 처음부터 혼자 남긴 방문자의 여덟 화면과 견줌) |
-| I17 내 기록 지우기 | `AccountFlowEngineTest` T-I17 · `AccountMergeEngineTest` 계정의 기록 지우기 |
+| I17 내 기록 지우기 | `AccountFlowEngineTest` T-I17 · `AccountMergeEngineTest` 계정의 기록 지우기 · 익명의 기록 지우기가 옮기는 합치기와 · 입양과 겹치면(지우지 못했으면 503 `not_fully_deleted` · 쿠키 그대로 · 계정의 기록과 새 세션이 남음) |
 | I18 옮기는 표의 목록 | `AccountSessionTest` 방문자에 매인 표는 모두 · `AccountMergeRulesEngineTest`(계정의 것이 아닌 줄 0) |
 | I19 겹친 단위 | `AccountMergeRulesEngineTest` 단위의 어느 줄이 가장 나중이든(165 가지) · 무작위 · `AccountFlowEngineTest` T-I19e |
-| I20 합치는 동안과 뒤의 쓰기 | `AccountMergeConcurrencyEngineTest` 합치는 동안의 쓰기 일곱 · `AccountFlowEngineTest` T-I20a ~ c |
+| I20 합치는 동안과 뒤의 쓰기("저장했다"고 답한 것이 있는지만 본다 — 아래 "받아들인 한계") | `AccountMergeConcurrencyEngineTest` 합치는 동안의 쓰기 일곱 · `AccountFlowEngineTest` T-I20a ~ c |
 | I21 1년 정리 | `AccountFlowEngineTest` T-I21 · `AccountMergeRulesEngineTest` 기록 주인의 마지막 방문 · `AccountMergeEngineTest` 1년 정리 |
 | I22 세션의 수명 | `AccountFlowEngineTest` T-I22 · T-I21 T-I22c · `AccountSessionTest` |
 | I23 잠금의 차례와 상한 | `AccountMergeEngineTest` 계정 줄을 먼저 잠그고 · `AccountMergeConcurrencyEngineTest` 지우기 둘 · 오래 쥔 줄 · `AccountMergeRulesEngineTest` 잠금 3초 · 문장 5초 |
@@ -60,6 +60,13 @@ T-I2c 와 T-front 는 front 저장소의 것이다.
 ## 겹침을 만드는 법
 
 시간을 재지 않는다. 합치기와 지우기는 `ProgressStore` 의 `mergeHook` · `deleteHook`(`AccountTransactionStage`)에서 멈춰 세우고, 원천 차지 직전은 `LoginStatePort` 를 감싸 세우며, 먼저 시작한 쓰기는 커밋하지 않은 트랜잭션으로 만든다. 다음으로 넘어가는 때는 "쓰기가 끝났거나 `pg_stat_activity` 에서 잠금을 기다린다"를 물어 정한다(상한 30초).
+
+## 받아들인 한계
+
+- **합친 결과로 끝난 주제의 보고**: 합친 뒤 비로소 DONE 이 된 주제에는 `study_done` 보고가 생기지 않는다 — `AccountMergeEngineTest` 의 "받아들인 한계 - …" 가 지금의 동작을 고정한다. 합치기도 보고를 넣게 고치면 그 테스트의 0 을 1 로 바꾼다.
+- **404 라고 답한 채점**: 합치기를 기다린 채점은 404 로 답하면서 저장될 수 있다(잃는 것은 없다). `AccountMergeConcurrencyEngineTest` 는 "저장했다고 답했으면 있다"만 단언하므로 이 경우를 고정하지도 막지도 않는다.
+- **합치는 동안(옮김) 옛 쿠키의 퀴즈 답**: `POST /api/quiz/answers` 는 503 이 아니라 200 `saved: false` 다(다른 저장소 장애와 같은 답) — `AccountFlowEngineTest` T-I20a. 읽음 표시는 503 이다.
+- **겹친 지우기 둘**: 같은 익명 방문자의 지우기 둘이 정확히 겹치면 뒤의 것이 503 이다 — 시험하지 않는다.
 
 ## 테스트가 보지 않는 것
 
