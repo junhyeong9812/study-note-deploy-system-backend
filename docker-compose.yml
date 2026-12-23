@@ -8,7 +8,7 @@ x-app: &app
     EMBEDDING_URL: http://embedding:8080
     LLM_URL: ${LLM_URL:?set-in-env}          # .164 wrapper (배포 .env — repo에 IP 금지)
     OWNER_COOKIE_SECRET: ${OWNER_COOKIE_SECRET:-} # 주인 표시 쿠키의 서명 열쇠(어드민과 같은 값) — 비우면 누구도 주인이 아니다
-    # GitHub 로그인 — 다섯 값 가운데 하나라도 비었거나 꼴이 틀리면 로그인 기능이 꺼진다(그 밖은 그대로)
+    # GitHub 로그인 — 아래 다섯 값과 CLAUDE_RUNNER_SECRET(속도 제한이 주소를 해시하는 열쇠의 재료) 가운데 하나라도 비었거나 꼴이 틀리면 로그인 기능이 꺼진다(그 밖은 그대로)
     GITHUB_OAUTH_CLIENT_ID: ${GITHUB_OAUTH_CLIENT_ID:-}
     GITHUB_OAUTH_CLIENT_SECRET: ${GITHUB_OAUTH_CLIENT_SECRET:-}
     GITHUB_OAUTH_REDIRECT_URI: ${GITHUB_OAUTH_REDIRECT_URI:-}
