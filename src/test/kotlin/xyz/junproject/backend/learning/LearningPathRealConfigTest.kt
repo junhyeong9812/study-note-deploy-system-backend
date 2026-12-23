@@ -39,7 +39,16 @@ class LearningPathRealConfigTest {
     }
 
     companion object {
-        val HISTORY_AREAS = listOf("web", "network", "database", "js", "python", "rust", "java", "spring")
+        /** 변천사의 갈래 — 주제끼리 이웃하게(웹 · 망 · 컨테이너 · DB, 언어끼리, java 와 kotlin · spring) */
+        val HISTORY_AREAS = listOf("web", "network", "linux-container", "database", "js", "typescript", "python", "rust", "go", "java", "kotlin", "spring")
+
+        /** 12-23 에 변천사에 더한 갈래 넷의 첫 편 — 글 저장소의 실제 폴더 이름(편마다 post.md 와 학습 파일 셋) */
+        val NEW_HISTORY_FIRST_EDITIONS: Map<String, String> = linkedMapOf(
+            "linux-container" to "01-유닉스에서-리눅스로",
+            "typescript" to "01-탄생-1.0",
+            "go" to "01-탄생-1.0",
+            "kotlin" to "01-탄생-1.0",
+        )
         val PLAYGROUND_AREAS = listOf("css", "javascript", "animation", "python", "java", "rust", "cse")
 
         /** history/java 의 차례 — jdk-1.0 … jdk-1.4 → java-5 … java-26 → 99-그-뒤 */
@@ -78,7 +87,14 @@ class LearningPathRealConfigTest {
     /** 실제 설정 + 글 저장소의 폴더 이름으로 만든 트리 — 트리의 폴더는 이름순(차례를 흩어 두지 않아도 설정의 차례가 이름순과 다르다) */
     private fun mockMvc(): MockMvc {
         notes.head = sha
-        HISTORY_AREAS.filter { it != "java" && it != "spring" }.forEach { area -> put("history/$area/01-a/post.md", "# 편\n") }
+        HISTORY_AREAS.filter { it != "java" && it != "spring" && it !in NEW_HISTORY_FIRST_EDITIONS }.forEach { area -> put("history/$area/01-a/post.md", "# 편\n") }
+        NEW_HISTORY_FIRST_EDITIONS.forEach { (area, edition) ->
+            put("history/$area/$edition/post.md", "# $edition\n")
+            put("history/$area/$edition/1-question.md", QUESTIONS)
+            put("history/$area/$edition/3-answer.md", ANSWERS)
+            put("history/$area/$edition/4-study.md", "# 학습\n")
+            put("history/$area/README.md", "# $area\n")
+        }
         JAVA_ORDER.forEach { name -> put("history/java/$name/post.md", "# $name\n") }
         SPRING_ORDER.forEach { name -> put("history/spring/$name/post.md", "# $name\n") }
         put("history/java/README.md", "# java\n")
@@ -124,7 +140,7 @@ class LearningPathRealConfigTest {
     }
 
     @Test
-    fun `실제 설정의 history 묶음은 변천사이고 병행이며 영역 여덟을 차례대로 둔다`() {
+    fun `실제 설정의 history 묶음은 변천사이고 병행이며 영역 열둘을 차례대로 둔다`() {
         val mvc = mockMvc()
         val groups = groupsOf(data(mvc.perform(MockMvcRequestBuilders.get("/api/learning/paths")).andReturn().response))
         val history = groups.filter { it["section"] == "history" }
@@ -143,6 +159,20 @@ class LearningPathRealConfigTest {
         assertEquals("Playground", playground.single()["title"])
         assertEquals(true, playground.single()["parallel"])
         assertEquals(PLAYGROUND_AREAS.map { "playground/$it" }, pathIdsOf(playground.single()))
+    }
+
+    @Test
+    fun `새 갈래의 첫 편은 quiz 이고 경로의 주제 하나다`() {
+        val mvc = mockMvc()
+        NEW_HISTORY_FIRST_EDITIONS.forEach { (area, edition) ->
+            val path = data(mvc.path("history/$area"))
+            @Suppress("UNCHECKED_CAST")
+            val topics = path["topics"] as List<Map<String, Any?>>
+            assertEquals(listOf("history/$area/$edition"), topics.map { it["topic"] }, "history/$area 의 주제")
+            assertEquals("quiz", topics.single()["kind"], "history/$area 의 첫 편: $topics")
+            assertEquals("not_started", topics.single()["state"], "history/$area 의 첫 편: $topics")
+            assertEquals(1, topics.single()["questions_total"], "history/$area 의 첫 편의 질문 수: $topics")
+        }
     }
 
     @Test
