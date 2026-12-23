@@ -8,15 +8,20 @@ import xyz.junproject.backend.account.usecase.LoginStatePort
 import xyz.junproject.backend.progress.domain.VisitorToken
 import java.time.Clock
 import java.time.Duration
+import java.util.HexFormat
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * 로그인 흐름의 표시를 Redis 에 둔다 — `account-login-state:<state 의 SHA-256>` · `account-login-source:<익명 토큰의 SHA-256>`(값 = GitHub 숫자 id) ·
- * `account-login:<주소>:<분>`. state · 토큰의 원문은 두지 않는다.
- * 어떤 예외도 던지지 않고 [LoginGate.UNAVAILABLE] — 예외의 글은 남기지 않는다(키에 해시 · 주소가 들어 있다)
+ * `account-login:<HMAC-SHA256(addressHashKey, 주소)>:<분>`. state · 토큰 · 주소의 원문은 두지 않는다.
+ * [addressHashKey] 는 방문자 한도의 계수(RedisVisitorQuota)와 같은 열쇠다 — 없으면 그 계수처럼 닫는다(셀 수 없으므로 콜백을 받지 않는다).
+ * 어떤 예외도 던지지 않고 [LoginGate.UNAVAILABLE] — 예외의 글은 남기지 않는다(키에 해시가 들어 있다)
  */
-class LoginStateConsumption(private val redis: StringRedisTemplate, private val clock: Clock) : LoginStatePort {
+class LoginStateConsumption(private val redis: StringRedisTemplate, private val clock: Clock, private val addressHashKey: ByteArray?) : LoginStatePort {
     override fun admit(visitorAddress: String?): LoginGate = gate {
-        val key = "account-login:${visitorAddress ?: UNKNOWN_ADDRESS}:${clock.instant().epochSecond / 60}"
+        val hashKey = addressHashKey ?: return LoginGate.UNAVAILABLE
+        val key = "account-login:${visitorAddress?.let { hashOf(hashKey, it) } ?: UNKNOWN_ADDRESS}:${clock.instant().epochSecond / 60}"
         val count = redis.opsForValue().increment(key) ?: return LoginGate.UNAVAILABLE
         redis.expire(key, COUNTER_LIFETIME)
         count <= CALLBACKS_PER_MINUTE
@@ -37,6 +42,9 @@ class LoginStateConsumption(private val redis: StringRedisTemplate, private val 
     } catch (_: Exception) {
         false
     }
+
+    private fun hashOf(hashKey: ByteArray, address: String): String =
+        HexFormat.of().formatHex(Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(hashKey, "HmacSHA256")); doFinal(address.toByteArray(Charsets.UTF_8)) })
 
     private fun sourceKey(anonymousTokenHash: String) = "account-login-source:$anonymousTokenHash"
 

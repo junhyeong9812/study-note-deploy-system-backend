@@ -12,6 +12,7 @@ import org.springframework.data.redis.core.StringRedisTemplate
 import xyz.junproject.backend.account.infra.LoginStateConsumption
 import xyz.junproject.backend.account.usecase.LoginGate
 import xyz.junproject.backend.progress.domain.VisitorToken
+import xyz.junproject.backend.shared.infra.RedisVisitorQuota
 import java.net.URI
 import java.time.Clock
 import java.time.Duration
@@ -35,7 +36,8 @@ class LoginStateConsumptionEngineTest {
         "BACKEND_TEST_REDIS_URL 이 없다 — scripts/engine-test.sh 로 돌린다"
     }).let { template(it.host, if (it.port > 0) it.port else 6379) }
     private val clock = Clock.fixed(Instant.parse("2026-12-23T01:00:30Z"), ZoneOffset.UTC)
-    private val states = LoginStateConsumption(redis, clock)
+    private val hashKey = RedisVisitorQuota.deriveHashKey("test-runner-secret")
+    private val states = LoginStateConsumption(redis, clock, hashKey)
 
     private fun clear() { redis.keys("account-login*")?.takeIf { it.isNotEmpty() }?.let { redis.delete(it) } }
     @BeforeEach fun clearBefore() = clear()
@@ -63,13 +65,23 @@ class LoginStateConsumptionEngineTest {
         assertEquals(List(10) { LoginGate.PASSED } + LoginGate.REFUSED, List(11) { states.admit("203.0.113.7") })
         assertEquals(LoginGate.PASSED, states.admit(null))
         val minute = clock.instant().epochSecond / 60
-        assertEquals(setOf("account-login:203.0.113.7:$minute", "account-login:unknown:$minute"), redis.keys("account-login*"))
+        val keys = redis.keys("account-login*")!!
+        assertTrue(keys.none { it.contains("203.0.113.7") }, "키에 주소가 글자로 있다: $keys")
+        val addressKey = (keys - "account-login:unknown:$minute").single()
+        assertTrue(Regex("account-login:[0-9a-f]{64}:$minute").matches(addressKey), addressKey)
+        assertEquals(LoginGate.PASSED, states.admit("203.0.113.8"), "다른 주소가 같은 칸을 쓴다")
         assertTrue(redis.getExpire("account-login:unknown:$minute") in 110..120)
     }
 
     @Test
+    fun `주소를 해시할 열쇠가 없으면 세지 않고 닫는다`() {
+        assertEquals(LoginGate.UNAVAILABLE, LoginStateConsumption(redis, clock, null).admit("203.0.113.7"))
+        assertTrue(redis.keys("account-login*").isNullOrEmpty())
+    }
+
+    @Test
     fun `Redis 에 닿지 못하면 던지지 않고 닫는다`() {
-        val unreachable = LoginStateConsumption(template("127.0.0.1", 1), clock)
+        val unreachable = LoginStateConsumption(template("127.0.0.1", 1), clock, hashKey)
         assertEquals(List(3) { LoginGate.UNAVAILABLE }, listOf(unreachable.admit("a"), unreachable.consumeState("s"), unreachable.claimSource("h", 1)))
         assertFalse(unreachable.releaseSource("h", 1))
     }

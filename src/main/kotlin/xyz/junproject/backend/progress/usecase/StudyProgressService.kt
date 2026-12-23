@@ -1,6 +1,5 @@
 package xyz.junproject.backend.progress.usecase
 
-import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.dao.DataAccessException
 import xyz.junproject.backend.progress.domain.Grade
 import xyz.junproject.backend.progress.domain.ReviewSchedule
@@ -149,13 +148,10 @@ class StudyProgressService(
     private val purgeBatchSize: Int = PURGE_BATCH_SIZE,
     /** 보관 삭제 한 실행의 총량 상한(명세 15) */
     private val purgeMaxPerRun: Int = PURGE_MAX_PER_RUN,
-    accountSessions: AccountSessions = AccountSessions.OFF,
+    /** 지금 듣는 계정 세션 — 기본은 로그인 기능 꺼짐 */
+    private val accountSessions: AccountSessions = AccountSessions.OFF,
     private val issueToken: () -> String = { VisitorToken.issue() },
 ) {
-    /** 로그인 설정이 정한 값(`AccountConfiguration`)을 스프링이 넣는다 — 없으면 꺼짐 */
-    @set:Autowired(required = false)
-    var accountSessions: AccountSessions = accountSessions
-
     companion object {
         const val ANSWER_MAX_CHARS = 4_000
         const val DAILY_ATTEMPT_LIMIT = 1_000

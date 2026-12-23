@@ -15,6 +15,7 @@ import xyz.junproject.backend.owner.domain.OwnerMark
 import xyz.junproject.backend.progress.usecase.AccountSessions
 import xyz.junproject.backend.progress.usecase.ProgressRecords
 import xyz.junproject.backend.progress.usecase.StudyProgressService
+import xyz.junproject.backend.shared.infra.RedisVisitorQuota
 import xyz.junproject.backend.shared.infra.RequestLog
 import java.net.URI
 import java.net.URISyntaxException
@@ -22,7 +23,7 @@ import java.time.Clock
 
 /**
  * 로그인 설정을 읽는 한 곳 — 다섯 값 가운데 하나라도 비었거나 꼴이 틀리면 로그인 기능 전체가 꺼지고, 세션 토큰도 모르는 토큰이 된다.
- * 뜰 때 켜졌는지 한 줄을 남긴다 — 꺼졌으면 비었거나 틀린 환경 변수의 이름만(값은 싣지 않는다).
+ * 뜰 때 켜졌는지 한 줄을 남긴다 — 다섯이 모두 비었으면(설정하지 않음) INFO, 일부만 있거나 꼴이 틀리면 WARN 에 그 환경 변수의 이름만(값은 싣지 않는다).
  */
 @Configuration
 class AccountConfiguration(
@@ -31,8 +32,11 @@ class AccountConfiguration(
     @Value("\${GITHUB_OAUTH_REDIRECT_URI:}") private val redirectUri: String,
     @Value("\${ACCOUNT_LOGIN_SECRET:}") private val loginSecret: String,
     @Value("\${ACCOUNT_ALLOWED_GITHUB_IDS:}") private val allowedGithubIds: String,
+    @Value("\${CLAUDE_RUNNER_SECRET:}") runnerSecret: String,
 ) {
     private val logger = LoggerFactory.getLogger(AccountConfiguration::class.java)
+    /** 속도 제한이 주소를 해시하는 열쇠 — 방문자 한도의 계수와 같은 비밀값에서 가른다 */
+    private val addressHashKey = RedisVisitorQuota.deriveHashKey(runnerSecret)
     private val settings: LoginSettings? = readSettings()
 
     private fun readSettings(): LoginSettings? {
@@ -45,12 +49,17 @@ class AccountConfiguration(
             Triple("ACCOUNT_ALLOWED_GITHUB_IDS", allowedGithubIds, allowed != null),
         )
         val missing = values.filter { (_, value, _) -> value.isBlank() }.map { (name, _, _) -> name }
+        if (missing.size == values.size) {
+            logger.info("account login: off(not configured)")
+            return null
+        }
         val malformed = values.filter { (_, value, usable) -> value.isNotBlank() && !usable }.map { (name, _, _) -> name }
         if (allowed == null || missing.isNotEmpty() || malformed.isNotEmpty()) {
             logger.warn("account login: off(missing=$missing malformed=$malformed)")
             return null
         }
         logger.info("account login: on(allowed=${allowed.size})")
+        if (addressHashKey == null) logger.warn("account login: CLAUDE_RUNNER_SECRET 이 없어 콜백의 수를 셀 수 없다 — 모든 로그인이 busy 로 끝난다")
         return LoginSettings(clientId, redirectUri, loginSecret, allowed)
     }
 
@@ -69,7 +78,7 @@ class AccountConfiguration(
     fun accountLoginService(redis: StringRedisTemplate, objectMapper: ObjectMapper, progressRecords: ProgressRecords,
                             studyProgressService: StudyProgressService, requestLog: RequestLog): AccountLoginService {
         val clock = Clock.systemUTC()
-        return AccountLoginService(settings, GitHubOAuthClient(clientId, clientSecret, redirectUri, objectMapper), LoginStateConsumption(redis, clock),
+        return AccountLoginService(settings, GitHubOAuthClient(clientId, clientSecret, redirectUri, objectMapper), LoginStateConsumption(redis, clock, addressHashKey),
             progressRecords, studyProgressService, clock, requestLog)
     }
 }
