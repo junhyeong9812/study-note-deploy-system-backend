@@ -114,12 +114,13 @@ class AccountFailureTest {
 
     @Test
     fun `GitHub 이 몸에서 멈추면 어느 호출이든 기한에 끝난다`() {
-        callTimeout = Duration.ofMillis(300)
+        // 가짜 서버가 이 안에 요청을 읽어야 아래의 수가 1 이다 — 바쁜 기계에서도 읽을 만큼 둔다
+        callTimeout = Duration.ofSeconds(2)
         val tokenLines = rejectedBy(Case("교환이 멈춤", "github_unavailable", "stage=token", "WARN", token = stall))
         assertTrue(tokenLines.any { it.startsWith("WARN") && it.contains("stage=token") }, tokenLines.toString())
         assertEquals(1, github.received.size, "다시 불렀다")
-        // 앞 호출(교환)은 정상으로 끝나야 하므로 기한을 조금 넉넉히 둔다
-        callTimeout = Duration.ofSeconds(2)
+        // 앞 호출(교환)은 정상으로 끝나야 하므로 기한을 더 넉넉히 둔다
+        callTimeout = Duration.ofSeconds(5)
         val userLines = rejectedBy(Case("사용자 조회가 멈춤", "github_unavailable", "stage=user", "WARN", user = stall))
         assertTrue(userLines.any { it.startsWith("WARN") && it.contains("stage=user") }, userLines.toString())
     }

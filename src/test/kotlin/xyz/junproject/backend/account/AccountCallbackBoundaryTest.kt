@@ -168,7 +168,9 @@ class AccountCallbackBoundaryTest {
         assertRejected("github_unavailable", bed.browser().start().let { it.callbackWith(mapOf("error" to "redirect_uri_mismatch", "state" to it.state)) })
         assertTrue(logs.lines.any { it.startsWith("ERROR") && it.contains("error=redirect_uri_mismatch") }, logs.lines.toString())
         assertRejected("github_unavailable", bed.browser().start().let { it.callbackWith(mapOf("error" to "INJECTED-MARKER\nERROR x", "state" to it.state)) })
-        assertTrue(logs.lines.any { it.startsWith("ERROR") && it.contains("error=other") }, logs.lines.toString())
+        // 모르는 낱말은 누구나 지어 보낼 수 있다 — 우리 설정의 잘못이 아니므로 ERROR 로 알리지 않는다
+        assertTrue(logs.lines.any { it.startsWith("WARN") && it.contains("error=other") }, logs.lines.toString())
+        assertTrue(logs.lines.none { it.startsWith("ERROR") && it.contains("error=other") }, logs.lines.toString())
         assertTrue(logs.lines.none { it.contains("INJECTED-MARKER") }, "밖에서 온 글이 로그에 있다")
         assertStoppedAtTheDoor("GitHub 의 오류")
     }

@@ -65,8 +65,11 @@ class AccountLoginService(
         val CALLBACK_BUDGET: Duration = Duration.ofSeconds(12)
         const val MAX_QUERY_CHARS = 256
         private const val AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
-        /** 로그에 옮기는 GitHub 의 오류 낱말 — 그 밖은 other(질의의 글자가 로그로 새지 않게) */
-        private val KNOWN_ERRORS = setOf("redirect_uri_mismatch", "application_suspended")
+        /**
+         * 우리 설정(콜백 주소 · 앱)이 잘못됐다는 GitHub 의 오류 낱말 — 이것만 그대로 적고 ERROR 로 알린다.
+         * 그 밖은 other 와 WARN(질의는 누구나 지어 보낼 수 있다 — 글자가 로그로 새지도, 알림을 울리지도 않게)
+         */
+        private val CONFIGURATION_ERRORS = setOf("redirect_uri_mismatch", "application_suspended")
     }
 
     /** 로그인을 시작한다 — 기능이 꺼져 있으면 null */
@@ -121,7 +124,8 @@ class AccountLoginService(
         }
         if (request.error == "access_denied") return rejected(LoginResult.DENIED, level = "info")
         if (request.error != null || request.code == null) {
-            return rejected(LoginResult.GITHUB_UNAVAILABLE, " error=${request.error?.takeIf { it in KNOWN_ERRORS } ?: "other"}", "error")
+            val configurationError = request.error?.takeIf { it in CONFIGURATION_ERRORS }
+            return rejected(LoginResult.GITHUB_UNAVAILABLE, " error=${configurationError ?: "other"}", if (configurationError == null) "warning" else "error")
         }
         val identity = when (val answer = github.identify(request.code, login.verifier)) {
             is GitHubIdentity.Identified -> answer
