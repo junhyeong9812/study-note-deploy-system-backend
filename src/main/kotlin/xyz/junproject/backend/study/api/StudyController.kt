@@ -75,7 +75,7 @@ class StudyController(
 
     private fun topicJson(state: StudyTopicState): Map<String, Any?> = buildMap {
         put("topic", state.topic)
-        // 정리 글의 경로 — `history` 주제의 응답에만 싣는다(cs · playground 의 응답은 칸 하나 늘지 않는다 · front 는 칸이 없으면 `<주제>/2-summary.md`)
+        // 정리 글의 경로 — `history` 주제의 응답에만 싣는다(cs · playground · languages 의 응답은 칸 하나 늘지 않는다 · front 는 칸이 없으면 `<주제>/2-summary.md`)
         if (PathGuard.isUnderHistory(state.topic)) put("summary_path", StudyService.summaryPathOf(state.topic))
         put("available", state.unavailable == null)
         put("unavailable_reason", state.unavailable?.name?.lowercase())

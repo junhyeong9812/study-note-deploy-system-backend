@@ -247,7 +247,7 @@ class StudyPredictionApiTest {
             bed.predictionBody(bed.sectionIdAt(ALPHA.order), prediction = 12345),
             bed.predictionBody(bed.sectionIdAt(ALPHA.order), prediction = null),
             bed.predictionBody(bed.sectionIdAt(ALPHA.order), topic = "../etc"),
-            bed.predictionBody(bed.sectionIdAt(ALPHA.order), topic = "languages/kotlin/basics"),
+            bed.predictionBody(bed.sectionIdAt(ALPHA.order), topic = "reference/kotlin/basics"),
             bed.predictionBody(bed.sectionIdAt(ALPHA.order), topic = null),
         )
         bodies.forEach { body -> assertRejected(bed.post("/api/study/predictions", body, cookie), 422, "invalid_request", "예측 $body") }

@@ -185,11 +185,11 @@ class QuizService(
         const val REVIEW_PREVIEW_CHARS = 80
 
         /**
-         * 퀴즈가 받는 주제 경로(cs · playground) — 첫 마디가 `cs` 또는 `playground` 이고 그 뒤 마디 1~4개.
+         * 퀴즈가 받는 주제 경로(cs · playground · languages) — 첫 마디가 `cs` · `playground` · `languages` 가운데 하나이고 그 뒤 마디 1~4개.
          * 마디마다 영숫자로 시작하고 영숫자 · `.` `_` `-` 만(경로 벗어남 · 빈 마디 · 줄바꿈 · 콜론 · 역슬래시가 들 수 없다).
          * 변천사의 편은 따로 [HISTORY_TOPIC_PATH] — [isTopicPath] 가 둘 가운데 하나를 받는다
          */
-        private val TOPIC_PATH = Regex("(cs|playground)(/[A-Za-z0-9][A-Za-z0-9._-]{0,99}){1,4}")
+        private val TOPIC_PATH = Regex("(cs|playground|languages)(/[A-Za-z0-9][A-Za-z0-9._-]{0,99}){1,4}")
         /**
          * 변천사의 편 — `history/<갈래>/<편>` 정확히 두 마디. 마디는 ASCII 영숫자로 시작하고, 둘째 글자부터 한글 음절(U+AC00 ~ U+D7A3)도 받는다
          * (조합형 · 호환 자모 · 전각 글자는 받지 않는다). [TOPIC_PATH] 와 합치지 않는다 — 합치면 cs 에 한글이, history 에 1 ~ 4 마디가 열린다
