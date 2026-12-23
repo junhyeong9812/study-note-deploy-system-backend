@@ -390,7 +390,7 @@ class LearningReadingApiTest {
             "history/web/era",               // 묶음 폴더 자신
             OLD_COLLECTION,                  // 설정 밖의 폴더
             "history/java/jdk-9.9",          // 트리에 없는 주제
-            "history/kotlin/01-a",           // 설정에 없는 영역
+            "history/swift/01-a",            // 설정에 없는 영역
         ).forEach { outside ->
             val response = mark(outside, true)
             assertEquals(404, response.status, "$outside: ${response.contentAsString}")
