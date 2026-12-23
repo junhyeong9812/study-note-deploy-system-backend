@@ -27,6 +27,33 @@
     { "path": "history/spring", "topics": [
       "framework-1.x", "framework-2.x", "framework-3.x", "framework-4.x", "boot-1.x", "framework-5.x", "boot-2.x",
       "framework-6.x", "boot-3.x", "framework-7.x", "boot-4.x", "kotlin-and-spring", "99-그-뒤"
+    ] },
+    { "path": "cs/data-structure", "topics": [
+      "01-data-structures-basics", "02-adt-and-cost-contracts", "01-dynamic-array", "02-linked-list", "03-stack", "04-queue-deque",
+      "05-hashmap", "29-open-addressing", "06-binary-search-tree", "07-heap", "08-graph", "09-trie",
+      "20-radix-trie", "10-lru-cache", "14-union-find", "15-b-tree", "16-red-black-tree", "24-lsm-tree",
+      "19-lsm-merge-model", "11-bloom-filter", "19-probabilistic-counting", "12-skip-list", "31-consistent-hashing", "32-inverted-index",
+      "25-ring-buffer", "26-timer-structures", "27-merkle-tree", "29-concurrent-data-structures", "33-filesystem", "35-allocator",
+      "34-dependency-resolver", "13-segment-tree", "17-fenwick-tree", "18-bitset", "21-suffix-array", "22-sparse-table",
+      "23-splay-tree", "25-spatial-index", "26-persistent", "28-rope", "30-interval-tree", "43-ds-symptom-index",
+      "44-ds-incidents"
+    ] },
+    { "path": "cs/algorithm", "topics": [
+      "01-algorithm-basics", "02-asymptotic-analysis", "03-recursion", "06-binary-search", "01-elementary-sort", "02-merge-sort",
+      "03-quick-sort", "04-heap-sort", "09-sorting-in-practice", "05-non-comparison-sort", "11-external-sort-and-k-way-merge", "12-hash-functions",
+      "10-prefix-sum", "08-two-pointers", "09-sliding-window", "07-parametric-search", "11-bfs", "12-dfs",
+      "14-dijkstra", "15-bellman-floyd", "18-scc", "17-mst", "23-greedy", "24-divide-conquer",
+      "21-dp-basics", "22-dp-advanced", "13-backtracking", "25-string-matching", "27-string-hashing", "26-aho-corasick",
+      "28-number-theory", "29-bit-manipulation", "33-lossless-compression-lz77-huffman", "34-modern-codecs-lz4-zstd-brotli", "16-euler-path", "19-network-flow",
+      "20-a-star", "30-sweeping", "39-randomized-algorithms", "40-complexity-p-np", "41-computability-and-halting", "42-alg-symptom-index",
+      "43-alg-incidents"
+    ] },
+    { "path": "cs/web-platform", "topics": [
+      "01-browser-architecture", "02-rendering-pipeline", "03-event-loop", "04-dom-and-event-model", "05-fetch-from-browser", "06-browser-storage",
+      "07-service-workers-and-offline", "08-web-performance-vitals", "09-js-modules-and-bundling", "10-rendering-strategies", "11-accessibility-basics", "12-internationalization-and-localization",
+      "13-critical-path-and-resource-loading", "14-image-optimization", "15-web-font-loading", "16-long-tasks-and-web-workers", "17-list-virtualization", "18-ui-rerender-and-memoization",
+      "19-hydration-cost-and-partial-hydration", "20-performance-budgets-and-regression-gates", "21-component-and-state-patterns", "22-islands-and-micro-frontends", "25-stacking-context-and-containing-block", "26-portals-and-two-trees",
+      "27-modal-dialog-behavior", "23-web-symptom-index", "24-web-incidents"
     ] }
   ],
   "bundle_orders": [
