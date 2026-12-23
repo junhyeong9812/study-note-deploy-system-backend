@@ -182,11 +182,12 @@ class ReportWorld(start: Instant = NOW) {
     val fake = FakeProgressRecords()
     val records = ReportProbeRecords(fake)
     val clock = MutableClock(start)
-    val logs = LogCapture()
+    // 처음 쓰일 때 만든다 — Spring 이 logback 을 다시 설정하면 그 전에 붙인 appender 가 떨어진다.
+    val logs by lazy { LogCapture() }
     val grader = FakeGrader()
     val gradingQuota = FakeGradingQuota()
     val gradingClaim = FakeGradingClaim()
-    val progress = StudyProgressService(records, clock, logs.requestLog)
+    val progress by lazy { StudyProgressService(records, clock, logs.requestLog) }
     private val tokenCounter = AtomicInteger()
 
     fun studyService(newVisitorLimit: NewVisitorLimit) =
