@@ -99,7 +99,7 @@ class QuizTopicPathTest {
     }
 
     @Test
-    fun `cs 와 playground 밖의 첫 조각은 받지 않는다`() {
+    fun `받는 뿌리 밖의 첫 조각은 받지 않는다`() {
         val rejected = listOf(
             "reference/kotlin/basics", "practice/cs/os", "docs/design", "templates/topic",
             "playgroundx/cse/05-number-theory", "playground-extra/cse", "xplayground/cse", "csx/os", "csharp/linq",

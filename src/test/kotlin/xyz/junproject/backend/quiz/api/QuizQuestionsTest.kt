@@ -166,7 +166,7 @@ class QuizQuestionsTest {
     }
 
     @Test
-    fun `cs 밖의 주제와 경로를 벗어나는 값은 422 로 거절하고 파일 저장소 어디에도 닿지 않는다`() {
+    fun `받는 뿌리 밖의 주제와 경로를 벗어나는 값은 422 로 거절하고 파일 저장소 어디에도 닿지 않는다`() {
         val rejected = listOf(
             QuizContent.OUTSIDE_TOPIC,                 // 파일은 있지만 cs 밖
             "cs/../${QuizContent.OUTSIDE_TOPIC}",      // 경로 벗어남

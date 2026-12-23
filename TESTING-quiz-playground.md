@@ -1,7 +1,7 @@
 # 퀴즈가 playground/ 주제를 받는다 — 테스트
 
 ## 지키는 계약
-1. 퀴즈가 받는 주제 경로 = 첫 조각이 `cs` 또는 `playground`, 그 뒤 조각 1~4개(조각의 글자 규칙은 지금 그대로). 그 밖의 첫 조각(`languages` · `history` · `practice` · `docs` · `playgroundx` · `Playground` · 조각 없는 `playground`)은 받지 않는다.
+1. 퀴즈가 받는 주제 경로 = 첫 조각이 `cs` · `playground` · `languages` 가운데 하나, 그 뒤 조각 1~4개(조각의 글자 규칙은 지금 그대로). 변천사의 편은 `history/<갈래>/<편>` 두 조각만 따로 받는다. 그 밖의 첫 조각(`reference` · `practice` · `docs` · `playgroundx` · `Playground` · 조각 없는 `playground`)은 받지 않는다.
 2. 실습 폴더(둘째 이후 조각이 `practice`)는 `playground/` 아래에서도 주제가 아니다.
 3. `cs/` 주제의 동작은 바뀌지 않는다(기존 테스트 전부 그대로).
 4. 퀴즈의 모든 길(질문 받기 · 답 내기 · 채점 · 다시 보기 · 복습 목록 · 진행)이 같은 판정을 쓴다.
