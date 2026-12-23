@@ -144,7 +144,8 @@ data class ReadingResult(val topic: String, val read: Boolean, val markedAt: Ins
  * 주제 = 영역 아래의 주제 폴더 — 묶음 폴더(아래에 폴더가 있는 폴더)는 끝까지 펼쳐 그 안의 주제를 넣는다. 차례는 설정의 차례(`orders` ·
  * `bundles` · `bundle_orders`) 다음에 이름순.
  * 조회는 저장하지 않고 시도 · 채점 · 읽음 표시에서 계산한다(방문자도 만들지 않는다). 기록은 [StudyProgressService] 로만 — 쓰는 것은 읽음 표시뿐.
- * quiz 주제의 질문은 트리의 판(SHA)으로 읽어 그 판에 한 번만 계산한다 — 한 계산은 git 읽기를 [CONCURRENT_READS] 개까지 함께 띄운다.
+ * quiz 주제의 질문은 트리의 판(SHA)으로 읽어 그 판에 한 번만 계산한다 — 한 계산은 글을 한꺼번에 읽고([NoteSourcePort.readFilesAt]),
+ * 거기서 다 읽지 못한 주제만 하나씩 읽는다([CONCURRENT_READS] 개까지 함께).
  * reading 주제(질문 글이 없음)는 git 으로 읽지 않는다.
  */
 class LearningPathService(
@@ -167,7 +168,7 @@ class LearningPathService(
     private val studyContentKind: StudyContentKindPort = StudyContentKindPort.UNAVAILABLE,
 ) : AutoCloseable {
     companion object {
-        /** 한 계산이 함께 띄우는 git 읽기의 수 */
+        /** 글을 하나씩 읽을 때 한 계산이 함께 띄우는 git 읽기의 수 */
         const val CONCURRENT_READS = 4
         /** 접은 줄은 푼 질문(주제 · 번호 · 해시)의 수라 글 저장소의 질문 수(약 6,600)에 묶인다 — 이것은 안전선이다 */
         const val QUESTION_READ_LIMIT = 50_000
@@ -385,22 +386,47 @@ class LearningPathService(
 
     /** 그 판의 그 주제의 질문 — 질문 파일이 없거나 쪼갤 수 없으면 null(퀴즈 없음) */
     private fun questionsAt(sha: String, topic: String): List<QuizQuestion>? {
-        val questions = readAt(sha, "$topic/1-question.md") ?: return null
-        return (QuizSplitter.split(questions, readAt(sha, "$topic/3-answer.md") ?: "") as? QuizSplitResult.Split)?.questions
+        val questions = readAt(sha, questionPath(topic)) ?: return null
+        return split(questions, readAt(sha, answerPath(topic)) ?: "")
+    }
+
+    private fun questionPath(topic: String) = "$topic/1-question.md"
+    private fun answerPath(topic: String) = "$topic/3-answer.md"
+
+    private fun split(questions: String, answers: String): List<QuizQuestion>? =
+        (QuizSplitter.split(questions, answers) as? QuizSplitResult.Split)?.questions
+
+    /**
+     * 한꺼번에 읽은 주제의 질문 — 질문 글과 정답 글을 둘 다 받은 주제만 담는다(하나라도 받지 못한 주제는 [questionsAt] 이 읽어 없음과 장애를 가른다).
+     * 글은 받는 대로 쪼개고 버린다 — 모든 주제의 글을 함께 쥐지 않는다
+     */
+    private fun questionsInBatch(sha: String, topics: List<String>): Map<String, List<QuizQuestion>?> {
+        val topicOfAnswer = topics.associateBy(::answerPath)
+        val found = mutableMapOf<String, List<QuizQuestion>?>()
+        var received: Pair<String, String>? = null     // 바로 앞에 받은 글 — 정답 글의 앞은 그 주제의 질문 글이다(받았으면)
+        notes.readFilesAt(sha, topics.flatMap { topic -> listOf(questionPath(topic), answerPath(topic)) }) { path, content ->
+            val topic = topicOfAnswer[path]
+            val questions = received
+            if (topic != null && questions?.first == questionPath(topic)) found[topic] = split(questions.second, content)
+            received = path to content
+        }
+        return found
     }
 
     private fun startCalculation(requestId: String, sha: String, topics: List<String>): Calculation {
         val calculation = Calculation(sha)
-        val reads = topics.map { topic -> CompletableFuture.supplyAsync({ topic to questionsAt(sha, topic) }, readers) }
+        val calculated = CompletableFuture.supplyAsync({ questionsInBatch(sha, topics) }, readers).thenCompose { batch ->
+            val reads = topics.filterNot(batch::containsKey).map { topic -> CompletableFuture.supplyAsync({ topic to questionsAt(sha, topic) }, readers) }
+            CompletableFuture.allOf(*reads.toTypedArray()).thenApply { batch + reads.associate { it.join() } }
+        }
         // 실패를 쥐는 시각은 기다리는 요청이 실패를 보기 전에 적힌다(whenComplete 가 돌려준 것이 그 뒤에 끝난다)
-        calculation.questions = CompletableFuture.allOf(*reads.toTypedArray()).thenApply { reads.associate { it.join() } }
-            .whenComplete { _, failure ->
-                if (failure != null) {
-                    calculation.heldUntil = clock.instant().plus(failureHold)
-                    val cause = (failure.cause ?: failure).javaClass.simpleName
-                    requestLog.log(requestId, "learning questions calculation failed sha=$sha (held ${failureHold.toMillis()}ms): $cause", "warning")
-                }
+        calculation.questions = calculated.whenComplete { _, failure ->
+            if (failure != null) {
+                calculation.heldUntil = clock.instant().plus(failureHold)
+                val cause = (failure.cause ?: failure).javaClass.simpleName
+                requestLog.log(requestId, "learning questions calculation failed sha=$sha (held ${failureHold.toMillis()}ms): $cause", "warning")
             }
+        }
         return calculation
     }
 
