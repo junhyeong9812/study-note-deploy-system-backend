@@ -124,7 +124,7 @@ class FakeChatHistory : ChatHistoryPort {
 }
 
 /**
- * 테스트 자료 — cs 주제 셋과 cs 밖 주제 하나. 정답 파일의 글에는 `ANSWER-MARK` · `ANSWER-TITLE` 표식이 있어
+ * 테스트 자료 — cs 주제 셋과 받는 뿌리 밖의 폴더 하나. 정답 파일의 글에는 `ANSWER-MARK` · `ANSWER-TITLE` 표식이 있어
  * 응답 글 전체에서 정답이 새는지 찾는다. 질문 2 는 옛 판([OLD_SHA])에서 글이 달랐다.
  */
 object QuizContent {
@@ -141,7 +141,7 @@ object QuizContent {
     const val OTHER_TOPIC = "cs/net/tcp"
     /** 정답이 모자라 쪼갤 수 없는 주제(질문 1 · 2, 정답 1) */
     const val BROKEN_TOPIC = "cs/broken/missing-answer"
-    /** cs 밖 — 파일은 있지만 이번 범위가 아니다 */
+    /** 퀴즈가 받는 뿌리(cs · playground · languages · history) 밖 — 파일은 있지만 주제가 아니다 */
     const val OUTSIDE_TOPIC = "reference/kotlin/basics"
     /** 기록은 있으나 지금은 없어진 주제 */
     const val GONE_TOPIC = "cs/gone/removed-topic"

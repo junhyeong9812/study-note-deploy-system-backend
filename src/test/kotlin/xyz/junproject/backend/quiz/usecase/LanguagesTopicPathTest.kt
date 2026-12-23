@@ -50,7 +50,9 @@ class LanguagesTopicPathTest {
     @Test
     fun `languages 아래의 주제 경로는 cs 와 같은 마디 규칙으로 받는다 - 마디 1개부터 4개까지와 마디 100자`() {
         val accepted = { root: String ->
-            listOf("$root/java", "$root/a/b", "$root/a/b/c", "$root/a/b/c/d", "$root/v1.2_x-y/A9", "$root/" + "a".repeat(100), "$root/java/practice-basics")
+            listOf("$root/java", "$root/a/b", "$root/a/b/c", "$root/a/b/c/d", "$root/v1.2_x-y/A9", "$root/" + "a".repeat(100), "$root/java/practice-basics",
+                // 마디의 가운데 점 둘 · 이름 뒤의 .git · 대문자 Practice 는 경로 벗어남도 숨김도 실습 폴더도 아니다 — cs 의 지금 성질
+                "$root/a..b", "$root/a.git", "$root/a/Practice")
         }
         assertEquals(emptyList<String>(), mismatches(accepted(CS), expected = true), "대조: 지금의 cs 가 받는 꼴이 아니다")
         assertEquals(emptyList<String>(), mismatches(accepted(LANGUAGES), expected = true), "cs 는 받는데 languages 는 받지 않은 꼴")

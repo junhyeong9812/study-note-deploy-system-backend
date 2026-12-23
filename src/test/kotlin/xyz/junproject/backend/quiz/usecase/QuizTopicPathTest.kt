@@ -5,8 +5,9 @@ import org.junit.jupiter.api.Test
 
 /**
  * 퀴즈가 받는 주제 경로의 판정([QuizService.isTopicPath]) — 퀴즈의 모든 길(질문 받기 · 답 내기 · 다시 보기 · 복습 목록 · 진행)이 이 판정 하나를 쓴다.
- * 계약: 첫 조각이 `cs` 또는 `playground` 이고 그 뒤 조각 1~4개(조각은 영숫자로 시작하고 영숫자 · `.` `_` `-` 만, 100자까지).
- * 실습 폴더(둘째 이후 조각이 `practice`)는 어느 쪽에서도 주제가 아니다. 그 밖의 첫 조각은 받지 않는다(`history` 의 두 마디 규칙은 [HistoryTopicPathTest] · `languages` 는 [LanguagesTopicPathTest]).
+ * 계약: 첫 조각이 `cs` · `playground` · `languages` 가운데 하나이고 그 뒤 조각 1~4개(조각은 영숫자로 시작하고 영숫자 · `.` `_` `-` 만, 100자까지).
+ * 실습 폴더(둘째 이후 조각이 `practice`)는 어느 쪽에서도 주제가 아니다. 그 밖의 첫 조각은 받지 않는다.
+ * 여기서는 `cs` · `playground` 를 본다(`languages` 는 [LanguagesTopicPathTest] · `history` 의 두 마디 규칙은 [HistoryTopicPathTest]).
  * 각 표는 틀린 줄을 모두 모아 한 번에 보인다.
  */
 class QuizTopicPathTest {
