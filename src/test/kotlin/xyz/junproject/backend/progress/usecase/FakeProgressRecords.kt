@@ -119,10 +119,13 @@ class FakeProgressRecords : ProgressRecords {
     /** 최근 시도 읽기가 받은 한도 */
     val recentReadLimits = mutableListOf<Int>()
 
+    /** 저장소의 `ORDER BY submitted_at, attempt_id` — 같은 시각이면 시도 번호의 글자 차례(PostgreSQL 의 uuid 차례 — 바이트를 부호 없이 견준다) */
+    private val submittedOrder = compareBy<StoredAttempt>({ it.submittedAt }, { it.attemptId.toString() })
+
     override fun attemptsOfTopic(visitorId: Long, topicPath: String): List<AttemptSummary> {
         call("attemptsOfTopic")
         topicReads += visitorId to topicPath
-        return visibleOf(visitorId).filter { it.topicPath == topicPath }.sortedBy { it.submittedAt }.map(::visibleSummaryOf)
+        return visibleOf(visitorId).filter { it.topicPath == topicPath }.sortedWith(submittedOrder).map(::visibleSummaryOf)
     }
 
     override fun attemptsOfQuestion(visitorId: Long, topicPath: String, questionNumber: Int): List<StoredAttempt> {
@@ -158,10 +161,8 @@ class FakeProgressRecords : ProgressRecords {
     }
 
     private fun foldQuestions(visitorId: Long, limit: Int): List<GradedQuestionAttempts> {
-        // 같은 시각이면 시도 번호의 글자 차례(PostgreSQL 의 uuid 차례 — 바이트를 부호 없이 견준다)
-        val order = compareBy<StoredAttempt>({ it.submittedAt }, { it.attemptId.toString() })
         return visibleOf(visitorId).groupBy { Triple(it.topicPath, it.questionNumber, it.questionHash) }.map { (key, group) ->
-            val lastGraded = group.filter { it.grade != null }.maxWithOrNull(order)
+            val lastGraded = group.filter { it.grade != null }.maxWithOrNull(submittedOrder)
             GradedQuestionAttempts(QuestionAttempts(key.first, key.second, key.third, group.size, lastGraded?.grade, group.maxOf { it.submittedAt }),
                 lastGraded?.submittedAt)
         }.sortedWith(compareBy({ it.question.topicPath }, { it.question.questionNumber }, { it.question.questionHash })).take(limit)

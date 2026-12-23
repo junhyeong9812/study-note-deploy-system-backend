@@ -37,7 +37,7 @@ import java.util.UUID
 
 /**
  * ② 단계 학습 콘텐츠가 없는 주제 — 보고를 조회할 때 기록에서 계산해 채우는 `path_completed`(설계 3절 · 4절 · 5.3 · 6절 · 9절의 T-I7e · T-I7g ·
- * T-I9a · T-I9b · T-I8a(②) · T-I8b · T-I12(②) · T-I13 · T-I13b ~ e · T-I3c(②) · T-I3d · T-I2(②) · T-I6 · T-I10(②) · T-I11(②)).
+ * T-I9a · T-I9b · T-I8a(②) · T-I8b · T-I12(②) · T-I13 · T-I13b ~ g · T-I3c(②) · T-I3d · T-I2(②) · T-I6 · T-I10(②) · T-I11(②)).
  * 설계 9절: ②의 시각은 API 로 만들지 않는다 — 시도 · 채점 줄을 정한 낸 시각으로 가짜 기록에 직접 심고, 조회의 시각은 시계로 정한다.
  */
 @SpringBootTest(
@@ -417,6 +417,41 @@ class TopicReportPathCompletedTest {
         @Suppress("UNCHECKED_CAST")
         val completedDay = historyDays.single { day -> (day["completed"] as List<Map<String, Any?>>).any { it["topic"] == PLAIN } }["date"]
         assertEquals(ReviewSchedule.dateOf(laterCorrect).toString(), completedDay, "히스토리의 끝낸 날과 보고의 끝낸 시각의 한국 날짜가 다르다")
+    }
+
+    @Test
+    fun `T-I13f 후보를 고른 읽기 직후에 마지막 질문이 맞음이 되면 이번 조회는 보고 없이 done 이고 다음 조회가 그 보고를 채운다`() {
+        // 고장 내기: 한 번 done 이었던 방문자를 다음 조회에서 다시 보지 않게 하면(채운 방문자를 기억해 건너뜀) 둘째 조회에 보고가 없어 빨강
+        val (cookie, visitor) = world.knownVisitor()
+        val lastCorrect = SEEDED.plusSeconds(60)
+        world.seedAttempt(visitor, PLAIN, 1, SEEDED, Grade.CORRECT)
+        world.records.afterFoldedRead = {
+            world.records.afterFoldedRead = null
+            world.seedAttempt(visitor, PLAIN, 2, lastCorrect, Grade.CORRECT)
+        }
+        val first = reportData(cookie)
+        assertEquals(null, world.records.afterFoldedRead, "준비: 고리가 돌지 않았다 — 접은 기록을 읽지 않았다")
+        assertEquals("done", first["completion_check"], "후보를 고른 시점에 끝나 있던 주제 가운데 빠진 것은 없다")
+        assertEquals(emptyList<Any?>(), client.reportsOf(first), "후보를 고른 뒤에 끝난 주제가 이번 응답에 있다")
+
+        val second = reportData(cookie)
+        assertEquals("done", second["completion_check"])
+        val report = client.reportsOf(second).single()
+        assertEquals(PLAIN, report["topic"])
+        assertEquals(lastCorrect, instantOf(client.metricsOf(report)["completed_at"]))
+    }
+
+    @Test
+    fun `T-I13g 같은 낸 시각의 두 시도에서 first_grade 는 심은 차례가 아니라 시도 번호의 글자 차례로 앞선 것의 채점이다`() {
+        // 고장 내기: 가짜의 attemptsOfTopic 을 낸 시각으로만 정렬하게 되돌리면 먼저 심은 WRONG 이 first_grade 가 되어 빨강
+        val (cookie, visitor) = world.knownVisitor()
+        world.seedAttempt(visitor, PLAIN, 1, SEEDED, Grade.WRONG, attemptId = UUID.fromString("ffffffff-ffff-4fff-bfff-fffffffffff7"))
+        world.seedAttempt(visitor, PLAIN, 1, SEEDED, Grade.CORRECT, attemptId = UUID.fromString("00000000-0000-4000-8000-000000000007"))
+        world.seedCompleted(visitor, PLAIN, SEEDED.plus(Duration.ofHours(1)))
+        val metrics = client.metricsOf(client.pathCompleted(cookie).single())
+        assertEquals(mapOf("question" to "Q1", "attempts" to 3, "graded" to 3, "first_grade" to "CORRECT", "wrong" to 1, "partial" to 0),
+            (metrics["questions"] as List<*>).first())
+        assertEquals(2, metrics["first_try_correct"])
     }
 
     // ── T-I3 · 실패해도 목록은 낸다 ─────────────────────

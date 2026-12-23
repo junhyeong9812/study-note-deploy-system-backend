@@ -15,6 +15,8 @@ import java.util.UUID
 object QuestionAttemptsFoldShapes {
     const val HASH = "b"
     private const val OLD_HASH = "c"
+    /** 주제의 시도를 읽는 차례를 보는 꼴 — 읽은 채점의 차례는 맞음 · 틀림이어야 한다 */
+    const val FIRST_TIE_TOPIC = "cs/fold/first-tie"
 
     /** 꼴 하나 — 이름과 (기록, 방문자, 기준 시각)에 시도를 심는 일. 꼴마다 주제가 하나다 */
     class Shape(val name: String, val topic: String, val seed: (ProgressRecords, Long, Instant) -> Unit)
@@ -53,6 +55,10 @@ object QuestionAttemptsFoldShapes {
             record(records, visitor, "cs/fold/hash", 1, now.minusSeconds(100), Grade.CORRECT)
             record(records, visitor, "cs/fold/hash", 1, now.minusSeconds(50), Grade.WRONG, questionHash = OLD_HASH)
             record(records, visitor, "cs/fold/hash", 1, now, null)
+        },
+        Shape("같은 낸 시각 — 큰 번호 틀림을 먼저, 작은 번호 맞음을 나중에 심음", FIRST_TIE_TOPIC) { records, visitor, now ->
+            record(records, visitor, FIRST_TIE_TOPIC, 1, now, Grade.WRONG, attemptId = UUID.fromString("ffffffff-ffff-4fff-bfff-fffffffffff3"))
+            record(records, visitor, FIRST_TIE_TOPIC, 1, now, Grade.CORRECT, attemptId = UUID.fromString("00000000-0000-4000-8000-000000000003"))
         },
     )
 

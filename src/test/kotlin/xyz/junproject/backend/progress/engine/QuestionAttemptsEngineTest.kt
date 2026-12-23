@@ -95,6 +95,10 @@ class QuestionAttemptsEngineTest {
             shape.seed(store, visitor.id, now)
             assertEquals(QuestionAttemptsFoldShapes.storeFold(store, visitor.id, shape.topic),
                 QuestionAttemptsFoldShapes.memoryFold(store, visitor.id, shape.topic), "꼴: ${shape.name}")
+            if (shape.topic == QuestionAttemptsFoldShapes.FIRST_TIE_TOPIC) {
+                assertEquals(listOf(Grade.CORRECT, Grade.WRONG), store.attemptsOfTopic(visitor.id, shape.topic).map { it.grade },
+                    "같은 낸 시각이면 시도 번호의 차례로 읽는다 — 보고의 first_grade 가 이 차례를 쓴다")
+            }
         }
     }
 

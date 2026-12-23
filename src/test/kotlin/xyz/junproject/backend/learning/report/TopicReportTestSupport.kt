@@ -17,6 +17,7 @@ import xyz.junproject.backend.progress.domain.VisitorToken
 import xyz.junproject.backend.progress.usecase.AnswerSubmission
 import xyz.junproject.backend.progress.usecase.AttemptSummary
 import xyz.junproject.backend.progress.usecase.FakeProgressRecords
+import xyz.junproject.backend.progress.usecase.GradedQuestionAttempts
 import xyz.junproject.backend.progress.usecase.ProgressRecords
 import xyz.junproject.backend.progress.usecase.StudyProgressService
 import xyz.junproject.backend.progress.usecase.Visitor
@@ -155,10 +156,18 @@ object ReportFixture {
  * ②의 채우기가 3.3 의 7번에서 그 주제의 보이는 시도를 읽는(`attemptsOfTopic`) 앞 · 뒤에 일을 끼운다.
  */
 class ReportProbeRecords(val inner: ProgressRecords) : ProgressRecords by inner {
+    /** 접은 기록(후보를 고르는 읽기)을 읽은 직후 — 방문자 */
+    @Volatile var afterFoldedRead: ((Long) -> Unit)? = null
     /** 그 주제의 시도를 읽기 직전 — (방문자, 주제) */
     @Volatile var beforeTopicRead: ((Long, String) -> Unit)? = null
     /** 그 주제의 시도를 읽은 직후 — (방문자, 주제) */
     @Volatile var afterTopicRead: ((Long, String) -> Unit)? = null
+
+    override fun gradedQuestionAttemptsOf(visitorId: Long, limit: Int): List<GradedQuestionAttempts> {
+        val read = inner.gradedQuestionAttemptsOf(visitorId, limit)
+        afterFoldedRead?.invoke(visitorId)
+        return read
+    }
 
     override fun attemptsOfTopic(visitorId: Long, topicPath: String): List<AttemptSummary> {
         beforeTopicRead?.invoke(visitorId, topicPath)
@@ -204,6 +213,7 @@ class ReportWorld(start: Instant = NOW) {
         fake.reportInsertThrows = false
         fake.sessionReportInsertFailsStorage = false
         if (::study.isInitialized) study.studyDoneMetrics = TopicReports::studyDoneMetrics
+        records.afterFoldedRead = null
         records.beforeTopicRead = null
         records.afterTopicRead = null
         fake.visitorsByHash.values.map { it.id }.forEach { fake.deleteVisitor(it) }
