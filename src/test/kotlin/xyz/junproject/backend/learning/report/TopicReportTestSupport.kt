@@ -27,6 +27,7 @@ import xyz.junproject.backend.quiz.domain.QuizSplitResult
 import xyz.junproject.backend.quiz.domain.QuizSplitter
 import xyz.junproject.backend.quiz.usecase.NewVisitorLimit
 import xyz.junproject.backend.study.FakeGrader
+import xyz.junproject.backend.study.domain.TopicReports
 import xyz.junproject.backend.study.FakeGradingClaim
 import xyz.junproject.backend.study.FakeGradingQuota
 import xyz.junproject.backend.study.RetrieveFixture
@@ -190,13 +191,18 @@ class ReportWorld(start: Instant = NOW) {
     val progress by lazy { StudyProgressService(records, clock, logs.requestLog) }
     private val tokenCounter = AtomicInteger()
 
+    /** 문맥이 만든 단계 학습 서비스 — 보고 계산을 바꾸는 시험(T-I3c ①)이 쓴다 */
+    lateinit var study: StudyService
+
     fun studyService(newVisitorLimit: NewVisitorLimit) =
-        StudyService(notes, progress, clock, logs.requestLog, newVisitorLimit, grader, gradingQuota, gradingClaim)
+        StudyService(notes, progress, clock, logs.requestLog, newVisitorLimit, grader, gradingQuota, gradingClaim).also { study = it }
 
     /** 테스트 사이의 정리 — 스위치 · 고리를 풀고 방문자를 모두 지운다(그 기록 · 보고도 함께) · 시계를 되돌린다 */
     fun reset(start: Instant = NOW) {
         fake.failing.clear()
         fake.failingAll = false
+        fake.reportInsertThrows = false
+        if (::study.isInitialized) study.studyDoneMetrics = TopicReports::studyDoneMetrics
         records.beforeTopicRead = null
         records.afterTopicRead = null
         fake.visitorsByHash.values.map { it.id }.forEach { fake.deleteVisitor(it) }
@@ -242,9 +248,8 @@ class ReportWorld(start: Instant = NOW) {
     fun seedAttempt(
         visitor: Visitor, topic: String, number: Int, submittedAt: Instant, grade: Grade?,
         sha: String = notes.head, answer: String = "${ReportFixture.LEARNER_MARK} 위키 답 $topic $number",
-        gradedAt: Instant = submittedAt.plusSeconds(60),
+        gradedAt: Instant = submittedAt.plusSeconds(60), attemptId: UUID = UUID.randomUUID(),
     ): UUID {
-        val attemptId = UUID.randomUUID()
         val hash = ReportFixture.questionsAt(notes, sha, topic).single { it.number == number }.hash
         fake.put(visitor.id, AnswerSubmission(attemptId, topic, number, answer, sha, hash), submittedAt)
         if (grade != null) fake.putGrade(attemptId, grade, gradedAt)

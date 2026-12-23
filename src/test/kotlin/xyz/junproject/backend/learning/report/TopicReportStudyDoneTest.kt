@@ -222,8 +222,9 @@ class TopicReportStudyDoneTest {
     }
 
     @Test
-    fun `T-I7f DONE 뒤 정리 글의 글자만 바뀐 판에서 같은 확정을 다시 보내도 보고는 옛 판의 하나뿐이다`() {
-        // 고장 내기: ①의 before != DONE 판정을 빼면 새 판에서의 재전송이 새 판의 보고를 하나 더 만들어 빨강
+    fun `T-I7f DONE 뒤 정리 글의 글자만 바뀐 판에서 같은 답을 다시 보내도 보고는 옛 판의 하나뿐이다`() {
+        // 고장 내기: ①의 before != DONE 판정(studyDoneReport 의 첫 줄)을 빼면 새 판에서의 재전송이 새 판의 보고를 하나 더 만들어 빨강.
+        // 같은 시도 번호의 답은 잠금 아래에서 "내 번호"로 Locked.Stored(already = false)가 되어 판정까지 간다(같은 확정의 재전송은 already = true 라 판정 전에 빠진다)
         val (cookie, _) = world.knownVisitor()
         val last = client.finish(topic, cookie)
         val first = client.studyDone(cookie).single()
@@ -235,7 +236,10 @@ class TopicReportStudyDoneTest {
         assertNotEquals(ReportFixture.studyVersion(StudyFixture.SUMMARY, studyA), ReportFixture.studyVersion(summaryB, studyA), "준비: studyVersion 이 바뀌어야 한다")
         assertEquals("DONE", client.integrationState(cookie, topic), "준비: 글자만 바뀐 판에서 DONE 이 그대로여야 한다")
 
-        client.ok(client.confirm(last, listOf(true, true), cookie), "같은 확정의 재전송")
+        val mark = world.logMark()
+        client.ok(client.answer(topic, "Q3", cookie, last), "같은 시도 번호의 답 재전송")
+        assertTrue(world.linesSince(mark).any { it.contains("study answer saved topic=$topic question=3") },
+            "준비: 재전송이 already 가 아닌 길(판정을 지나는 길)로 가지 않았다: ${world.linesSince(mark)}")
         assertEquals(listOf(first), client.studyDone(cookie), "새 판에서의 재전송이 보고를 만들었다")
     }
 
@@ -299,6 +303,88 @@ class TopicReportStudyDoneTest {
         assertFalse(error.contains(LEARNER_MARK), "ERROR 줄에 학습자의 글이 있다")
         assertFalse(Regex("visitor=${failingVisitor.id}\\b").containsMatchIn(error), "ERROR 줄에 방문자 번호가 있다(표지여야 한다)")
         assertFalse(lines.any { it.contains("study report saved") }, "실패했는데 saved 로 적었다: $lines")
+    }
+
+    /** 그 줄들 가운데 ① 보고 실패의 ERROR — 정확히 하나이고 [stage] 와 예외의 클래스 이름만 실려 있다 */
+    private fun assertSingleReportError(lines: List<String>, stage: String, exceptionName: String, version: String) {
+        val errors = lines.filter { it.startsWith("ERROR") && it.contains("study report failed") }
+        assertEquals(1, errors.size, "ERROR 한 줄이어야 한다: $lines")
+        val error = errors.single()
+        listOf("kind=study_done", "topic=$topic", "version=$version", "content_sha=${world.notes.head}", "stage=$stage: $exceptionName").forEach { part ->
+            assertTrue(error.contains(part), "ERROR 줄에 $part 가 없다: $error")
+        }
+        assertFalse(error.contains("(fake)"), "ERROR 줄에 예외의 문구가 실렸다(클래스 이름만): $error")
+        assertFalse(lines.any { it.contains("study report saved") }, "실패했는데 saved 로 적었다: $lines")
+    }
+
+    @Test
+    fun `T-I3e 보고 넣기가 예외를 던져도 통합의 마지막 확정은 200 이고 채점이 저장되며 ERROR stage=insert 한 줄이다`() {
+        // 고장 내기: studyDoneNote 의 넣기 둘레의 Exception 잡기를 빼면 넣기의 IllegalStateException 이 묶음을 되돌려 500 · 채점 없음이어서 빨강
+        val (cookie, _) = world.knownVisitor()
+        client.reachIntegrationQuiz(topic, cookie)
+        val q3 = UUID.randomUUID()
+        client.ok(client.answer(topic, "Q3", cookie, q3), "Q3 의 답")
+        world.fake.reportInsertThrows = true
+        val mark = world.logMark()
+        val callMark = world.fake.calls.size
+        val response = client.confirm(q3, listOf(true, true), cookie)
+        val lines = world.linesSince(mark)
+        world.fake.reportInsertThrows = false
+
+        assertEquals(200, response.status, "보고 넣기의 예외가 확정의 응답을 바꿨다: ${client.text(response)}")
+        assertTrue("insertTopicReport" in world.fake.calls.drop(callMark), "준비: 넣기를 시도하지 않았다")
+        assertEquals(xyz.junproject.backend.progress.domain.Grade.CORRECT, world.fake.attempts[q3]?.grade, "확정의 채점이 저장되지 않았다")
+        assertEquals("DONE", client.integrationState(cookie, topic), "학습 쓰기가 커밋되지 않았다")
+        assertEquals(emptyList<Any?>(), client.studyDone(cookie), "실패한 넣기의 보고가 보인다")
+        assertSingleReportError(lines, "insert", "IllegalStateException", ReportFixture.studyVersion(StudyFixture.SUMMARY, studyA))
+    }
+
+    @Test
+    fun `T-I3e 대조의 고리에서 보고 넣기가 예외를 던져도 대조는 200 이고 대조가 저장되며 ERROR stage=insert 한 줄이다`() {
+        // 고장 내기: 대조의 고리(onSaved)에서 넣기 둘레의 Exception 잡기를 빼면 대조의 묶음이 되돌려져 500 · 대조 없음이어서 빨강
+        val (cookie, _) = world.knownVisitor()
+        client.finish(topic, cookie)
+        val first = client.studyDone(cookie).single()
+        world.clock.advance(Duration.ofHours(1))
+        val studyB = ReportFixture.studyWithStagedRead(topic)
+        world.commit(treeService, mapOf("$topic/4-study.md" to studyB))
+        client.ok(client.predict(topic, StudyFixture.READ.order, cookie), "판 B 의 READ 예측")
+
+        world.fake.reportInsertThrows = true
+        val mark = world.logMark()
+        val response = client.contrast(topic, StudyFixture.READ.order, cookie)
+        val lines = world.linesSince(mark)
+        world.fake.reportInsertThrows = false
+
+        assertEquals(200, response.status, "보고 넣기의 예외가 대조의 응답을 바꿨다: ${client.text(response)}")
+        assertEquals("DONE", client.integrationState(cookie, topic), "대조가 커밋되지 않았다(DONE 이 되살아나지 않았다)")
+        assertEquals(listOf(first), client.studyDone(cookie), "실패한 넣기의 보고가 보이거나 A 의 보고가 바뀌었다")
+        assertSingleReportError(lines, "insert", "IllegalStateException", ReportFixture.studyVersion(StudyFixture.SUMMARY, studyB))
+    }
+
+    @Test
+    fun `T-I3c ① metrics 계산이 런타임 예외를 던져도 마지막 확정은 200 이고 응답 몸이 같으며 채점이 저장되고 ERROR stage=compute 한 줄이다`() {
+        // 고장 내기: studyDoneNote 의 계산 둘레의 Exception 잡기를 빼면 계산의 예외가 묶음을 되돌려 500 · 채점 없음이어서 빨강
+        val (normalCookie, _) = world.knownVisitor()
+        val normal = finishReturningLast(normalCookie)
+        assertEquals(200, normal.status, "준비: ${client.text(normal)}")
+
+        val (cookie, _) = world.knownVisitor()
+        client.reachIntegrationQuiz(topic, cookie)
+        val q3 = UUID.randomUUID()
+        client.ok(client.answer(topic, "Q3", cookie, q3), "Q3 의 답")
+        world.study.studyDoneMetrics = { _, _, _, _ -> throw IllegalStateException("metrics failure (fake)") }
+        val mark = world.logMark()
+        val response = client.confirm(q3, listOf(true, true), cookie)
+        val lines = world.linesSince(mark)
+        world.study.studyDoneMetrics = xyz.junproject.backend.study.domain.TopicReports::studyDoneMetrics
+
+        assertEquals(200, response.status, "보고 계산의 예외가 확정의 응답을 바꿨다: ${client.text(response)}")
+        assertEquals(ReportFixture.maskIds(client.text(normal)), ReportFixture.maskIds(client.text(response)), "응답 몸이 글자까지 같아야 한다")
+        assertEquals(xyz.junproject.backend.progress.domain.Grade.CORRECT, world.fake.attempts[q3]?.grade, "확정의 채점이 저장되지 않았다")
+        assertEquals("DONE", client.integrationState(cookie, topic), "학습 쓰기가 커밋되지 않았다")
+        assertEquals(emptyList<Any?>(), client.studyDone(cookie), "계산이 실패했는데 보고가 있다")
+        assertSingleReportError(lines, "compute", "IllegalStateException", ReportFixture.studyVersion(StudyFixture.SUMMARY, studyA))
     }
 
     @Test

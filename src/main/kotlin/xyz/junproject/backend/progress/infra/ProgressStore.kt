@@ -272,16 +272,26 @@ class ProgressStore(
 
         /**
          * 묶음(트랜잭션) 안의 보고 넣기(T6a ①) — savepoint 로 감싼다: PostgreSQL 은 묶음 안의 한 문장이 실패하면 묶음 전체를 aborted 로 두므로,
-         * 넣기가 실패하면 savepoint 로 되돌려 학습 쓰기는 그대로 커밋되게 한다. savepoint 되돌림마저 실패하면(연결이 끊김) 그대로 던진다
+         * 넣기(와 savepoint 놓기)가 어떤 Exception 으로 실패하든 savepoint 까지 되돌린 뒤 [TopicReportWrite.Failed] — 학습 쓰기는 그대로 커밋된다.
          */
         fun insertReportUnderSavepoint(connection: Connection, visitorId: Long, report: TopicReport): TopicReportWrite {
-            val savepoint = connection.setSavepoint()
+            // savepoint 를 만들지 못하면 묶음을 이어 쓸 수 없다 — DataAccessException 으로 던져 묶음 전체가 실패한다(설계가 받아들인 경우)
+            val savepoint = try {
+                connection.setSavepoint()
+            } catch (error: SQLException) {
+                throw DataAccessResourceFailureException("report savepoint could not be set", error)
+            }
             return try {
                 val inserted = insertReport(connection, visitorId, report)
                 connection.releaseSavepoint(savepoint)
                 if (inserted == 1) TopicReportWrite.Saved else TopicReportWrite.Exists
-            } catch (error: SQLException) {
-                connection.rollback(savepoint)
+            } catch (error: Exception) {
+                // 되돌림마저 실패하면(연결이 끊김) 묶음이 aborted 로 남는다 — 던져 묶음 전체가 실패한다(설계가 받아들인 경우)
+                try {
+                    connection.rollback(savepoint)
+                } catch (rollbackError: SQLException) {
+                    throw DataAccessResourceFailureException("report savepoint could not be rolled back", rollbackError)
+                }
                 TopicReportWrite.Failed(error.javaClass.simpleName)
             }
         }

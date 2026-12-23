@@ -236,7 +236,8 @@ interface StudyRetrieveSession {
     fun questionAttempts(topicPath: String, questionNumber: Int): List<AttemptSummary> =
         throw org.springframework.dao.DataAccessResourceFailureException("this progress store keeps no review records")
     /**
-     * 보고 한 줄을 이 묶음 안에서 넣는다(T6a ①) — savepoint 안에서: 넣기 문장이 실패해도 묶음은 살아 있고 [TopicReportWrite.Failed] 를 돌려준다(던지지 않는다).
+     * 보고 한 줄을 이 묶음 안에서 넣는다(T6a ①) — savepoint 안에서: 넣기가 실패해도 묶음은 살아 있고 [TopicReportWrite.Failed] 를 돌려준다.
+     * savepoint 를 만들거나 되돌리지 못하면(묶음을 이어 쓸 수 없다) DataAccessException 을 던진다 — 묶음 전체가 실패한다.
      * 기본(보고를 두지 않는 저장소): 실패
      */
     fun insertTopicReport(report: TopicReport): TopicReportWrite = TopicReportWrite.Failed("NoTopicReportStore")

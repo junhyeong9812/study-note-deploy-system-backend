@@ -76,6 +76,7 @@ import xyz.junproject.backend.quiz.usecase.ReviewItem
 import xyz.junproject.backend.quiz.usecase.ReviewProgress
 import java.io.FileNotFoundException
 import java.time.Clock
+import java.time.Instant
 import java.util.UUID
 
 /** 단계 학습의 거절 — 컨트롤러가 응답의 상태와 code(이름의 소문자)로 옮긴다. 어느 거절에도 절의 제목 · 글을 싣지 않는다 */
@@ -693,7 +694,9 @@ class StudyService(
         var reportNote: ReportNote? = null
         val outcome = progress.submitContrast(requestId, presentedToken, contrast,
             isCurrent = { records -> stateOf(content, records, sectionId) == SectionState.CONTRAST },
-            onSaved = { before, after, insert -> reportNote = studyDoneNote(content, topic, visitorLabelOf(presentedToken), before, after, insert) })
+            onSaved = { before, after, insert ->
+                reportNote = studyDoneNote(content, topic, visitorLabelOf(presentedToken), { computeOf(content, before).integrationState == IntegrationState.DONE }, after, insert)
+            })
         if (outcome is StudyWriteOutcome.Stored) reportNote?.let { requestLog.log(requestId, it.message, it.level) }
         return writtenOutcome(content, topic, outcome, gate)
     }
@@ -726,10 +729,12 @@ class StudyService(
         val locked = try {
             progress.inStudyLock(visitorId, topic) { session ->
                 val records = session.records()
-                work(session, computeOf(content, records), records).also { locked ->
-                    // 같은 번호의 재전송(already)은 넣은 것이 없다 — 판정하지 않는다
+                val computed = computeOf(content, records)
+                work(session, computed, records).also { locked ->
+                    // 같은 번호의 재전송(already)은 넣은 것이 없다 — 판정하지 않는다. 쓰기 전 상태는 [work] 에 준 계산 그대로
                     if (locked is Locked.Stored && !locked.already) {
-                        reportNote = studyDoneNote(content, topic, visitorLabel, records, locked.records, session::insertTopicReport)
+                        reportNote = studyDoneNote(content, topic, visitorLabel, { computed.integrationState == IntegrationState.DONE }, locked.records,
+                            session::insertTopicReport)
                     }
                 }
             }
@@ -757,39 +762,51 @@ class StudyService(
     /** 커밋된 뒤에 남길 보고의 로그 한 줄 */
     private class ReportNote(val message: String, val level: String)
 
+    /** ①의 metrics 계산 — 시험이 계산의 예외를 만들려고 바꾼다(T-I3c). 프로덕션은 늘 [TopicReports.studyDoneMetrics] */
+    internal var studyDoneMetrics: (List<String>, List<Pair<String?, QuestionStatus>>, StudyTopicRecords, Instant) -> String = TopicReports::studyDoneMetrics
+
     /** 방문자 표지 — 토큰 해시의 앞자리(히스토리의 `visitor_label` 과 같은 값 · 늘어나는 방문자 번호는 싣지 않는다) */
     private fun visitorLabelOf(presentedToken: String?): String =
         presentedToken?.let { VisitorToken.hash(it).take(StudyProgressService.VISITOR_LABEL_CHARS) } ?: "-"
 
     /**
-     * ①의 판정 — 쓰기 전 기록([before])에서 통합이 DONE 이 아니고 넣은 뒤 기록([after])에서 DONE 이면 그 판의 보고, 아니면 null.
-     * 판정이 [before] 를 보아 DONE 이 그대로인 판의 같은 쓰기는 보고를 만들지 않는다. 새 DB 읽기가 없다(잠금 아래에서 이미 읽은 기록)
+     * ①의 판정 — 쓰기 전 기록에서 통합이 DONE 이 아니고([beforeDone] 이 거짓) 넣은 뒤 기록([after])에서 DONE 이면 그 판의 보고, 아니면 null.
+     * 판정이 쓰기 전을 보아 DONE 이 그대로인 판의 같은 쓰기는 보고를 만들지 않는다. 새 DB 읽기가 없다(잠금 아래에서 이미 읽은 기록).
+     * [beforeDone] 이 참이면 [after] 의 상태는 계산하지 않는다
      */
-    private fun studyDoneReport(content: TopicContent.Available, topic: String, before: StudyTopicRecords, after: StudyTopicRecords): TopicReport? {
-        if (computeOf(content, before).integrationState == IntegrationState.DONE) return null
+    private fun studyDoneReport(content: TopicContent.Available, topic: String, beforeDone: () -> Boolean, after: StudyTopicRecords): TopicReport? {
+        if (beforeDone()) return null
         val computed = computeOf(content, after)
         if (computed.integrationState != IntegrationState.DONE) return null
         val questions = content.staged.flatMap { section -> computed.sectionQuestions[section.sectionId].orEmpty().map { section.sectionId to it } } +
             computed.integrationQuestions.map { null to it }
         val now = clock.instant()
         return TopicReport(UUID.randomUUID(), topic, TopicReportKind.STUDY_DONE, content.studyVersion, content.sha,
-            TopicReports.studyDoneMetrics(content.staged.map { it.sectionId }, questions, after, now), now)
+            studyDoneMetrics(content.staged.map { it.sectionId }, questions, after, now), now)
     }
 
     /**
-     * ①을 판정하고 [insert](묶음 안의 savepoint 넣기 — 던지지 않는다)로 넣는다 — 던지지 않는다(계산의 Exception 은 stage=compute 로).
+     * ①을 판정하고 [insert](묶음 안의 savepoint 넣기)로 넣는다 — 계산의 Exception 은 stage=compute · 넣기의 Exception 은 stage=insert 로 바꾸고 던지지 않는다.
+     * 단 넣기가 던진 DataAccessException 은 그대로 던진다 — 저장소가 savepoint 를 만들거나 되돌리지 못해 묶음을 이어 쓸 수 없다는 뜻이라 묶음 전체가 실패한다(설계가 받아들인 경우).
      * 전이가 아니면 null. 실패는 영구 손실이라 ERROR 에 메우는 데 필요한 값(주제 · 종류 · 판 · content_sha · 방문자 표지)을 싣는다(학습자의 글 · 토큰은 없다)
      */
-    private fun studyDoneNote(content: TopicContent.Available, topic: String, visitorLabel: String, before: StudyTopicRecords, after: StudyTopicRecords,
+    private fun studyDoneNote(content: TopicContent.Available, topic: String, visitorLabel: String, beforeDone: () -> Boolean, after: StudyTopicRecords,
                               insert: (TopicReport) -> TopicReportWrite): ReportNote? {
         val subject = "kind=${TopicReportKind.STUDY_DONE.word} topic=$topic version=${content.studyVersion}"
         val failed = "study report failed $subject content_sha=${content.sha} visitor=$visitorLabel"
         val report = try {
-            studyDoneReport(content, topic, before, after) ?: return null
+            studyDoneReport(content, topic, beforeDone, after) ?: return null
         } catch (error: Exception) {
             return ReportNote("$failed stage=compute: ${error.javaClass.simpleName}", "error")
         }
-        return when (val written = insert(report)) {
+        val written = try {
+            insert(report)
+        } catch (error: DataAccessException) {
+            throw error
+        } catch (error: Exception) {
+            TopicReportWrite.Failed(error.javaClass.simpleName)
+        }
+        return when (written) {
             TopicReportWrite.Saved -> ReportNote("study report saved $subject", "info")
             TopicReportWrite.Exists -> ReportNote("study report exists $subject", "info")
             TopicReportWrite.VisitorGone -> ReportNote("$failed stage=insert: VisitorGone", "error")

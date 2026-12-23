@@ -336,7 +336,15 @@ class FakeProgressRecords : ProgressRecords {
             if (mine.count { !it.submittedAt.isBefore(dayStart) && it.submittedAt.isBefore(dayEnd) } >= dailyLimit) return StudyWrite.DailyLimitReached
             rows += visitorId to row
             val after = studyRecordsLocked(visitorId, key.topicPath)
-            onSaved(records, after) { report -> insertReportLocked(visitorId, report) }
+            val reportCount = topicReports.size
+            try {
+                onSaved(records, after) { report -> insertReportLocked(visitorId, report) }
+            } catch (failure: Throwable) {
+                // 저장소의 묶음처럼 통째로 되돌린다 — 넣은 줄과 고리가 넣은 보고
+                rows.removeAt(rows.lastIndex)
+                while (topicReports.size > reportCount) topicReports.removeAt(topicReports.lastIndex)
+                throw failure
+            }
             StudyWrite.Stored(after, StudyWriteResult.SAVED)
         }
 
@@ -458,11 +466,18 @@ class FakeProgressRecords : ProgressRecords {
 
     val topicReports = mutableListOf<Pair<Long, TopicReport>>()
 
+    /** 참이면 보고 넣기가 DB 오류가 아닌 예외(IllegalStateException)를 던진다 — 결과로 돌려주지 않는다 */
+    @Volatile var reportInsertThrows = false
+
     /**
      * 표 `topic_report` 처럼 — 같은 (방문자, 주제, 종류, 판)은 한 줄(EXISTS) · 방문자 줄이 없으면 FK 위반(VISITOR_GONE).
-     * [failing] 에 `insertTopicReport` 가 들면 넣기만 실패한다 — 던지지 않고 FAILED. [failingAll] 은 [call] 로 듣는다
+     * [failing] 에 `insertTopicReport` 가 들면 넣기만 실패한다 — 던지지 않고 FAILED. [reportInsertThrows] 면 던진다. [failingAll] 은 [call] 로 듣는다
      */
     private fun insertReportLocked(visitorId: Long, report: TopicReport): TopicReportWrite {
+        if (reportInsertThrows) {
+            calls += "insertTopicReport"
+            throw IllegalStateException("report insert failure (fake)")
+        }
         if (!failingAll && "insertTopicReport" in failing) {
             calls += "insertTopicReport"
             return TopicReportWrite.Failed("DataAccessResourceFailureException")
