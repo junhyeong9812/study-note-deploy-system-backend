@@ -38,6 +38,9 @@ import xyz.junproject.backend.progress.usecase.StudyTopicRecords
 import xyz.junproject.backend.progress.usecase.StudyWrite
 import xyz.junproject.backend.progress.usecase.StudyWriteResult
 import xyz.junproject.backend.progress.usecase.TopicDayAttempts
+import xyz.junproject.backend.progress.usecase.TopicReport
+import xyz.junproject.backend.progress.usecase.TopicReportKind
+import xyz.junproject.backend.progress.usecase.TopicReportWrite
 import xyz.junproject.backend.progress.usecase.Visitor
 import java.sql.Connection
 import java.sql.SQLException
@@ -49,7 +52,7 @@ import java.time.ZoneOffset
 import java.util.UUID
 
 /**
- * PostgreSQL 저장소 — 표 study_visitor · quiz_attempt · quiz_grade · reading_mark · quiz_opinion · study_prediction · study_contrast · 인출(S3b)의 표 · review_attempt(실습의 표 practice_submission · practice_baseline 도 여기서 만든다 — 쓰는 쪽은 PracticeStore).
+ * PostgreSQL 저장소 — 표 study_visitor · quiz_attempt · quiz_grade · reading_mark · quiz_opinion · study_prediction · study_contrast · 인출(S3b)의 표 · review_attempt · topic_report(실습의 표 practice_submission · practice_baseline 도 여기서 만든다 — 쓰는 쪽은 PracticeStore).
  * 표는 처음 닿을 때 만든다(만들기에 성공하기 전까지는 호출마다 다시 시도한다) — 뜬 직후의 미리 만들기는 설정이 부른다.
  * DB 에 닿지 못하면([couldNotConnect]) [unavailablePause] 동안은 DB 에 닿아 보지 않고 곧바로 실패한다(명세 15 · 16) — 요청마다 풀 대기(2초)를 치르지 않게.
  * 풀이 바닥나 기다리다 넘은 것 · SQL 오류는 그 요청만 실패한다(쉼을 걸지 않는다). 쉼은 흐른 시간([nanoTime])으로 잰다.
@@ -244,7 +247,59 @@ class ProgressStore(
             """,
             // 채점 대기 중 포기한 요청의 번호(S4 고침 2 의 3) — 위의 표를 먼저 만든 DB 에도
             "ALTER TABLE review_attempt ADD COLUMN IF NOT EXISTS give_up_id UUID UNIQUE",
+            // 주제의 보고(⑩ S4 조각 4 · T6a) — 덧붙이기만 한다(고치는 SQL 이 없다). 같은 (방문자, 주제, 종류, 판)은 한 줄.
+            // 방문자가 지워지면(내 기록 지우기 · 1년 삭제) 함께 지워진다. 방문자의 조회는 UNIQUE 의 앞 칸(visitor_id)으로 찾는다
+            """
+            CREATE TABLE IF NOT EXISTS topic_report (
+                report_id   UUID PRIMARY KEY,
+                visitor_id  BIGINT NOT NULL REFERENCES study_visitor (id) ON DELETE CASCADE,
+                topic_path  TEXT NOT NULL,
+                kind        TEXT NOT NULL CHECK (kind IN ('study_done', 'path_completed')),
+                version     TEXT NOT NULL,
+                content_sha TEXT NOT NULL,
+                metrics     JSONB NOT NULL,
+                created_at  TIMESTAMPTZ NOT NULL,
+                UNIQUE (visitor_id, topic_path, kind, version)
+            )
+            """,
         )
+
+        /** 보고 한 줄 — 같은 키가 있으면 아무것도 하지 않는다(처음 줄이 그대로). 넣은 줄의 수 */
+        fun insertReport(connection: Connection, visitorId: Long, report: TopicReport): Int =
+            insert(connection, "INSERT INTO topic_report (report_id, visitor_id, topic_path, kind, version, content_sha, metrics, created_at) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?) ON CONFLICT (visitor_id, topic_path, kind, version) DO NOTHING",
+                report.reportId, visitorId, report.topicPath, report.kind.word, report.version, report.contentSha, report.metricsJson, report.createdAt)
+
+        /**
+         * 묶음(트랜잭션) 안의 보고 넣기(T6a ①) — savepoint 로 감싼다: PostgreSQL 은 묶음 안의 한 문장이 실패하면 묶음 전체를 aborted 로 두므로,
+         * 넣기가 실패하면 savepoint 로 되돌려 학습 쓰기는 그대로 커밋되게 한다. savepoint 되돌림마저 실패하면(연결이 끊김) 그대로 던진다
+         */
+        fun insertReportUnderSavepoint(connection: Connection, visitorId: Long, report: TopicReport): TopicReportWrite {
+            val savepoint = connection.setSavepoint()
+            return try {
+                val inserted = insertReport(connection, visitorId, report)
+                connection.releaseSavepoint(savepoint)
+                if (inserted == 1) TopicReportWrite.Saved else TopicReportWrite.Exists
+            } catch (error: SQLException) {
+                connection.rollback(savepoint)
+                TopicReportWrite.Failed(error.javaClass.simpleName)
+            }
+        }
+
+        /** FK 위반의 SQL 상태 — ②의 넣기에서 방문자가 그 사이 지워졌다 */
+        const val FOREIGN_KEY_VIOLATION = "23503"
+
+        val topicReportRow = RowMapper { row, _ ->
+            TopicReport(
+                reportId = row.getObject("report_id", UUID::class.java),
+                topicPath = row.getString("topic_path"),
+                kind = TopicReportKind.entries.single { it.word == row.getString("kind") },
+                version = row.getString("version"),
+                contentSha = row.getString("content_sha"),
+                metricsJson = row.getString("metrics"),
+                createdAt = row.getObject("created_at", OffsetDateTime::class.java).toInstant(),
+            )
+        }
 
         /**
          * 시도를 읽는 길에서 학습 흐름의 확정 전 시도(S3b 고침 1 의 3)와 채점 없는 복습 시도(S4 고침 1 의 3)를 빼는 조건 —
@@ -881,7 +936,7 @@ class ProgressStore(
     override fun countAttempts(visitorId: Long): Int =
         reach { database -> database.queryForObject("SELECT count(*) FROM quiz_attempt WHERE visitor_id = ?", Int::class.java, visitorId)!! }
 
-    /** 한 문장 — 바깥 SELECT 는 지우기 전의 스냅숏을 보므로 지운 방문자의 시도 수가 나온다(시도 · 채점 · 읽음 표시 · 예측 · 대조는 ON DELETE CASCADE) */
+    /** 한 문장 — 바깥 SELECT 는 지우기 전의 스냅숏을 보므로 지운 방문자의 시도 수가 나온다(시도 · 채점 · 읽음 표시 · 예측 · 대조 · 보고는 ON DELETE CASCADE) */
     override fun deleteVisitor(visitorId: Long): Int =
         reach { database -> database.queryForObject(
             """
@@ -981,20 +1036,23 @@ class ProgressStore(
             insert = { connection -> insertPrediction(connection, visitorId, prediction) })
 
     override fun recordContrast(visitorId: Long, contrast: StudyContrast, isCurrent: (StudyTopicRecords) -> Boolean,
-                                dayStart: Instant, dayEnd: Instant, dailyLimit: Int): StudyWrite =
+                                dayStart: Instant, dayEnd: Instant, dailyLimit: Int,
+                                onSaved: (StudyTopicRecords, StudyTopicRecords, (TopicReport) -> TopicReportWrite) -> Unit): StudyWrite =
         recordStudy(visitorId, StudyTable.CONTRAST, contrast.contrastId, contrast.topicPath, contrast.sectionId, isCurrent, dayStart, dayEnd, dailyLimit,
             alreadyIn = { records -> records.contrasts.any { it.sectionId == contrast.sectionId } },
-            insert = { connection -> insertContrast(connection, visitorId, contrast) })
+            insert = { connection -> insertContrast(connection, visitorId, contrast) }, onSaved = onSaved)
 
     /**
      * 예측 · 대조의 묶음 — 방문자 줄의 잠금(FOR UPDATE) → 같은 번호(내 것이고 같은 주제 · 절이면 처음 결과 = 지금의 기록 · 남의 것이거나
      * 다른 주제 · 절이면 거절 — 고침 2 의 2) → 이미 낸 절 → 지금 상태의 판정 →
      * 그날(한국 날짜 — 부르는 쪽이 [dayStart, dayEnd) 로 준다)의 수 → 넣기. 고치거나 지우는 SQL 이 없다.
-     * 넣기가 아무것도 넣지 못하면(다른 방문자가 같은 번호를 동시에 넣어 그 끝을 기다린 뒤) 번호의 주인으로 다시 가른다 — UNIQUE 위반이 500 이 되지 않는다
+     * 넣기가 아무것도 넣지 못하면(다른 방문자가 같은 번호를 동시에 넣어 그 끝을 기다린 뒤) 번호의 주인으로 다시 가른다 — UNIQUE 위반이 500 이 되지 않는다.
+     * 새로 넣었으면 [onSaved] 를 같은 묶음 안에서 부른다(넣기 전 · 뒤의 기록과 savepoint 의 보고 넣기 — T6a ①)
      */
     private fun recordStudy(
         visitorId: Long, table: StudyTable, id: UUID, topicPath: String, sectionId: String, isCurrent: (StudyTopicRecords) -> Boolean,
         dayStart: Instant, dayEnd: Instant, dailyLimit: Int, alreadyIn: (StudyTopicRecords) -> Boolean, insert: (Connection) -> Int,
+        onSaved: (StudyTopicRecords, StudyTopicRecords, (TopicReport) -> TopicReportWrite) -> Unit = { _, _, _ -> },
     ): StudyWrite =
         reach { database ->
             inTransaction(database) { connection ->
@@ -1018,7 +1076,9 @@ class ProgressStore(
                 }
                 if (today >= dailyLimit) return@inTransaction StudyWrite.DailyLimitReached
                 if (insert(connection) == 1) {
-                    return@inTransaction StudyWrite.Stored(readStudyRecords(connection, visitorId, topicPath), StudyWriteResult.SAVED)
+                    val after = readStudyRecords(connection, visitorId, topicPath)
+                    onSaved(records, after) { report -> insertReportUnderSavepoint(connection, visitorId, report) }
+                    return@inTransaction StudyWrite.Stored(after, StudyWriteResult.SAVED)
                 }
                 // 넣지 못함 — 같은 번호를 다른 방문자가 막 넣었다(이 방문자의 절은 잠금 아래에서 비어 있음을 보았다)
                 when (studyPlaceOf(connection, table, id)) {
@@ -1074,6 +1134,28 @@ class ProgressStore(
 
     override fun reviewRecordsOf(visitorId: Long, dayStart: Instant, dayEnd: Instant): ReviewRecords =
         reach { database -> database.execute(ConnectionCallback { connection -> readReviewRecords(connection, visitorId, dayStart, dayEnd) }) }
+
+    /** 한 문장(자동 커밋) — 같은 키는 `ON CONFLICT DO NOTHING`(동시에 넣으면 뒤의 것이 앞 묶음의 끝을 기다린 뒤 아무것도 하지 않는다) · FK 위반은 방문자가 지워진 것 */
+    override fun insertTopicReport(visitorId: Long, report: TopicReport): TopicReportWrite =
+        reach { database ->
+            database.execute(ConnectionCallback { connection ->
+                try {
+                    if (insertReport(connection, visitorId, report) == 1) TopicReportWrite.Saved else TopicReportWrite.Exists
+                } catch (error: SQLException) {
+                    if (error.sqlState == FOREIGN_KEY_VIOLATION) TopicReportWrite.VisitorGone else TopicReportWrite.Failed(error.javaClass.simpleName)
+                }
+            })!!
+        }
+
+    override fun pathReportKeysOf(visitorId: Long): Set<Pair<String, String>> =
+        reach { database -> database.query("SELECT topic_path, version FROM topic_report WHERE visitor_id = ? AND kind = ?",
+            { row, _ -> row.getString("topic_path") to row.getString("version") }, visitorId, TopicReportKind.PATH_COMPLETED.word).toSet() }
+
+    override fun topicReportsOf(visitorId: Long, limit: Int, offset: Int): List<TopicReport> =
+        reach { database -> database.query(
+            "SELECT report_id, topic_path, kind, version, content_sha, metrics::text AS metrics, created_at FROM topic_report " +
+                "WHERE visitor_id = ? ORDER BY created_at DESC, report_id DESC LIMIT ? OFFSET ?",
+            topicReportRow, visitorId, limit, offset) }
 
     /**
      * 인출의 쓰기 묶음 — 한 트랜잭션에서 방문자 줄을 잠그고(FOR UPDATE) [work] 에 그 연결의 읽기 · 넣기를 준다. 넣기는 `ON CONFLICT` 없이 —
@@ -1176,5 +1258,7 @@ class ProgressStore(
             }
             attempt.grade?.let { grade -> insertGrade(submission.attemptId, grade, attempt.submittedAt) }
         }
+
+        override fun insertTopicReport(report: TopicReport): TopicReportWrite = insertReportUnderSavepoint(connection, visitorId, report)
     }
 }

@@ -235,4 +235,10 @@ class TopicReportStoreEngineTest {
 @Suppress("UNUSED_PARAMETER")
 private fun insertThroughStore(
     store: ProgressStore, visitorId: Long, topic: String, kind: String, version: String, contentSha: String, metricsJson: String, createdAt: Instant,
-): String = TODO("구현 워커: store.insertTopicReport(…) 를 부르고 결과의 이름(SAVED · EXISTS · VISITOR_GONE · FAILED)을 돌려준다")
+): String = when (store.insertTopicReport(visitorId, xyz.junproject.backend.progress.usecase.TopicReport(UUID.randomUUID(), topic,
+    xyz.junproject.backend.progress.usecase.TopicReportKind.entries.single { it.word == kind }, version, contentSha, metricsJson, createdAt))) {
+    xyz.junproject.backend.progress.usecase.TopicReportWrite.Saved -> "SAVED"
+    xyz.junproject.backend.progress.usecase.TopicReportWrite.Exists -> "EXISTS"
+    xyz.junproject.backend.progress.usecase.TopicReportWrite.VisitorGone -> "VISITOR_GONE"
+    is xyz.junproject.backend.progress.usecase.TopicReportWrite.Failed -> "FAILED"
+}
