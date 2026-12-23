@@ -67,6 +67,7 @@ class ChatLearnerProgressTest {
         /** 설정에 없는 cs 폴더의 퀴즈 주제 — 경로 밖 */
         const val OUTSIDE = "cs/foundations/01-old"
         const val HISTORY_POST = "history/java/jdk-1.0/post.md"
+        /** 주제 경로의 식은 통과하지만 학습 경로에 자리가 없어 조각이 붙지 않는 언어 글 */
         const val GENERAL = "languages/kotlin/basics/2-summary.md"
         const val SUMMARY = "$BETA/2-summary.md"
         const val SESSION = "123e4567-e89b-12d3-a456-426614174000"
