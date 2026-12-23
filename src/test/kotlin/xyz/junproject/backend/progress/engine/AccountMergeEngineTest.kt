@@ -199,6 +199,24 @@ class AccountMergeEngineTest {
     }
 
     @Test
+    fun `다시 시도에서의 포기가 가장 최근이면 그 질문이 이기고 Claude 의 제안은 세지 않는다`() {
+        val target = account()
+        val browser = visitor(browserHash)
+        fun check(attemptId: UUID, source: String, elementNumber: Int, minute: Long) =
+            jdbc.update("INSERT INTO study_element_check (attempt_id, source, element_no, created_at) VALUES (?, ?, ?, ?)", attemptId, source, elementNumber, at(minute))
+        // 질문 1: 브라우저의 첫 시도는 먼저지만 포기가 가장 나중 · 질문 2: 브라우저 쪽에서 가장 나중인 것이 Claude 의 제안(0번 = 제안 실패)
+        val givenUp = attempt(browser, 1, 1, round = "learn", gradedAt = 2); check(givenUp, "learner", 0, 9)
+        attempt(target, 1, 4, round = "learn", gradedAt = 5)
+        check(attempt(browser, 2, 1, round = "learn"), "claude", 0, 9)
+        val kept = attempt(target, 2, 4, round = "learn")
+
+        assertEquals(DroppedUnits(source = 1, target = 1), login(browserHash).dropped["question"])
+        val records = store.studyRecordsOf(target, topic)
+        assertEquals(setOf(givenUp, kept), records.attempts.map { it.attemptId }.toSet())
+        assertEquals(listOf(givenUp), records.checks.map { it.attemptId })
+    }
+
+    @Test
     fun `커밋 앞에서 실패하면 아무것도 바뀌지 않는다`() {
         val target = account()
         val browser = visitor(browserHash)

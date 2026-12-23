@@ -316,11 +316,17 @@ class ProgressStore(
                 "SELECT visitor_id, topic_path, section_id, submitted_at AS written_at FROM study_prediction " +
                     "UNION ALL SELECT visitor_id, topic_path, section_id, submitted_at FROM study_contrast",
                 listOf("study_prediction WHERE", "study_contrast WHERE")),
-            /** 힌트와 학습 흐름의 시도 — 시도를 지우면 그 채점 · 의견 · 요소 확인도 딸려 지워진다. 위키 · 복습의 시도는 들지 않는다 */
+            /**
+             * 힌트와 학습 흐름의 시도 — 시도를 지우면 그 채점 · 의견 · 요소 확인도 딸려 지워진다. 위키 · 복습의 시도는 들지 않는다.
+             * RETRY 에서의 포기는 새 시도 없이 학습자의 0번 요소 확인 한 줄로만 남으므로 그 줄의 시각도 쓴 시각이다(Claude 의 제안은 학습자의 행동이 아니라 들지 않는다)
+             */
             QUESTION("question", listOf("topic_path" to "text", "question_number" to "int4"),
                 "SELECT visitor_id, topic_path, question_number, opened_at AS written_at FROM study_hint " +
                     "UNION ALL SELECT a.visitor_id, a.topic_path, a.question_number, GREATEST(a.submitted_at, g.graded_at) FROM quiz_attempt a " +
-                    "JOIN study_attempt s ON s.attempt_id = a.attempt_id AND s.round = 'learn' LEFT JOIN quiz_grade g ON g.attempt_id = a.attempt_id",
+                    "JOIN study_attempt s ON s.attempt_id = a.attempt_id AND s.round = 'learn' LEFT JOIN quiz_grade g ON g.attempt_id = a.attempt_id " +
+                    "UNION ALL SELECT a.visitor_id, a.topic_path, a.question_number, c.created_at FROM study_element_check c " +
+                    "JOIN study_attempt s ON s.attempt_id = c.attempt_id AND s.round = 'learn' JOIN quiz_attempt a ON a.attempt_id = c.attempt_id " +
+                    "WHERE c.source = 'learner' AND c.element_no = 0",
                 listOf("study_hint WHERE",
                     "quiz_attempt WHERE EXISTS (SELECT 1 FROM study_attempt s WHERE s.attempt_id = quiz_attempt.attempt_id AND s.round = 'learn') AND")),
             CONNECTION("connection", listOf("topic_path" to "text"),
