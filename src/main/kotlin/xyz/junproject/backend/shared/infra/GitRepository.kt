@@ -20,11 +20,14 @@ import xyz.junproject.backend.sync.usecase.SourceControlPort
 
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.stereotype.Component
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
 import java.time.Duration
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /** study-note clone 볼륨 관리 — shell git (es-index.md D5-1: diff가 색인 입력의 정본). */
@@ -33,7 +36,7 @@ class GitRepository(
     private val repoDir: File,
     /** git 실행 파일 — 테스트가 가짜 git 으로 바꾼다 */
     private val gitCommand: String = "git",
-    /** 요청 중의 읽기(readFileAt · currentHead)의 시간 제한(명세 23 — 기본 5초). 내용 동기화 · 목록 명령은 [syncTimeout] */
+    /** 요청 중의 읽기(readFileAt · currentHead · readFilesAt 의 글 하나)의 시간 제한(명세 23 — 기본 5초). 내용 동기화 · 목록 명령은 [syncTimeout] */
     private val requestTimeout: Duration = REQUEST_TIMEOUT,
     /** 내용 동기화 · 목록 명령의 시간 제한(명령마다) — 테스트가 짧게 바꾼다 */
     private val syncTimeout: Duration = SYNC_TIMEOUT,
@@ -323,6 +326,58 @@ class GitRepository(
         error("git 실패(show $sha:$path): ${output.take(300)}")
     }
 
+    /**
+     * 글 여럿을 `git cat-file --batch` 하나로 — 요청(`<판>^{commit}:<경로>` 한 줄씩)은 표준 입력으로 쓰고 답은 다른 스레드가 읽는다
+     * (한 스레드에서 다 쓴 뒤 읽으면 두 파이프가 차서 서로 기다린다). 시간 제한은 [readFileAt] 처럼 글 하나에 [requestTimeout] —
+     * 그동안 다음 글이 오지 않으면 끊고 IllegalStateException. 답이 모자라거나 꼴이 다르거나 0 이 아닌 값으로 끝나도 IllegalStateException.
+     * 파일(blob)이 아닌 답(없음 · 폴더)은 넘기지 않는다 — git 은 여기서 "그 판에 없음"과 "객체가 깨짐"을 똑같이 missing 이라 답한다.
+     * 제어 글자가 든 경로는 한 줄로 물을 수 없어 묻지 않는다
+     */
+    override fun readFilesAt(sha: String, paths: List<String>, receive: (path: String, content: String) -> Unit) {
+        val askedPaths = paths.filter { path -> path.none(Char::isISOControl) }
+        if (askedPaths.isEmpty()) return
+        val builder = ProcessBuilder(gitCommand, "cat-file", "--batch").directory(repoDir)
+        builder.environment()["LC_ALL"] = "C"
+        val process = builder.start()
+        val lastProgress = AtomicLong(System.nanoTime())
+        val failure = AtomicReference<Throwable?>()
+        val errorText = AtomicReference("")
+        fun startThread(name: String, work: () -> Unit): Thread = Thread.ofPlatform().daemon().name(name).start(work)
+        // git 이 먼저 끝나면 쓰기가 실패한다 — 그 까닭은 모자란 답과 종료 코드로 드러난다
+        startThread("git-batch-write") {
+            runCatching { process.outputStream.bufferedWriter().use { writer -> askedPaths.forEach { path -> writer.write("$sha^{commit}:$path\n") } } }
+        }
+        val errorReader = startThread("git-batch-error") { runCatching { errorText.set(process.errorStream.bufferedReader().readText()) } }
+        val reader = startThread("git-batch-read") {
+            try {
+                val answers = process.inputStream.buffered()
+                askedPaths.forEach { path ->
+                    readBatchAnswer(answers)?.let { content -> receive(path, content) }
+                    lastProgress.set(System.nanoTime())
+                }
+                check(answers.read() == -1) { "물은 것보다 답이 많다" }
+            } catch (error: Throwable) {
+                failure.set(error)
+            }
+        }
+        var finished = false
+        try {
+            fun left(): Duration = Duration.ofNanos(maxOf(0L, lastProgress.get() + requestTimeout.toNanos() - System.nanoTime()))
+            while (!reader.join(left())) if (left().isZero) error("git timeout(${requestTimeout.toMillis()}ms): cat-file --batch")
+            failure.get()?.let { error ->
+                errorReader.join(Duration.ofMillis(200))     // 까닭(표준 오류)을 싣는다 — 아직 도는 git 이면 기다리지 않는다
+                throw IllegalStateException("git 실패(cat-file --batch): ${error.message} ${errorText.get().take(300)}", error)
+            }
+            if (!process.waitFor(maxOf(1L, left().toMillis()), TimeUnit.MILLISECONDS)) error("git timeout(${requestTimeout.toMillis()}ms): cat-file --batch")
+            errorReader.join(Duration.ofMillis(200))
+            check(process.exitValue() == 0) { "git 실패(cat-file --batch): ${errorText.get().take(300)}" }
+            finished = true
+        } finally {
+            // 시간 초과 · 실패 · 기다리다 중단된 모든 길에서 프로세스와 그 아래를 끝낸다 — 파이프가 닫혀 세 스레드도 풀린다
+            if (!finished) stop(process, Duration.ZERO)
+        }
+    }
+
     private fun run(vararg arguments: String, workDir: File = repoDir, timeout: Duration = syncTimeout, grace: Duration = terminationGrace): String {
         val (exitCode, output) = execute(arguments, workDir, timeout, grace)
         check(exitCode == 0) { "git 실패(${arguments.joinToString(" ")}): ${output.take(300)}" }
@@ -414,6 +469,36 @@ class GitRepository(
             Regex("""fatal: path '.*' exists on disk, but not in '"""),
             Regex("""fatal: invalid object name '"""),
         )
+
+        /** `cat-file --batch` 의 머리 줄 — `<객체 ID> <종류> <바이트 수>` */
+        private val BATCH_HEAD = Regex("[0-9a-f]{40,64} ([a-z]+) ([0-9]+)")
+        /** 몸이 없는 답 — 물은 줄(또는 객체 ID) 뒤에 이 낱말 */
+        private val BATCH_WITHOUT_BODY = listOf(" missing", " ambiguous", " submodule")
+
+        /**
+         * `cat-file --batch` 의 답 하나 — 머리 줄, 그 바이트 수만큼의 몸, 줄바꿈 하나. 파일(blob)이면 글, 몸이 없거나 파일이 아니면 null.
+         * 중간에 끊겼거나 모르는 꼴이면 IllegalStateException(그 뒤의 답을 다른 글로 읽지 않는다)
+         */
+        private fun readBatchAnswer(answers: BufferedInputStream): String? {
+            val headBytes = ByteArrayOutputStream()
+            while (true) {
+                val next = answers.read()
+                check(next != -1) { "답이 중간에 끊겼다" }
+                if (next == '\n'.code) break
+                headBytes.write(next)
+            }
+            val head = headBytes.toString(Charsets.UTF_8)
+            val (type, size) = BATCH_HEAD.matchEntire(head)?.destructured ?: run {
+                check(BATCH_WITHOUT_BODY.any(head::endsWith)) { "답의 머리를 읽지 못했다: ${head.take(120)}" }
+                return null
+            }
+            val byteCount = checkNotNull(size.toIntOrNull()) { "글이 너무 크다: ${head.take(120)}" }
+            val body = answers.readNBytes(byteCount)
+            check(body.size == byteCount && answers.read() == '\n'.code) { "답의 몸이 머리의 크기와 다르다: ${head.take(120)}" }
+            if (type != "blob") return null
+            // 줄 끝을 [execute] 와 같게 — 줄마다 \n 하나(CRLF · 끝에 줄바꿈이 없는 글)
+            return buildString { body.inputStream().bufferedReader().forEachLine { line -> appendLine(line) } }
+        }
 
         /** 이력 읽기의 커밋 머리 — 커밋마다 기록 구분 문자(0x1e)로 시작하고 sha · 커밋 시각 · 제목 한 줄을 NUL 로 가른다(본문 · 글쓴이는 읽지 않는다) */
         private const val HISTORY_FORMAT = "%x1e%H%x00%cI%x00%s"

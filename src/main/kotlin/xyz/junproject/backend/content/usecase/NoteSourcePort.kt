@@ -33,6 +33,13 @@ interface NoteSourcePort {
     fun readFileAt(sha: String, path: String): String   // 그 커밋 시점의 내용 (git show)
 
     /**
+     * 그 판의 글 여럿을 한 번에 — 읽은 글만 [paths] 의 차례로 하나씩 [receive] 에 넘긴다(다 모으지 않는다). 글은 [readFileAt] 과 글자까지 같다.
+     * 넘기지 않은 경로는 "없음"이 아니라 "여기서 읽지 않음"이다 — 부르는 쪽이 [readFileAt] 으로 읽어 없음과 장애를 가른다.
+     * 한꺼번에 읽지 못하는 소스(테스트의 가짜)는 아무것도 넘기지 않는다. 장애 · 시간 초과는 던진다(그때까지 넘긴 글은 버린다)
+     */
+    fun readFilesAt(sha: String, paths: List<String>, receive: (path: String, content: String) -> Unit) {}
+
+    /**
      * 최근 커밋 [scanLimit] 개를 새것부터 훑어, 공개되는 글을 하나라도 바꾼 커밋을 [commitLimit] 개까지(병합 커밋은 빼고).
      * 커밋마다 글은 [docLimit] 개까지. 빈 저장소는 빈 목록. git 의 장애 · 시간 초과는 IllegalStateException
      */
