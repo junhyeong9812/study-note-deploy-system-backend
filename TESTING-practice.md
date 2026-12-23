@@ -67,6 +67,8 @@ bash scripts/engine-test.sh --tests 'xyz.junproject.backend.practice.*'   # 실�
 
 자료: `PracticeFixtures.javaProblem()` · `kotlinProblem()`(`tests/MathUtilTest.java` · `.kt` — `time_limit_seconds` 20 · 40).
 
+backend 가 보지 않는 것(JavaScript · TypeScript 와 같은 수준 — 지금 backend 는 Node 의 거절 이름도 미리 보지 않는다): `starter/` · `solution/` 의 러너가 거절하는 이름(`module-info.java` · `junit-platform.properties` · `META-INF` · 테스트 무늬의 소스)은 backend 의 꼴 검사에 넣지 않는다 — 글 저장소의 검사기가 병합 전에 잡고, 그래도 들어오면 baseline 이 러너의 422 `rejected` → 502 `problem_broken` 과 거절된 경로의 WARN(`PracticeRunnerReasonTest` 의 길 그대로 · 언어와 상관없다).
+
 ### P7-5a(Go 의 문제 검사 규칙)의 테스트 — 12-23 더함
 
 설계: `docs/cross-cutting/plans/2026-11-27/design-practice-lab/p7-5b-go-rest-design.md` 5절의 B1 ~ B4. 러너의 계약: 러너 저장소 `internal/language/go.go`(`go test` 가 줍는 `*_test.go` · 모듈 설정은 문제의 `tests/go.mod`).
@@ -74,14 +76,12 @@ bash scripts/engine-test.sh --tests 'xyz.junproject.backend.practice.*'   # 실�
 | 클래스 | 수 | 지키는 줄 |
 |---|---|---|
 | `api/PracticeGoTestFileTest` | 3 | B1 — `go` 는 `tests/` 아래 어느 깊이든 `*_test.go` 하나면 맞는 꼴 / 없으면(`go.mod` 만 · `lru.go` · `LruTest.go` · `lru_Test.go` · `x_test.go.txt` · 이름이 폴더일 뿐 `x_test.go/helper.go` · `test_lru.py`) 주인 422 `problem_invalid` + 까닭 · 방문자 404 · 제출 422(러너 0회) · 목록에서 빠지고 로그에 그 경로 / 그대로인 것: python · java 문제의 `tests/` 에 `*_test.go` 만 있으면 틀린 꼴 |
-| `api/PracticeLanguagesTest` 의 `RUNNER_LANGUAGES 에 go 가 들면 …` · `go 제출의 루트 go mod 는 …` | (2 — 더함) | B2 — `python,go` 에서 `language` · `time_limit_seconds` · `tests/go.mod` 가 그대로 러너에 간다(baseline · judge) · `go` 를 켜지 않으면 422 / B3 — 제출의 루트 `go.mod` 는 러너에 가지 않고 응답 · 기록의 `overwritten_paths` 에 실린다 |
+| `api/PracticeLanguagesTest` 의 `RUNNER_LANGUAGES 에 go 가 들면 …` · `go 제출의 루트 go mod 는 …` | (2 — 더함) | B2 — `python,go` 에서 `language` · `time_limit_seconds` · `tests/go.mod` 가 그대로 러너에 간다(baseline · judge) · `go` 를 켜지 않으면 422 / B3 — 제출의 루트 `go.mod` 는 러너에 가지 않고 응답 · 기록의 `overwritten_paths` 에 실린다(이 둘은 테스트 파일의 규칙 줄이 없어도 초록인 회귀 시험이다 — 새 규칙을 지키는 것은 `PracticeGoTestFileTest` 의 틀린 꼴 시험). 문제와 같은 경로의 `*_test.go` 를 낸 제출은 언어와 무관한 기존 시험이 지킨다 — `api/PracticeTestPathSubmissionTest.kt:27` · `api/PracticeSubmissionTest.kt:91`(python 의 `test_sum.py` 로 본다) |
 | `api/PracticeProblemShapeTest` 의 `68-other-language` · `solution 이 없는 문제와 python 이 아닌 문제는 …` | (2 — 고침) | B4 — "규칙이 없는 언어"의 예를 `rust` 로 |
 
 자료: `PracticeFixtures.goProblem()`(`tests/go.mod` · `tests/mathutil_test.go` — `time_limit_seconds` 30).
 
-backend 가 보지 않는 것: `tests/go.mod` 가 있는지, `go test` 가 건너뛰는 자리(`testdata/` · `_` 로 시작하는 이름)의 테스트뿐인지, 러너가 거절하는 이름(`go.work` · `vendor/` · 하위 `go.mod`) — 글 저장소의 검사기가 병합 전에 잡고, 그래도 들어오면 baseline 이 502 `problem_broken` 으로 드러낸다.
-
-backend 가 보지 않는 것(JavaScript · TypeScript 와 같은 수준 — 지금 backend 는 Node 의 거절 이름도 미리 보지 않는다): `starter/` · `solution/` 의 러너가 거절하는 이름(`module-info.java` · `junit-platform.properties` · `META-INF` · 테스트 무늬의 소스)은 backend 의 꼴 검사에 넣지 않는다 — 글 저장소의 검사기가 병합 전에 잡고, 그래도 들어오면 baseline 이 러너의 422 `rejected` → 502 `problem_broken` 과 거절된 경로의 WARN(`PracticeRunnerReasonTest` 의 길 그대로 · 언어와 상관없다).
+backend 가 보지 않는 것: `tests/go.mod` 가 있는지, `go test` 가 건너뛰는 자리(`testdata/` · `_` 로 시작하는 이름)의 테스트인지, 러너가 거절하는 이름(`go.work` · `vendor/` · 하위 `go.mod`) — 글 저장소의 검사기가 병합 전에 잡는다. 그래도 들어왔을 때 baseline 이 502 `problem_broken` 으로 드러내는 것은 셋뿐이다: `solution/` 의 거절 이름 · `tests/go.mod` 없음 · 줍는 테스트가 하나도 없음. `tests/` 안의 하위 `go.mod` · `vendor/` · `testdata/` · `_` 로 시작하는 파일 때문에 테스트의 **일부**만 빠지는 문제는 루트에 정상 테스트가 하나라도 있으면 baseline 도 통과한다(빠진 테스트는 돌지 않고 `go test` 는 0 으로 끝난다) — 이것은 검사기만 막는다.
 
 자료: `src/test/resources/practice/runner-answers/*.json` — 러너가 실제로 준 200 의 몸(Node 26 · 러너의 상한 그대로).
 
