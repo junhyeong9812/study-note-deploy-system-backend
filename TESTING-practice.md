@@ -50,7 +50,7 @@ bash scripts/engine-test.sh --tests 'xyz.junproject.backend.practice.*'   # 실�
 
 | 클래스 | 수 | 지키는 줄 |
 |---|---|---|
-| `api/PracticeLanguagesTest` | 7 | §26 "받는 언어를 집합으로 — 설정" · §28 설정 — `RUNNER_LANGUAGES` 에 든 언어의 문제는 받고 러너에 간 `language` 는 문제의 언어 그대로(baseline · judge) · 조각의 앞뒤 공백을 뗌 · 목록에 없는 언어의 문제는 목록 · 문제 읽기에 보이되 제출 422 `language_not_supported`(러너 0회) · 비었거나 공백뿐이면 `python` 하나 · `python` 을 빼면 python 문제도 422 · 설정을 주지 않은 서비스는 `python` 하나 · 러너가 켜지 않아 422 `bad_language` 면 503 `runner_unavailable`(기록 · baseline 저장 없음) |
+| `api/PracticeLanguagesTest` | 7(그 뒤에 더한 것은 아래 절) | §26 "받는 언어를 집합으로 — 설정" · §28 설정 — `RUNNER_LANGUAGES` 에 든 언어의 문제는 받고 러너에 간 `language` 는 문제의 언어 그대로(baseline · judge) · 조각의 앞뒤 공백을 뗌 · 목록에 없는 언어의 문제는 목록 · 문제 읽기에 보이되 제출 422 `language_not_supported`(러너 0회) · 비었거나 공백뿐이면 `python` 하나 · `python` 을 빼면 python 문제도 422 · 설정을 주지 않은 서비스는 `python` 하나 · 러너가 켜지 않아 422 `bad_language` 면 503 `runner_unavailable`(기록 · baseline 저장 없음) |
 | `api/PracticeNodeTestFileTest` | 2 | §26 "언어마다 '테스트 파일이 있는가'" — `javascript` 는 `tests/` 아래 어느 깊이든 `*.test.{js,mjs,cjs}` · `typescript` 는 `*.test.{ts,mts,cts}` 하나면 맞는 꼴 / 없으면(도우미만 · `test_*.py` · `*.spec.*` · 다른 언어의 테스트 · `*.test.json`) 주인 422 `problem_invalid` + 까닭 · 방문자 404 · 제출 422 · 목록에서 빠지고 로그에 그 경로 |
 | `api/PracticeRunnerReasonTest` | 5 | §27 지적 5 — judge 의 `incomplete` 까닭(`build_failed` · `tool_failed` · 모르는 값 · 한글과 공백)이 응답 · 기록 · 다시 읽기에 글자 그대로 · 러너의 실제 답(`runner-answers/*.json`)의 출력(컴파일러의 글)이 남음 · baseline 의 `build_failed` 는 502 `problem_broken` + 까닭의 낱말이 든 WARN(judge 안 부름 · 저장 안 함) |
 | `api/PracticeRunnerReasonTest` 의 `javascript 문제의 baseline 이 rejected 면 거절된 경로들이 WARN 한 줄에 실리고 많으면 10개와 남은 수다` | (1 — 더함 · 12-04 리뷰의 반영) | baseline 이 422 `rejected` 면 502 `problem_broken` 의 몸은 그대로(경로 없음)이고, 깨졌다는 WARN 한 줄 끝에 ` rejected_paths=<경로>,…`(러너가 준 차례 · 처음 10개 · 넘으면 ` more=<남은 수>` — 500개 → 10개와 `more=490` · 줄 2,000자 아래) · 줄바꿈 · CR · NUL · 유니코드의 줄 구분 U+2028 · 문단 구분 U+2029 가 든 거짓 경로도 그 한 줄 안(어느 로그 줄에도 그 글자가 날것으로 없다 — 다른 줄을 지어내지 못한다 · U+2028 · U+2029 는 12-04 재점검의 반영) · 러너의 자유로운 글 `reason` 은 싣지 않는다 |
@@ -66,6 +66,20 @@ bash scripts/engine-test.sh --tests 'xyz.junproject.backend.practice.*'   # 실�
 | `api/PracticeProblemShapeTest` 의 `68-other-language` · `solution 이 없는 문제와 python 이 아닌 문제는 …` | (2 — 고침) | "규칙이 없는 다른 언어"의 예를 `kotlin` 에서 아직 받지 않는 언어로(그 문제의 `tests/` 에는 `test_sum.py` 뿐이라 kotlin 이면 이제 틀린 꼴이다) — 뜻은 그대로. 그때는 `go` 였고 12-23(P7-5a)부터 `rust` 다 |
 
 자료: `PracticeFixtures.javaProblem()` · `kotlinProblem()`(`tests/MathUtilTest.java` · `.kt` — `time_limit_seconds` 20 · 40).
+
+### P7-5a(Go 의 문제 검사 규칙)의 테스트 — 12-23 더함
+
+설계: `docs/cross-cutting/plans/2026-11-27/design-practice-lab/p7-5b-go-rest-design.md` 5절의 B1 ~ B4. 러너의 계약: 러너 저장소 `internal/language/go.go`(`go test` 가 줍는 `*_test.go` · 모듈 설정은 문제의 `tests/go.mod`).
+
+| 클래스 | 수 | 지키는 줄 |
+|---|---|---|
+| `api/PracticeGoTestFileTest` | 3 | B1 — `go` 는 `tests/` 아래 어느 깊이든 `*_test.go` 하나면 맞는 꼴 / 없으면(`go.mod` 만 · `lru.go` · `LruTest.go` · `lru_Test.go` · `x_test.go.txt` · 이름이 폴더일 뿐 `x_test.go/helper.go` · `test_lru.py`) 주인 422 `problem_invalid` + 까닭 · 방문자 404 · 제출 422(러너 0회) · 목록에서 빠지고 로그에 그 경로 / 그대로인 것: python · java 문제의 `tests/` 에 `*_test.go` 만 있으면 틀린 꼴 |
+| `api/PracticeLanguagesTest` 의 `RUNNER_LANGUAGES 에 go 가 들면 …` · `go 제출의 루트 go mod 는 …` | (2 — 더함) | B2 — `python,go` 에서 `language` · `time_limit_seconds` · `tests/go.mod` 가 그대로 러너에 간다(baseline · judge) · `go` 를 켜지 않으면 422 / B3 — 제출의 루트 `go.mod` 는 러너에 가지 않고 응답 · 기록의 `overwritten_paths` 에 실린다 |
+| `api/PracticeProblemShapeTest` 의 `68-other-language` · `solution 이 없는 문제와 python 이 아닌 문제는 …` | (2 — 고침) | B4 — "규칙이 없는 언어"의 예를 `rust` 로 |
+
+자료: `PracticeFixtures.goProblem()`(`tests/go.mod` · `tests/mathutil_test.go` — `time_limit_seconds` 30).
+
+backend 가 보지 않는 것: `tests/go.mod` 가 있는지, `go test` 가 건너뛰는 자리(`testdata/` · `_` 로 시작하는 이름)의 테스트뿐인지, 러너가 거절하는 이름(`go.work` · `vendor/` · 하위 `go.mod`) — 글 저장소의 검사기가 병합 전에 잡고, 그래도 들어오면 baseline 이 502 `problem_broken` 으로 드러낸다.
 
 backend 가 보지 않는 것(JavaScript · TypeScript 와 같은 수준 — 지금 backend 는 Node 의 거절 이름도 미리 보지 않는다): `starter/` · `solution/` 의 러너가 거절하는 이름(`module-info.java` · `junit-platform.properties` · `META-INF` · 테스트 무늬의 소스)은 backend 의 꼴 검사에 넣지 않는다 — 글 저장소의 검사기가 병합 전에 잡고, 그래도 들어오면 baseline 이 러너의 422 `rejected` → 502 `problem_broken` 과 거절된 경로의 WARN(`PracticeRunnerReasonTest` 의 길 그대로 · 언어와 상관없다).
 
