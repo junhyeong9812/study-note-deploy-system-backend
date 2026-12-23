@@ -22,7 +22,8 @@ import java.net.URISyntaxException
 import java.time.Clock
 
 /**
- * 로그인 설정을 읽는 한 곳 — 다섯 값 가운데 하나라도 비었거나 꼴이 틀리면 로그인 기능 전체가 꺼지고, 세션 토큰도 모르는 토큰이 된다.
+ * 로그인 설정을 읽는 한 곳 — 다섯 값과 `CLAUDE_RUNNER_SECRET`(속도 제한이 주소를 해시하는 열쇠의 재료) 가운데 하나라도 비었거나 꼴이 틀리면
+ * 로그인 기능 전체가 꺼지고, 세션 토큰도 모르는 토큰이 된다.
  * 뜰 때 켜졌는지 한 줄을 남긴다 — 다섯이 모두 비었으면(설정하지 않음) INFO, 일부만 있거나 꼴이 틀리면 WARN 에 그 환경 변수의 이름만(값은 싣지 않는다).
  */
 @Configuration
@@ -48,18 +49,19 @@ class AccountConfiguration(
             Triple("ACCOUNT_LOGIN_SECRET", loginSecret, OwnerMark.usableSecret(loginSecret)),
             Triple("ACCOUNT_ALLOWED_GITHUB_IDS", allowedGithubIds, allowed != null),
         )
-        val missing = values.filter { (_, value, _) -> value.isBlank() }.map { (name, _, _) -> name }
-        if (missing.size == values.size) {
+        // 러너의 비밀값은 다른 기능도 쓴다 — 그것만 있는 것은 로그인을 설정하지 않은 것이다
+        if (values.all { (_, value, _) -> value.isBlank() }) {
             logger.info("account login: off(not configured)")
             return null
         }
+        val missing = values.filter { (_, value, _) -> value.isBlank() }.map { (name, _, _) -> name } +
+            listOfNotNull("CLAUDE_RUNNER_SECRET".takeIf { addressHashKey == null })
         val malformed = values.filter { (_, value, usable) -> value.isNotBlank() && !usable }.map { (name, _, _) -> name }
         if (allowed == null || missing.isNotEmpty() || malformed.isNotEmpty()) {
             logger.warn("account login: off(missing=$missing malformed=$malformed)")
             return null
         }
         logger.info("account login: on(allowed=${allowed.size})")
-        if (addressHashKey == null) logger.warn("account login: CLAUDE_RUNNER_SECRET 이 없어 콜백의 수를 셀 수 없다 — 모든 로그인이 busy 로 끝난다")
         return LoginSettings(clientId, redirectUri, loginSecret, allowed)
     }
 

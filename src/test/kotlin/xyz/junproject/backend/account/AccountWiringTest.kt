@@ -16,7 +16,7 @@ import xyz.junproject.backend.progress.usecase.StudyProgressService
 import xyz.junproject.backend.progress.usecase.VisitorLookup
 import xyz.junproject.backend.shared.infra.RequestLog
 
-/** 설정 다섯이 모두 있을 때만 켜지고, 그 값이 방문자를 찾는 쪽까지 닿는다 */
+/** 설정 다섯과 러너의 비밀값이 모두 있을 때만 켜지고, 그 값이 방문자를 찾는 쪽까지 닿는다 */
 class AccountWiringTest {
     private val logs = LogCapture()
     @AfterEach fun close() = logs.close()
@@ -68,7 +68,7 @@ class AccountWiringTest {
 
     @Test
     fun `일부만 있거나 꼴이 틀리면 WARN 에 이름만 남기고 꺼진다`() {
-        (complete.keys - "CLAUDE_RUNNER_SECRET").forEach { name ->
+        complete.keys.forEach { name ->
             assertFalse(enabledWith(complete - name), "$name 없이 켜졌다")
             assertEquals("WARN account login: off(missing=[$name] malformed=[])", startupLines().last())
         }
@@ -78,11 +78,5 @@ class AccountWiringTest {
                 assertEquals("WARN account login: off(missing=[] malformed=[$name])", startupLines().last())
             }
         assertTrue(logs.lines.none { it.contains("VALUE-MARKER") || it.contains("octo") })
-    }
-
-    @Test
-    fun `켜졌는데 주소를 해시할 비밀값이 없으면 WARN 이 그 이름을 말한다`() {
-        assertTrue(enabledWith(complete - "CLAUDE_RUNNER_SECRET"))
-        assertTrue(startupLines().last().let { it.startsWith("WARN") && it.contains("CLAUDE_RUNNER_SECRET") }, startupLines().toString())
     }
 }
