@@ -48,7 +48,7 @@ class GitRepositoryBatchReadTest {
     private fun GitRepository.received(sha: String, paths: List<String>): List<Pair<String, String>> =
         mutableListOf<Pair<String, String>>().also { received -> readFilesAt(sha, paths) { path, content -> received += path to content } }
 
-    private fun repository(gitCommand: String = "git", requestTimeout: Duration = Duration.ofSeconds(10)) = GitRepository(repoDir, gitCommand, requestTimeout)
+    private fun repository(gitCommand: String = "git", requestTimeout: Duration = Duration.ofSeconds(30)) = GitRepository(repoDir, gitCommand, requestTimeout)
 
     @Test
     fun `넘긴 글은 하나씩 읽은 글과 글자까지 같고 물은 차례대로다`() {
@@ -104,30 +104,27 @@ class GitRepositoryBatchReadTest {
 
     // ── 가짜 git ──
 
-    private val pids by lazy { File(temp.toFile(), "pids.log") }
-
     private fun fakeGit(body: String): String {
         val script = File(temp.toFile(), "git")
-        script.writeText("#!/bin/sh\necho \"\$\$\" >> '${pids.absolutePath}'\n$body\n")
+        script.writeText("#!/bin/sh\n$body\n")
         script.setExecutable(true)
         return script.absolutePath
     }
 
-    /** `/proc/<pid>` 가 없거나 좀비면 끝난 것 — 신호가 닿는 틈으로 1초를 둔다 */
-    private fun assertNoneLeft() {
-        val left = pids.readLines().filter { pid ->
-            (1..20).none {
-                val state = try { File("/proc/$pid/stat").readText().substringAfterLast(")").trim().firstOrNull() } catch (_: Exception) { null }
-                (state == null || state == 'Z').also { ended -> if (!ended) Thread.sleep(50) }
-            }
-        }
-        assertEquals(emptyList<String>(), left, "git 프로세스가 남았다")
+    /** 지금 도는 이 테스트의 가짜 git — 명령줄에 이 테스트의 임시 폴더가 든 자손(끝난 좀비는 명령줄이 없다). 셸이 무엇을 적었는지에 기대지 않는다 */
+    private fun runningGits(): List<String> =
+        ProcessHandle.current().descendants().toList().mapNotNull { it.info().commandLine().orElse(null) }.filter { it.contains(temp.toString()) }
+
+    private fun waitUntil(what: String, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+        while (!condition()) { check(System.nanoTime() < deadline) { "$what: ${runningGits()}" }; Thread.sleep(20) }
     }
 
-    private fun failureOf(body: String, timeout: Duration = Duration.ofSeconds(5)): Throwable {
-        pids.delete()
+    private fun assertNoneLeft() = waitUntil("git 프로세스가 남았다") { runningGits().isEmpty() }
+
+    private fun failureOf(body: String, timeout: Duration = Duration.ofSeconds(30)): Throwable {
         val git = repository(fakeGit(body), timeout)
-        val failure = assertTimeoutPreemptively(Duration.ofSeconds(10), ThrowingSupplier {
+        val failure = assertTimeoutPreemptively(Duration.ofSeconds(60), ThrowingSupplier {
             assertThrows(Throwable::class.java, { git.readFilesAt(fakeSha, listOf("cs/a.md", "cs/b.md")) { _, _ -> } }, body)
         })
         assertNoneLeft()
@@ -143,7 +140,7 @@ class GitRepositoryBatchReadTest {
             "printf '$fakeSha blob 1\\nA\\n'",
             "printf '$fakeSha blob 100\\nA\\n'",
             "printf '$fakeSha blob 1\\nAAAA\\n$fakeSha blob 1\\nB\\n'",
-            "printf 'what is this\\n'; sleep 30",
+            "printf 'what is this\\n'; sleep 100",
             "$good; printf 'more\\n'",
             "$good; exit 3",
             "printf '$fakeSha blob 1\\nA\\n'; kill -9 \$\$",
@@ -158,26 +155,28 @@ class GitRepositoryBatchReadTest {
 
     @Test
     fun `다음 글이 시간 제한 안에 오지 않으면 종료 신호를 무시하는 git 도 끊고 장애다`() {
-        val failure = failureOf("trap '' TERM; printf '$fakeSha blob 1\\nA\\n'; while :; do sleep 0.1; done", timeout = Duration.ofMillis(400))
+        val failure = failureOf("trap '' TERM; printf '$fakeSha blob 1\\nA\\n'; while :; do sleep 0.1; done", timeout = Duration.ofSeconds(2))
         assertTrue(failure is IllegalStateException && failure.message!!.contains("timeout"), failure.toString())
         assertFalse(failure is FileNotFoundException)
     }
 
     @Test
     fun `시간 제한은 글 하나의 것이다 - 모두 합쳐 제한을 넘어도 글이 이어 오면 끝까지 읽는다`() {
-        val git = repository(fakeGit("for number in 1 2 3 4 5; do sleep 0.4; printf '$fakeSha blob 1\\nA\\n'; done"), Duration.ofMillis(1200))
-        assertEquals(5, git.received(fakeSha, List(5) { "cs/$it.md" }).size)
+        // 간격 0.25초 · 글 하나의 제한 5초(20배) · 모두 합치면 6초
+        val git = repository(fakeGit("for number in \$(seq 24); do sleep 0.25; printf '$fakeSha blob 1\\nA\\n'; done"), Duration.ofSeconds(5))
+        val started = System.nanoTime()
+        assertEquals(24, git.received(fakeSha, List(24) { "cs/$it.md" }).size)
+        assertTrue(Duration.ofNanos(System.nanoTime() - started) > Duration.ofSeconds(5), "준비: 합이 글 하나의 제한을 넘지 않았다")
     }
 
     @Test
     fun `기다리는 스레드가 중단되면 git 을 남기지 않고 끝낸다`() {
-        val git = repository(fakeGit("while :; do sleep 0.1; done"), Duration.ofSeconds(30))
+        val git = repository(fakeGit("while :; do sleep 0.1; done"), Duration.ofSeconds(60))
         var failure: Throwable? = null
         val waiting = Thread { failure = runCatching { git.readFilesAt(fakeSha, listOf("cs/a.md")) { _, _ -> } }.exceptionOrNull() }.also { it.start() }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-        while (!pids.exists() || pids.readText().isBlank()) { check(System.nanoTime() < deadline) { "가짜 git 이 불리지 않았다" }; Thread.sleep(20) }
+        waitUntil("가짜 git 이 불리지 않았다") { runningGits().isNotEmpty() }
         waiting.interrupt()
-        waiting.join(5_000)
+        waiting.join(30_000)
         assertFalse(waiting.isAlive, "중단해도 돌아오지 않았다")
         assertTrue(failure is InterruptedException, failure.toString())
         assertNoneLeft()

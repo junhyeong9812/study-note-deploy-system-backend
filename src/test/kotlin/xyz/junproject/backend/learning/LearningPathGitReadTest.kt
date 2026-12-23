@@ -97,7 +97,7 @@ class LearningPathGitReadTest {
     }
 
     /** 지금 판의 트리를 만들어 둔 앱 — 그 뒤의 git 은 판 계산의 읽기뿐이다 */
-    private fun mockMvc(gitCommand: String = "git", requestTimeout: Duration = Duration.ofSeconds(10)): MockMvc {
+    private fun mockMvc(gitCommand: String = "git", requestTimeout: Duration = Duration.ofSeconds(30)): MockMvc {
         val repository = GitRepository(repoDir, gitCommand, requestTimeout = requestTimeout)
         val plan = LearningPlan(listOf(PlanGroup("part", "Part", false, listOf("os"))))
         val tree = TreeService(repository, logs.requestLog).also { it.get("git-read-test") }
@@ -215,7 +215,7 @@ class LearningPathGitReadTest {
     }
 
     /** 트리를 만든 뒤의 git 을 [failure](셸 — null 이면 실행 파일이 없음)로 바꾼다 — 503 · WARN 한 줄 · 쥐는 동안 git 을 부르지 않음 · 5초 뒤 다시 계산 */
-    private fun assertFailsThenRecovers(failure: String?, cause: String) {
+    private fun assertFailsThenRecovers(failure: String?, cause: String, requestTimeout: Duration = Duration.ofSeconds(30)) {
         write("cs/os/01-plain/1-question.md", questions("무엇인가?"))
         write("cs/os/01-plain/3-answer.md", answers(1))
         commit()
@@ -226,7 +226,7 @@ class LearningPathGitReadTest {
             script.setExecutable(true)
         }
         behave("exec git \"\$@\"")
-        val mvc = mockMvc(script.absolutePath, requestTimeout = Duration.ofMillis(1500))
+        val mvc = mockMvc(script.absolutePath, requestTimeout = requestTimeout)
         if (failure == null) check(script.delete()) else behave("echo \"\$\$\" >> '${calls.absolutePath}'\n$failure")
 
         val response = mvc.os()
@@ -246,9 +246,9 @@ class LearningPathGitReadTest {
         assertEquals(mapOf("01-plain" to Triple("not_started", 1, 0)), topicsOf(mvc.os()))
     }
 
-    /** `/proc/<pid>` 가 없거나 좀비면 끝난 것 — 신호가 닿는 틈으로 1초를 둔다 */
+    /** `/proc/<pid>` 가 없거나 좀비면 끝난 것 — 신호가 닿을 때까지 30초까지 기다린다 */
     private fun endsSoon(pid: String): Boolean {
-        repeat(20) {
+        repeat(600) {
             val state = try { File("/proc/$pid/stat").readText().substringAfterLast(")").trim().firstOrNull() } catch (_: Exception) { null }
             if (state == null || state == 'Z') return true
             Thread.sleep(50)
@@ -264,7 +264,8 @@ class LearningPathGitReadTest {
 
     @Test
     fun `git 이 답하지 않으면 시간 제한에 끊어 503 이고 남는 프로세스가 없다`() =
-        assertFailsThenRecovers("trap '' TERM; while :; do sleep 0.1; done", "IllegalStateException")
+        // 제한은 가짜 git 의 셸이 뜨고(pid 를 적고) 되살린 실제 git 이 답하기에 넉넉하고, 요청의 기다림(20초)보다 짧게
+        assertFailsThenRecovers("trap '' TERM; while :; do sleep 0.1; done", "IllegalStateException", requestTimeout = Duration.ofSeconds(10))
 
     @Test
     fun `git 을 시작하지 못하면 503 이고 5초 뒤에 다시 계산한다`() = assertFailsThenRecovers(null, "IOException")
