@@ -335,7 +335,7 @@ class AccountMergeEngineTest {
         lateinit var insertion: Future<*>
         atMergeStage = { if (it == AccountTransactionStage.AFTER_ATTEMPTS_LOCKED) { insertion = later { store.insertTopicReport(target, report("v1", 5)) }; awaitBlocked() } }
         val failure = runCatching { login(browserHash) }.exceptionOrNull()
-        println("report race: merge=${failure?.javaClass?.simpleName ?: "ok"} insertion=${insertion.get(20, TimeUnit.SECONDS)}")
+        insertion.get(20, TimeUnit.SECONDS)
         if (failure != null) {
             assertInstanceOf(DataAccessException::class.java, failure)
             assertEquals(1, store.countAttempts(browser))
