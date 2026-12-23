@@ -470,6 +470,12 @@ class FakeProgressRecords : ProgressRecords {
     @Volatile var reportInsertThrows = false
 
     /**
+     * 참이면 묶음(인출의 쓰기 묶음) 안의 보고 넣기가 DataAccessResourceFailureException 을 던진다 — 저장소가 savepoint 를 만들거나
+     * 되돌리지 못한 경우(묶음을 이어 쓸 수 없다)의 흉내. 묶음 밖의 넣기(②)는 듣지 않는다
+     */
+    @Volatile var sessionReportInsertFailsStorage = false
+
+    /**
      * 표 `topic_report` 처럼 — 같은 (방문자, 주제, 종류, 판)은 한 줄(EXISTS) · 방문자 줄이 없으면 FK 위반(VISITOR_GONE).
      * [failing] 에 `insertTopicReport` 가 들면 넣기만 실패한다 — 던지지 않고 FAILED. [reportInsertThrows] 면 던진다. [failingAll] 은 [call] 로 듣는다
      */
@@ -624,6 +630,10 @@ class FakeProgressRecords : ProgressRecords {
 
         /** 묶음 안의 보고 넣기 — 표의 UNIQUE 처럼 같은 키는 EXISTS · [failing] 의 `insertTopicReport` 면 던지지 않고 FAILED(savepoint 의 되돌림처럼 묶음은 산다) */
         override fun insertTopicReport(report: TopicReport): TopicReportWrite {
+            if (sessionReportInsertFailsStorage) {
+                calls += "insertTopicReport"
+                throw DataAccessResourceFailureException("report savepoint could not be set (fake)")
+            }
             val written = insertReportLocked(visitorId, report)
             if (written == TopicReportWrite.Saved) undo += { topicReports.removeIf { it.second.reportId == report.reportId } }
             return written

@@ -35,7 +35,7 @@ import java.util.UUID
 
 /**
  * ① 단계 학습 — 통합이 DONE 이 되는 쓰기의 `study_done` 보고(설계 2절 · 5.2 · 6절 · 9절의 T-I7a ~ T-I7d · T-I7f · T-I8a(①) · T-I12(①) ·
- * T-I3a · T-I2(①) · T-I10(①) · T-I11(①) · T-M).
+ * T-I3a · T-I3f · T-I3g · T-I3c(①) · T-I2(①) · T-I10(①) · T-I11(①) · T-M).
  * 실제 앱의 문맥 위에 가짜 글 저장소 · 가짜 기록 · 시계 · 로그([ReportWorld]). 보고는 `GET /api/learning/reports` 로 본다.
  */
 @SpringBootTest(
@@ -318,7 +318,7 @@ class TopicReportStudyDoneTest {
     }
 
     @Test
-    fun `T-I3e 보고 넣기가 예외를 던져도 통합의 마지막 확정은 200 이고 채점이 저장되며 ERROR stage=insert 한 줄이다`() {
+    fun `T-I3f 보고 넣기가 예외를 던져도 통합의 마지막 확정은 200 이고 채점이 저장되며 ERROR stage=insert 한 줄이다`() {
         // 고장 내기: studyDoneNote 의 넣기 둘레의 Exception 잡기를 빼면 넣기의 IllegalStateException 이 묶음을 되돌려 500 · 채점 없음이어서 빨강
         val (cookie, _) = world.knownVisitor()
         client.reachIntegrationQuiz(topic, cookie)
@@ -340,7 +340,7 @@ class TopicReportStudyDoneTest {
     }
 
     @Test
-    fun `T-I3e 대조의 고리에서 보고 넣기가 예외를 던져도 대조는 200 이고 대조가 저장되며 ERROR stage=insert 한 줄이다`() {
+    fun `T-I3f 대조의 고리에서 보고 넣기가 예외를 던져도 대조는 200 이고 대조가 저장되며 ERROR stage=insert 한 줄이다`() {
         // 고장 내기: 대조의 고리(onSaved)에서 넣기 둘레의 Exception 잡기를 빼면 대조의 묶음이 되돌려져 500 · 대조 없음이어서 빨강
         val (cookie, _) = world.knownVisitor()
         client.finish(topic, cookie)
@@ -360,6 +360,25 @@ class TopicReportStudyDoneTest {
         assertEquals("DONE", client.integrationState(cookie, topic), "대조가 커밋되지 않았다(DONE 이 되살아나지 않았다)")
         assertEquals(listOf(first), client.studyDone(cookie), "실패한 넣기의 보고가 보이거나 A 의 보고가 바뀌었다")
         assertSingleReportError(lines, "insert", "IllegalStateException", ReportFixture.studyVersion(StudyFixture.SUMMARY, studyB))
+    }
+
+    @Test
+    fun `T-I3g 넣기가 savepoint 를 만들거나 되돌리지 못해 DB 오류를 던지면 통합의 마지막 확정은 503 이고 채점이 저장되지 않는다`() {
+        // 고장 내기: studyDoneNote 의 DataAccessException 다시 던지기를 빼면 Exception 잡기가 삼켜 200 · 채점 저장이어서 빨강
+        val (cookie, _) = world.knownVisitor()
+        client.reachIntegrationQuiz(topic, cookie)
+        val q3 = UUID.randomUUID()
+        client.ok(client.answer(topic, "Q3", cookie, q3), "Q3 의 답")
+        world.fake.sessionReportInsertFailsStorage = true
+        val callMark = world.fake.calls.size
+        val response = client.confirm(q3, listOf(true, true), cookie)
+        world.fake.sessionReportInsertFailsStorage = false
+
+        assertTrue("insertTopicReport" in world.fake.calls.drop(callMark), "준비: 넣기를 시도하지 않았다")
+        assertEquals(503, response.status, "묶음을 이어 쓸 수 없는데 확정이 성공했다: ${client.text(response)}")
+        assertEquals(null, world.fake.attempts[q3]?.grade, "묶음이 실패했는데 확정의 채점이 저장되었다")
+        assertNotEquals("DONE", client.integrationState(cookie, topic), "묶음이 실패했는데 DONE 이다")
+        assertEquals(emptyList<Any?>(), client.studyDone(cookie), "실패한 묶음의 보고가 보인다")
     }
 
     @Test

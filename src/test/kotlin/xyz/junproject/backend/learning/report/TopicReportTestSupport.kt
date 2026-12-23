@@ -202,6 +202,7 @@ class ReportWorld(start: Instant = NOW) {
         fake.failing.clear()
         fake.failingAll = false
         fake.reportInsertThrows = false
+        fake.sessionReportInsertFailsStorage = false
         if (::study.isInitialized) study.studyDoneMetrics = TopicReports::studyDoneMetrics
         records.beforeTopicRead = null
         records.afterTopicRead = null
