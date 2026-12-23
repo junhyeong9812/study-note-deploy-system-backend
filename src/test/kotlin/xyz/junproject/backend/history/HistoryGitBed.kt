@@ -176,7 +176,7 @@ object HistoryContent {
 /**
  * 실제 [GitRepository] 위의 시험대 — 테스트 이미지에 git 이 없어(실제 git 테스트는 건너뛰어진다) 작업 트리를 보고 답하는 가짜 git 셸 스크립트를 쓴다
  * (`StudyContentHiddenTest` 와 같은 꼴). 숨김을 거르는 자리 · 트리의 입력 · 판을 지정한 읽기가 모두 실제 코드다.
- * 가짜 git: `ls-files` = 작업 트리의 `.md` 전부(숨김으로 거르기 전) · `show <판>:<경로>` = 그 파일 · `ls-tree` = 있으면 그 파일 · `rev-parse` = [HEAD] ·
+ * 가짜 git: `ls-files` = 작업 트리의 `.md` 전부(숨김으로 거르기 전) · `show <판>:<경로>` · `cat-file --batch`(표준 입력의 줄마다) = 그 파일 · `ls-tree` = 있으면 그 파일 · `rev-parse` = [HEAD] ·
  * `log` = [recentFile](HEAD) 또는 경로를 더한 커밋 하나 · `diff` = [diffFile]. [breakGit] 뒤에는 모든 명령이 실패한다(git 의 장애).
  * 실제 서비스들([QuizService] · [StudyService] · [LearningPathService] · [TreeService])과 컨트롤러를 가짜 기록 저장소([FakeProgressRecords]) 위에 세운다.
  */
@@ -247,7 +247,7 @@ class HistoryGitBed(root: File, files: Map<String, String>, start: Instant = NOW
             for argument in "${'$'}@"; do
               last="${'$'}argument"
               if [ -z "${'$'}command" ]; then
-                case "${'$'}argument" in ls-files|diff|log|show|rev-parse|ls-tree) command="${'$'}argument" ;; esac
+                case "${'$'}argument" in ls-files|diff|log|show|rev-parse|ls-tree|cat-file) command="${'$'}argument" ;; esac
               fi
             done
             case "${'$'}command" in
@@ -261,6 +261,12 @@ class HistoryGitBed(root: File, files: Map<String, String>, start: Instant = NOW
               show)
                 path="${'$'}{last#*:}"
                 if [ -f "${'$'}path" ]; then cat "${'$'}path"; else echo "fatal: path '${'$'}path' does not exist in '$HEAD'"; exit 128; fi ;;
+              cat-file)
+                while IFS= read -r line; do
+                  path="${'$'}{line#*:}"
+                  if [ -f "${'$'}path" ]; then echo "0123456789012345678901234567890123456789 blob ${'$'}((${'$'}(wc -c < "${'$'}path")))"; cat "${'$'}path"; echo
+                  else echo "${'$'}line missing"; fi
+                done ;;
               *) exit 0 ;;
             esac
         """.trimIndent() + "\n")
