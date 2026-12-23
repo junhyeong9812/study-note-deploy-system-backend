@@ -11,6 +11,7 @@ import xyz.junproject.backend.progress.domain.Grade
 import xyz.junproject.backend.progress.infra.ProgressStore
 import xyz.junproject.backend.progress.usecase.AnswerSubmission
 import xyz.junproject.backend.progress.usecase.QuestionAttempts
+import xyz.junproject.backend.progress.usecase.QuestionAttemptsFoldShapes
 import java.sql.Timestamp
 import java.time.Instant
 import java.time.LocalDate
@@ -84,6 +85,17 @@ class QuestionAttemptsEngineTest {
         assertEquals(QuestionAttempts("cs/os/process", 3, hash, 1, null, now.minusSeconds(50)), rows[Triple("cs/os/process", 3, hash)])
         assertEquals(QuestionAttempts("cs/os/process", 1, oldHash, 1, Grade.CORRECT, now.minusSeconds(10)), rows[Triple("cs/os/process", 1, oldHash)])
         assertEquals(2, store.questionAttemptsOf(other.id, 100).size)
+    }
+
+    @Test
+    fun `메모리 접기는 여러 꼴의 시도에서 실제 SQL 의 접기와 같은 줄을 낸다 — 한 벌에서의 끝냄 판정이 접은 기록의 판정과 같다`() {
+        // 고장 내기: GradedQuestionAttempts.foldOf 의 같은 시각 차례를 바꾸면(오름차순 · UUID.compareTo) 같은 시각의 꼴에서 빨강
+        QuestionAttemptsFoldShapes.shapes.forEachIndexed { index, shape ->
+            val visitor = store.createVisitor("fold-$index", today, now)
+            shape.seed(store, visitor.id, now)
+            assertEquals(QuestionAttemptsFoldShapes.storeFold(store, visitor.id, shape.topic),
+                QuestionAttemptsFoldShapes.memoryFold(store, visitor.id, shape.topic), "꼴: ${shape.name}")
+        }
     }
 
     @Test

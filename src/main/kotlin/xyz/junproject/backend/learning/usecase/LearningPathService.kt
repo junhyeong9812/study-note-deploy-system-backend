@@ -8,6 +8,7 @@ import xyz.junproject.backend.learning.domain.LearningPlan
 import xyz.junproject.backend.learning.domain.PlanGroup
 import xyz.junproject.backend.progress.domain.Grade
 import xyz.junproject.backend.progress.domain.ReviewSchedule
+import xyz.junproject.backend.progress.usecase.GradedQuestionAttempts
 import xyz.junproject.backend.progress.usecase.QuestionAttempts
 import xyz.junproject.backend.progress.usecase.ReadingMark
 import xyz.junproject.backend.progress.usecase.ReadingOutcome
@@ -119,7 +120,11 @@ data class LearningHistory(
     val days: List<HistoryDay>,
 )
 
-/** 보고 조회가 ②를 채웠나 — 채움(넣을 것이 없었던 것 포함) · 이번에는 못 채움(다음 조회가 다시 한다). 응답에는 이름의 소문자 */
+/**
+ * 보고 조회가 ②를 채웠나 — 응답에는 이름의 소문자. [SKIPPED] = 끝나 있는데 이번에 보고를 넣지 못한 주제를 남겼다(글 저장소 장애 · 계산 · 넣기의
+ * 실패 — 다음 조회가 다시 한다). [DONE] = 모두 넣었거나 넣을 것이 없었다. 후보(접은 기록에서 끝남)였으나 다시 읽은 한 벌에서 끝나 있지 않아
+ * 넣지 않은 주제는 끝나 있는 주제의 보고가 빠진 것이 아니므로 [DONE] 이다
+ */
 enum class CompletionCheck { DONE, SKIPPED }
 
 /** ②의 채우기 한 번 — [check] 와 이번에 넣은 줄의 수 */
@@ -717,7 +722,9 @@ class LearningPathService(
 
     /**
      * ②의 채우기 — 단계 학습 콘텐츠가 없는 경로의 퀴즈 주제 가운데 지금 끝나 있는데 그 판의 보고가 없는 것을 넣는다(`path_completed`).
-     * 끝냄과 끝낸 시각은 학습 경로의 계산([groupsOf] → [topicProgress]) 그대로다. 판정의 head 는 트리의 판([Layout.sha]) 하나 — 질문 · 학습 콘텐츠의 종류 ·
+     * 후보는 학습 경로의 계산([groupsOf] → [topicProgress] — 저장소가 접은 기록)으로 고르고, 넣을지는 후보마다 그 주제의 시도를 한 번 읽어
+     * 그 한 벌에서 다시 판정한다 — 같은 [topicProgress] 에 메모리 접기([GradedQuestionAttempts.foldOf])를 넘겨 끝냄 · 끝낸 시각을 정하고 보고의 수치도
+     * 같은 한 벌에서 센다(그 사이에 기록이 바뀌어도 끝냄과 수치가 서로 맞는다). 한 벌에서 끝냄이 아니면 넣지 않는다. 판정의 head 는 트리의 판([Layout.sha]) 하나 — 질문 · 학습 콘텐츠의 종류 ·
      * 보고의 `content_sha` 가 모두 그 판의 것이다. 되풀이해도 결과가 같다(이미 있는 키는 건너뛰고, 저장소의 UNIQUE 가 한 줄을 지킨다).
      * 보고를 읽는 다른 길(로드맵 — T6b)도 읽기 전에 이것을 부른다. 기록 읽기의 DB 오류(DataAccessException)는 던진다 — 부르는 쪽이 장애로.
      * 그 밖의 실패(글 저장소 장애 · 계산 · 넣기)는 로그와 [CompletionCheck.SKIPPED] 로 — 던지지 않는다. [visitorLabel] 은 실패 로그의 방문자 표지
@@ -758,23 +765,20 @@ class LearningPathService(
             val subject = "kind=${TopicReportKind.PATH_COMPLETED.word} topic=${topic.topic} version=$version"
             val failed = "study report failed $subject visitor=$visitorLabel"
             val report = try {
+                // 그 주제의 시도를 한 번 읽어 그 한 벌에서 끝냄 · 끝낸 시각과 수치를 함께 센다 — 위의 접은 기록은 후보를 고를 뿐이다.
+                // 끝냄은 학습 경로와 같은 판정([topicProgress])에 저장소의 접기와 같은 규칙의 메모리 접기([GradedQuestionAttempts.foldOf])를 넘긴다
                 val attempts = progress.topicAttemptsOf(visitorId, topic.topic)
-                // 두 읽기 사이에 기록이 바뀌었나 — 끝냄을 정한 근거(질문마다 마지막 채점된 시도의 낸 시각과 채점 — [topicProgress] 가 보는 둘)가
-                // 접은 줄과 같아야 한다. 마지막은 접기와 같은 차례(낸 시각, 같으면 시도 번호의 글자 차례 — PostgreSQL 의 uuid 차례)로 고른다:
-                // 시각만 견주면 같은 시각 · 더 큰 번호의 틀림 채점이 그 사이에 생겨도 지나간다
-                val changed = topicQuestions.any { question ->
-                    val folded = rows.firstOrNull { QuizService.isCurrentAttempt(question, it.question.questionNumber, it.question.questionHash) &&
-                        it.question.topicPath == topic.topic }?.let { it.lastGradedSubmittedAt to it.question.lastGrade }
-                    val reread = attempts.filter { it.grade != null && QuizService.isCurrentAttempt(question, it.questionNumber, it.questionHash) }
-                        .maxWithOrNull(compareBy({ it.submittedAt }, { it.attemptId.toString() }))?.let { it.submittedAt to it.grade }
-                    (folded ?: (null to null)) != (reread ?: (null to null))
-                }
-                if (changed) {
-                    requestLog.log(requestId, "study report skipped reason=changed topic=${topic.topic}")
+                val folded = GradedQuestionAttempts.foldOf(attempts)
+                val judged = topicProgress(AreaTopic(topic.topic, topic.name, quiz = true), topicQuestions, folded.map { it.question },
+                    folded.associate { it.question to it.lastGradedSubmittedAt }, null)
+                val completedAt = judged.completedAt?.takeIf { judged.state == TopicState.COMPLETED }
+                if (completedAt == null) {
+                    // 후보였으나 읽은 한 벌에서는 끝나 있지 않다 — 빠진 보고가 아니다(completion_check 는 done 그대로 · 다음 조회가 다시 본다)
+                    requestLog.log(requestId, "study report skipped reason=not_completed topic=${topic.topic}")
                     continue
                 }
                 TopicReport(UUID.randomUUID(), topic.topic, TopicReportKind.PATH_COMPLETED, version, layout.sha,
-                    TopicReports.pathCompletedMetrics(topicQuestions, attempts, topic.completedAt!!), clock.instant())
+                    TopicReports.pathCompletedMetrics(topicQuestions, attempts, completedAt), clock.instant())
             } catch (error: DataAccessException) {
                 throw error
             } catch (error: Exception) {

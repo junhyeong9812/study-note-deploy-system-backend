@@ -37,7 +37,7 @@ import java.util.UUID
 
 /**
  * ② 단계 학습 콘텐츠가 없는 주제 — 보고를 조회할 때 기록에서 계산해 채우는 `path_completed`(설계 3절 · 4절 · 5.3 · 6절 · 9절의 T-I7e · T-I7g ·
- * T-I9a · T-I9b · T-I8a(②) · T-I8b · T-I12(②) · T-I13 · T-I13b · T-I3c(②) · T-I3d · T-I2(②) · T-I6 · T-I10(②) · T-I11(②)).
+ * T-I9a · T-I9b · T-I8a(②) · T-I8b · T-I12(②) · T-I13 · T-I13b ~ e · T-I3c(②) · T-I3d · T-I2(②) · T-I6 · T-I10(②) · T-I11(②)).
  * 설계 9절: ②의 시각은 API 로 만들지 않는다 — 시도 · 채점 줄을 정한 낸 시각으로 가짜 기록에 직접 심고, 조회의 시각은 시계로 정한다.
  */
 @SpringBootTest(
@@ -311,8 +311,8 @@ class TopicReportPathCompletedTest {
     }
 
     @Test
-    fun `T-I13b 두 읽기 사이에 더 늦은 틀림 채점이 생기면 이번 조회는 넣지 않고 info reason=changed 이며 다음 조회도 넣지 않는다`() {
-        // 고장 내기: ②의 두 읽기 확인(접은 줄의 마지막 채점 시각 대조)을 빼면 끝나지 않은 상태의 기록으로 보고가 들어가 빨강
+    fun `T-I13b 두 읽기 사이에 더 늦은 틀림 채점이 생기면 읽은 한 벌에서 끝냄이 아니어서 넣지 않고 completion_check 는 done 이며 다음 조회도 넣지 않는다`() {
+        // 고장 내기: 끝냄을 한 벌이 아니라 앞의 접은 기록으로 판정하게 되돌리면 끝나지 않은 기록으로 보고가 들어가 빨강
         val (cookie, visitor) = world.knownVisitor()
         world.seedCompleted(visitor, PLAIN, SEEDED)
         world.records.beforeTopicRead = { _, topic ->
@@ -324,21 +324,23 @@ class TopicReportPathCompletedTest {
         val mark = world.logMark()
         val first = reportData(cookie)
         assertEquals(null, world.records.beforeTopicRead, "준비: 고리가 돌지 않았다 — 채우기가 그 주제의 시도를 읽지 않았다")
-        assertEquals(emptyList<Any?>(), client.reportsOf(first), "두 읽기 사이에 바뀐 기록으로 보고를 넣었다")
+        assertEquals(emptyList<Any?>(), client.reportsOf(first), "한 벌에서 끝냄이 아닌데 보고를 넣었다")
+        assertEquals("done", first["completion_check"], "끝냄이 풀린 후보는 빠진 보고가 아니다 — done")
         val lines = world.linesSince(mark)
-        assertTrue(lines.any { it.startsWith("INFO") && it.contains("study report skipped reason=changed topic=$PLAIN") }, "reason=changed 의 info 가 없다: $lines")
+        assertTrue(lines.any { it.startsWith("INFO") && it.contains("study report skipped reason=not_completed topic=$PLAIN") }, "reason=not_completed 의 info 가 없다: $lines")
+        assertFalse(lines.any { it.startsWith("ERROR") || it.contains("fill skipped") }, "끝냄이 풀린 것을 실패로 적었다: $lines")
         assertEquals("in_progress", client.topicStateOnPath(cookie, PLAIN), "준비")
         assertEquals(emptyList<Any?>(), client.reportList(cookie), "끝나 있지 않은데 다음 조회가 넣었다")
     }
 
     @Test
-    fun `T-I13c 두 읽기 사이에 같은 낸 시각 · 더 큰 시도 번호의 틀림 채점이 생겨도 이번 조회는 넣지 않고 info reason=changed 이다`() {
-        // 고장 내기: ②의 두 읽기 확인을 낸 시각만 견주게 되돌리면(채점을 견주지 않으면) 시각이 같아 확인을 지나 끝나지 않은 주제의 보고가 들어가 빨강
+    fun `T-I13c 두 읽기 사이에 같은 낸 시각 · 더 큰 시도 번호의 틀림 채점이 생기면 읽은 한 벌에서 끝냄이 아니어서 넣지 않고 completion_check 는 done 이다`() {
+        // 고장 내기: 한 벌의 접기에서 같은 낸 시각을 시도 번호로 가르지 않으면(또는 오름차순이면) 맞음이 마지막으로 남아 보고가 들어가 빨강
         val (cookie, visitor) = world.knownVisitor()
         world.seedCompleted(visitor, PLAIN, SEEDED)
         val q2At = SEEDED.plusSeconds(60)                        // seedCompleted 의 둘째 질문 낸 시각
         val q2Correct = world.fake.attempts.values.single { it.topicPath == PLAIN && it.questionNumber == 2 }.attemptId
-        // 접은 기록은 같은 낸 시각이면 시도 번호의 글자 차례로 마지막을 정한다 — 이것은 어떤 번호보다 뒤다
+        // 접기는 같은 낸 시각이면 시도 번호의 글자 차례로 마지막을 정한다 — 이것은 어떤 번호보다 뒤다
         val laterId = UUID.fromString("ffffffff-ffff-4fff-bfff-ffffffffffff")
         assertTrue(laterId.toString() > q2Correct.toString(), "준비")
         world.records.beforeTopicRead = { _, topic ->
@@ -350,11 +352,71 @@ class TopicReportPathCompletedTest {
         val mark = world.logMark()
         val first = reportData(cookie)
         assertEquals(null, world.records.beforeTopicRead, "준비: 고리가 돌지 않았다 — 채우기가 그 주제의 시도를 읽지 않았다")
-        assertEquals(emptyList<Any?>(), client.reportsOf(first), "두 읽기 사이에 바뀐 기록으로 보고를 넣었다")
+        assertEquals(emptyList<Any?>(), client.reportsOf(first), "한 벌에서 끝냄이 아닌데 보고를 넣었다")
+        assertEquals("done", first["completion_check"])
         val lines = world.linesSince(mark)
-        assertTrue(lines.any { it.startsWith("INFO") && it.contains("study report skipped reason=changed topic=$PLAIN") }, "reason=changed 의 info 가 없다: $lines")
+        assertTrue(lines.any { it.startsWith("INFO") && it.contains("study report skipped reason=not_completed topic=$PLAIN") }, "reason=not_completed 의 info 가 없다: $lines")
         assertEquals("in_progress", client.topicStateOnPath(cookie, PLAIN), "준비: 같은 시각 · 큰 번호의 틀림이 마지막 채점이어야 한다")
         assertEquals(emptyList<Any?>(), client.reportList(cookie), "끝나 있지 않은데 다음 조회가 넣었다")
+    }
+
+    @Test
+    fun `T-I13d 두 읽기 사이에 같은 낸 시각 · 같은 채점(CORRECT)의 시도가 하나 더 생기면 들어간 보고의 끝낸 시각과 수치가 읽은 한 벌 그대로다`() {
+        // 고장 내기: 수치를 한 벌에서 세지 않고 주제의 시도를 다시 읽어 세게 되돌리면(둘째 읽기 사이에 하나 더 심는 고리) 수치가 끝냄을 정한 한 벌과 달라 빨강
+        val (cookie, visitor) = world.knownVisitor()
+        world.seedCompleted(visitor, PLAIN, SEEDED)
+        val q2At = SEEDED.plusSeconds(60)
+        world.records.beforeTopicRead = { _, topic ->
+            if (topic == PLAIN) {
+                world.records.beforeTopicRead = null
+                world.seedAttempt(visitor, PLAIN, 2, q2At, Grade.CORRECT)
+                // 한 벌을 읽은 뒤에 생기는 시도 — 들어간 보고의 어디에도 세지 않아야 한다
+                world.records.afterTopicRead = { _, afterTopic ->
+                    if (afterTopic == PLAIN) {
+                        world.records.afterTopicRead = null
+                        world.seedAttempt(visitor, PLAIN, 1, q2At, Grade.CORRECT)
+                    }
+                }
+            }
+        }
+        val topicReadsBefore = world.fake.calls.count { it == "attemptsOfTopic" }
+        val first = reportData(cookie)
+        assertEquals(null, world.records.beforeTopicRead, "준비: 고리가 돌지 않았다 — 채우기가 그 주제의 시도를 읽지 않았다")
+        assertEquals(null, world.records.afterTopicRead, "준비: 읽은 뒤의 고리가 돌지 않았다")
+        assertEquals(1, world.fake.calls.count { it == "attemptsOfTopic" } - topicReadsBefore, "그 주제의 시도는 한 번만 읽는다")
+        assertEquals("done", first["completion_check"])
+        val report = client.reportsOf(first).single()
+        val metrics = client.metricsOf(report)
+        assertEquals(q2At, instantOf(metrics["completed_at"]), "completed_at = 한 벌의 마지막 맞음의 낸 시각")
+        assertEquals(listOf(
+            mapOf("question" to "Q1", "attempts" to 1, "graded" to 1, "first_grade" to "CORRECT", "wrong" to 0, "partial" to 0),
+            mapOf("question" to "Q2", "attempts" to 2, "graded" to 2, "first_grade" to "CORRECT", "wrong" to 0, "partial" to 0),
+        ), metrics["questions"], "수치는 끝냄을 정한 한 벌(읽기 사이에 생긴 Q2 하나는 들고 읽은 뒤에 생긴 Q1 하나는 없음)과 같아야 한다")
+    }
+
+    @Test
+    fun `T-I13e 두 읽기 사이에 더 늦은 맞음 채점이 생기면 읽은 한 벌의 끝낸 시각으로 보고가 들어가고 히스토리의 끝낸 날과 같다`() {
+        // 고장 내기: 끝낸 시각을 앞의 접은 기록에서 가져오게 되돌리면 completed_at 이 앞의 시각이어서 빨강
+        val (cookie, visitor) = world.knownVisitor()
+        world.seedCompleted(visitor, PLAIN, SEEDED)
+        val laterCorrect = SEEDED.plus(Duration.ofHours(30))           // 다른 한국 날짜
+        world.records.beforeTopicRead = { _, topic ->
+            if (topic == PLAIN) {
+                world.records.beforeTopicRead = null
+                world.seedAttempt(visitor, PLAIN, 2, laterCorrect, Grade.CORRECT)
+            }
+        }
+        val first = reportData(cookie)
+        assertEquals(null, world.records.beforeTopicRead, "준비: 고리가 돌지 않았다 — 채우기가 그 주제의 시도를 읽지 않았다")
+        assertEquals("done", first["completion_check"])
+        val metrics = client.metricsOf(client.reportsOf(first).single())
+        assertEquals(laterCorrect, instantOf(metrics["completed_at"]), "completed_at = 한 벌의 마지막 맞음의 낸 시각")
+        assertEquals(2, (metrics["questions"] as List<*>).filterIsInstance<Map<*, *>>().single { it["question"] == "Q2" }["attempts"])
+        @Suppress("UNCHECKED_CAST")
+        val historyDays = client.data(client.history(cookie, days = 7), "히스토리")["days"] as List<Map<String, Any?>>
+        @Suppress("UNCHECKED_CAST")
+        val completedDay = historyDays.single { day -> (day["completed"] as List<Map<String, Any?>>).any { it["topic"] == PLAIN } }["date"]
+        assertEquals(ReviewSchedule.dateOf(laterCorrect).toString(), completedDay, "히스토리의 끝낸 날과 보고의 끝낸 시각의 한국 날짜가 다르다")
     }
 
     // ── T-I3 · 실패해도 목록은 낸다 ─────────────────────

@@ -68,7 +68,29 @@ data class QuestionAttempts(
  * [question] 과 그 마지막 채점([QuestionAttempts.lastGrade])을 고른 시도의 낸 시각 — 채점된 시도 가운데 가장 늦게 낸 시각이라
  * 뒤의 채점 전 시도는 옮기지 않는다([QuestionAttempts.lastSubmittedAt] 은 채점 전 시도까지 본다). 채점된 시도가 없으면 null. 히스토리의 끝낸 날이 쓴다
  */
-data class GradedQuestionAttempts(val question: QuestionAttempts, val lastGradedSubmittedAt: Instant?)
+data class GradedQuestionAttempts(val question: QuestionAttempts, val lastGradedSubmittedAt: Instant?) {
+    companion object {
+        /** 같은 낸 시각의 시도를 가르는 차례 — 시도 번호의 글자 차례(PostgreSQL 의 uuid 차례 — 바이트를 부호 없이 견준다. [UUID.compareTo] 는 부호 있게 견줘 다르다) */
+        private val SUBMITTED_ORDER = compareBy<AttemptSummary>({ it.submittedAt }, { it.attemptId.toString() })
+
+        /**
+         * 이미 읽은 시도를 메모리에서 질문 하나(주제 · 번호 · 해시)로 접는다 — 저장소의 접기([ProgressRecords.gradedQuestionAttemptsOf] ·
+         * `ProgressStore.QUESTION_ATTEMPTS`)와 같은 규칙: [QuestionAttempts.attempts] = 줄 수 · [QuestionAttempts.lastGrade] = 채점된 시도 가운데
+         * (낸 시각, 시도 번호)의 차례로 마지막인 것(`ORDER BY submitted_at DESC, attempt_id DESC` 의 첫 줄)의 등급 · [QuestionAttempts.lastSubmittedAt] =
+         * 가장 늦은 낸 시각 · [lastGradedSubmittedAt] = 그 마지막 채점된 시도의 낸 시각. [attempts] 는 시도를 읽는 길이 돌려준 보이는 시도여야 한다
+         * (저장소의 접기와 같은 조건 — 학습 흐름의 확정 전 시도 · 채점 없는 복습 시도가 빠진 것). 돌려주는 차례는 주제 · 번호 · 해시(글자 차례).
+         * 한 번 읽은 기록에서 끝냄의 판정과 보고의 수치를 함께 셀 때 쓴다(T6a ②)
+         */
+        fun foldOf(attempts: List<AttemptSummary>): List<GradedQuestionAttempts> =
+            attempts.groupBy { Triple(it.topicPath, it.questionNumber, it.questionHash) }.map { (key, group) ->
+                val lastGraded = group.filter { it.grade != null }.maxWithOrNull(SUBMITTED_ORDER)
+                GradedQuestionAttempts(
+                    QuestionAttempts(key.first, key.second, key.third, group.size, lastGraded?.grade, group.maxOf { it.submittedAt }),
+                    lastGraded?.submittedAt,
+                )
+            }.sortedWith(compareBy({ it.question.topicPath }, { it.question.questionNumber }, { it.question.questionHash }))
+    }
+}
 
 /** 한국 날짜 하루 · 주제 하나에 낸 시도의 수 — [answered] = 낸 시도(채점 전 · 옛 판도), [correct] = 그 가운데 채점이 맞음인 것(낸 날에 센다) */
 data class TopicDayAttempts(val day: LocalDate, val topicPath: String, val answered: Int, val correct: Int)

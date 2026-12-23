@@ -69,8 +69,8 @@ object TopicReports {
     }
 
     /**
-     * ② `path_completed` — [questions] = 그 판의 질문 · [attempts] = 그 주제의 보이는 시도(낸 시각 차례) · [completedAt] = 학습 경로의 끝낸 시각.
-     * 지금 질문의 시도([QuizService.isCurrentAttempt]) 가운데 낸 시각이 [completedAt] 이하인 것만 센다(끝낸 뒤의 채점 전 시도 · 두 읽기 사이에 생긴 시도가 빠진다)
+     * ② `path_completed` — [questions] = 그 판의 질문 · [attempts] = 그 주제의 보이는 시도(낸 시각 차례 — [completedAt] 을 정한 그 한 벌) ·
+     * [completedAt] = 학습 경로의 끝낸 시각. 지금 질문의 시도([QuizService.isCurrentAttempt]) 가운데 낸 시각이 [completedAt] 이하인 것만 센다(끝낸 뒤의 시도가 빠진다)
      */
     fun pathCompletedMetrics(questions: List<QuizQuestion>, attempts: List<AttemptSummary>, completedAt: Instant): String {
         val counted = attempts.filter { !it.submittedAt.isAfter(completedAt) }
