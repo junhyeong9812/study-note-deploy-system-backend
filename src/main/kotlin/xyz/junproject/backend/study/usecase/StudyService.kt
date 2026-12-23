@@ -7,6 +7,13 @@ import xyz.junproject.backend.content.domain.DocumentSection
 import xyz.junproject.backend.content.domain.DocumentSections
 import xyz.junproject.backend.content.domain.PathGuard
 import xyz.junproject.backend.content.usecase.NoteSourcePort
+import xyz.junproject.backend.learning.usecase.StudyContentKind
+import xyz.junproject.backend.learning.usecase.StudyContentKindPort
+import xyz.junproject.backend.progress.domain.VisitorToken
+import xyz.junproject.backend.progress.usecase.TopicReport
+import xyz.junproject.backend.progress.usecase.TopicReportKind
+import xyz.junproject.backend.progress.usecase.TopicReportWrite
+import xyz.junproject.backend.study.domain.TopicReports
 import xyz.junproject.backend.progress.usecase.ContrastVerdict
 import xyz.junproject.backend.progress.usecase.StudyContrast
 import xyz.junproject.backend.progress.usecase.StudyPrediction
@@ -183,7 +190,7 @@ class StudyService(
     private val gradingQuota: GradingQuotaPort = GradingQuotaPort.CLOSED,
     /** 채점 제안의 점유(S3b 고침 2 의 10 — 시도마다 · 인스턴스가 둘이어도 한 번) */
     private val gradingClaim: GradingClaimPort = GradingClaimPort.NONE,
-) : StudyChatPort {
+) : StudyChatPort, StudyContentKindPort {
     companion object {
         /** 공통의 "생각의 실마리"(명세 0절 — 모든 절 공통) */
         val THINKING_PROMPTS = listOf("내가 풀어야 한다면 가장 단순한 방법은?", "그 방법은 어디서 문제가 생길까?", "비슷한 문제를 어디서 봤나?")
@@ -297,7 +304,9 @@ class StudyService(
         data class Available(val sha: String, val sections: List<DocumentSection>, val staged: List<StudySection>,
                              val integration: StudyIntegration = StudyIntegration(emptyList(), emptyList()), val questions: String = "",
                              /** 정답 글을 질문마다 나눈 것(S3b 고침 2 의 2 — 퀴즈의 질문마다 정답이 있다) */
-                             val answers: QuizSplitResult.Split? = null) : TopicContent
+                             val answers: QuizSplitResult.Split? = null,
+                             /** 학습 채팅의 판과 같은 값([studyVersionOf]) — 주제를 끝낼 때의 보고 ①의 판(T6a) */
+                             val studyVersion: String = "") : TopicContent
     }
 
     private fun readAt(sha: String, path: String): String? =
@@ -344,10 +353,21 @@ class StudyService(
         val quizNumbers = (content.sections.flatMap { it.questions } + content.integration.questions)
             .mapNotNull { (it.reference as? StudyQuestionReference.Existing)?.number }
         if (quizNumbers.any { answers.answerOf(it) == null }) return TopicContent.Unavailable(UnavailableReason.MALFORMED, ANSWERS_UNSPLITTABLE)
-        return TopicContent.Available(head, DocumentSections.of(summary.orEmpty()), content.sections, content.integration, questions, answers)
+        return TopicContent.Available(head, DocumentSections.of(summary.orEmpty()), content.sections, content.integration, questions, answers,
+            studyVersionOf(summary.orEmpty(), study))
     }
 
     private fun studyPath(topic: String) = "$topic/4-study.md"
+
+    /**
+     * [head] 판의 그 주제에 단계 학습 콘텐츠가 있나(보고 ②의 경계 — T6a 의 I9) — 지금 판의 읽기와 같은 기억([contentOf])을 지난다.
+     * 질문 파일이 없거나 콘텐츠가 없으면 NONE · 꼴이 어긋나면 MALFORMED. 글 저장소의 장애는 던진다
+     */
+    override fun kindAt(head: String, topic: String): StudyContentKind = when (val content = contentOf(topic, head)) {
+        is TopicContent.Available -> StudyContentKind.AVAILABLE
+        TopicContent.NotFound -> StudyContentKind.NONE
+        is TopicContent.Unavailable -> if (content.reason == UnavailableReason.NO_CONTENT) StudyContentKind.NONE else StudyContentKind.MALFORMED
+    }
 
     /** 이미 읽은 정리 글과 학습 콘텐츠 */
     private class StudyTexts(val summary: String, val study: String)
@@ -669,8 +689,12 @@ class StudyService(
         }
         val contrast = StudyContrast(contrastId, topic, sectionId, verdict, explanation, clock.instant())
         val gate = reviewGateFor(requestId, presentedToken)
+        // 판이 바뀌어 DONE 이 풀린 뒤 퀴즈 없는 새 절의 대조가 DONE 을 되살린다(T6a ① — 같은 묶음 안에서 판정 · 로그는 커밋된 뒤)
+        var reportNote: ReportNote? = null
         val outcome = progress.submitContrast(requestId, presentedToken, contrast,
-            isCurrent = { records -> stateOf(content, records, sectionId) == SectionState.CONTRAST })
+            isCurrent = { records -> stateOf(content, records, sectionId) == SectionState.CONTRAST },
+            onSaved = { before, after, insert -> reportNote = studyDoneNote(content, topic, visitorLabelOf(presentedToken), before, after, insert) })
+        if (outcome is StudyWriteOutcome.Stored) reportNote?.let { requestLog.log(requestId, it.message, it.level) }
         return writtenOutcome(content, topic, outcome, gate)
     }
 
@@ -692,14 +716,22 @@ class StudyService(
 
     /**
      * 방문자 줄을 잠근 묶음에서 [work] 로 판정하고 넣는다 — [work] 는 잠금 아래에서 읽은 기록과 그 기록의 상태를 받는다. 응답은 넣은 뒤의 주제 상태.
-     * 다른 방문자가 같은 번호를 막 넣었으면(키 위반) 409 id_taken · DB 오류는 503. 로그에는 갈래 · 주제 · 질문 번호 · 수만
+     * 다른 방문자가 같은 번호를 막 넣었으면(키 위반) 409 id_taken · DB 오류는 503. 로그에는 갈래 · 주제 · 질문 번호 · 수만.
+     * 새로 넣었으면 같은 묶음 안에서 통합이 DONE 이 되었나를 보고 보고를 넣는다(T6a ① — [studyDoneNote]) · 그 로그는 커밋된 뒤에 쓴다.
+     * [visitorLabel] = 방문자 표지(보고 실패의 로그 — 토큰 해시의 앞자리)
      */
     private fun retrieveWrite(requestId: String, action: String, subject: String, visitorId: Long, topic: String, content: TopicContent.Available,
-                              work: (StudyRetrieveSession, Computed, StudyTopicRecords) -> Locked): StudyOutcome<StudyTopicState> {
+                              visitorLabel: String, work: (StudyRetrieveSession, Computed, StudyTopicRecords) -> Locked): StudyOutcome<StudyTopicState> {
+        var reportNote: ReportNote? = null
         val locked = try {
             progress.inStudyLock(visitorId, topic) { session ->
                 val records = session.records()
-                work(session, computeOf(content, records), records)
+                work(session, computeOf(content, records), records).also { locked ->
+                    // 같은 번호의 재전송(already)은 넣은 것이 없다 — 판정하지 않는다
+                    if (locked is Locked.Stored && !locked.already) {
+                        reportNote = studyDoneNote(content, topic, visitorLabel, records, locked.records, session::insertTopicReport)
+                    }
+                }
             }
         } catch (_: DuplicateKeyException) {
             return rejected(requestId, action, StudyRejection.ID_TAKEN, "$subject key taken")
@@ -707,6 +739,7 @@ class StudyService(
             requestLog.log(requestId, "study $action storage failed $subject: ${error.javaClass.simpleName}", "error")
             return StudyOutcome.Rejected(StudyRejection.STORAGE_UNAVAILABLE)
         }
+        reportNote?.let { requestLog.log(requestId, it.message, it.level) }
         return when (locked) {
             is Locked.Refused -> rejected(requestId, action, locked.reason, "$subject ${locked.why}")
             is Locked.Stored -> try {
@@ -716,6 +749,51 @@ class StudyService(
             } catch (failure: ContentUnavailable) {
                 contentFailure(requestId, action, topic, failure)
             }
+        }
+    }
+
+    // ── 주제를 끝낼 때의 보고 ①(T6a) ──────────────────────
+
+    /** 커밋된 뒤에 남길 보고의 로그 한 줄 */
+    private class ReportNote(val message: String, val level: String)
+
+    /** 방문자 표지 — 토큰 해시의 앞자리(히스토리의 `visitor_label` 과 같은 값 · 늘어나는 방문자 번호는 싣지 않는다) */
+    private fun visitorLabelOf(presentedToken: String?): String =
+        presentedToken?.let { VisitorToken.hash(it).take(StudyProgressService.VISITOR_LABEL_CHARS) } ?: "-"
+
+    /**
+     * ①의 판정 — 쓰기 전 기록([before])에서 통합이 DONE 이 아니고 넣은 뒤 기록([after])에서 DONE 이면 그 판의 보고, 아니면 null.
+     * 판정이 [before] 를 보아 DONE 이 그대로인 판의 같은 쓰기는 보고를 만들지 않는다. 새 DB 읽기가 없다(잠금 아래에서 이미 읽은 기록)
+     */
+    private fun studyDoneReport(content: TopicContent.Available, topic: String, before: StudyTopicRecords, after: StudyTopicRecords): TopicReport? {
+        if (computeOf(content, before).integrationState == IntegrationState.DONE) return null
+        val computed = computeOf(content, after)
+        if (computed.integrationState != IntegrationState.DONE) return null
+        val questions = content.staged.flatMap { section -> computed.sectionQuestions[section.sectionId].orEmpty().map { section.sectionId to it } } +
+            computed.integrationQuestions.map { null to it }
+        val now = clock.instant()
+        return TopicReport(UUID.randomUUID(), topic, TopicReportKind.STUDY_DONE, content.studyVersion, content.sha,
+            TopicReports.studyDoneMetrics(content.staged.map { it.sectionId }, questions, after, now), now)
+    }
+
+    /**
+     * ①을 판정하고 [insert](묶음 안의 savepoint 넣기 — 던지지 않는다)로 넣는다 — 던지지 않는다(계산의 Exception 은 stage=compute 로).
+     * 전이가 아니면 null. 실패는 영구 손실이라 ERROR 에 메우는 데 필요한 값(주제 · 종류 · 판 · content_sha · 방문자 표지)을 싣는다(학습자의 글 · 토큰은 없다)
+     */
+    private fun studyDoneNote(content: TopicContent.Available, topic: String, visitorLabel: String, before: StudyTopicRecords, after: StudyTopicRecords,
+                              insert: (TopicReport) -> TopicReportWrite): ReportNote? {
+        val subject = "kind=${TopicReportKind.STUDY_DONE.word} topic=$topic version=${content.studyVersion}"
+        val failed = "study report failed $subject content_sha=${content.sha} visitor=$visitorLabel"
+        val report = try {
+            studyDoneReport(content, topic, before, after) ?: return null
+        } catch (error: Exception) {
+            return ReportNote("$failed stage=compute: ${error.javaClass.simpleName}", "error")
+        }
+        return when (val written = insert(report)) {
+            TopicReportWrite.Saved -> ReportNote("study report saved $subject", "info")
+            TopicReportWrite.Exists -> ReportNote("study report exists $subject", "info")
+            TopicReportWrite.VisitorGone -> ReportNote("$failed stage=insert: VisitorGone", "error")
+            is TopicReportWrite.Failed -> ReportNote("$failed stage=insert: ${written.failure}", "error")
         }
     }
 
@@ -769,7 +847,7 @@ class StudyService(
         val now = clock.instant()
         val (dayStart, dayEnd) = progress.dayOf(now)
         val subject = "topic=${target.topic} question=${target.number}"
-        return retrieveWrite(requestId, action, subject, target.visitorId, target.topic, target.content) { session, computed, records ->
+        return retrieveWrite(requestId, action, subject, target.visitorId, target.topic, target.content, visitorLabelOf(presentedToken)) { session, computed, records ->
             session.hintOwner(hintId)?.let { owner ->
                 return@retrieveWrite if (owner.visitorId == target.visitorId && owner.topicPath == target.topic && owner.questionNumber == target.number)
                     Locked.Stored(records, already = false) else Locked.Refused(StudyRejection.ID_TAKEN, "hint id")
@@ -807,7 +885,7 @@ class StudyService(
         val now = clock.instant()
         val (dayStart, dayEnd) = progress.dayOf(now)
         val subject = "topic=${target.topic} question=${target.number}" + if (request.giveUp) "" else " length=${codePointsOf(text)}"
-        return retrieveWrite(requestId, action, subject, target.visitorId, target.topic, target.content) { session, computed, records ->
+        return retrieveWrite(requestId, action, subject, target.visitorId, target.topic, target.content, visitorLabelOf(presentedToken)) { session, computed, records ->
             session.attemptOwner(attemptId)?.let { owner ->
                 val mine = owner.visitorId == target.visitorId && owner.study && owner.topicPath == target.topic && owner.questionNumber == target.number
                 return@retrieveWrite if (mine) Locked.Stored(records, already = false) else Locked.Refused(StudyRejection.ID_TAKEN, "attempt id")
@@ -899,7 +977,7 @@ class StudyService(
         val (dayStart, dayEnd) = progress.dayOf(now)
         val grade = StudyRetrieval.gradeOf(present)
         val subject = "topic=${attempt.topicPath} question=${attempt.questionNumber} grade=$grade"
-        return retrieveWrite(requestId, action, subject, visitorId, attempt.topicPath, content) { session, computed, records ->
+        return retrieveWrite(requestId, action, subject, visitorId, attempt.topicPath, content, visitorLabelOf(presentedToken)) { session, computed, records ->
             val stored = records.attempts.firstOrNull { it.attemptId == attemptId } ?: return@retrieveWrite Locked.Refused(StudyRejection.NOT_CURRENT, "attempt")
             if (stored.grade != null) {
                 return@retrieveWrite if (stored.kind == StudyAttemptKind.ANSWER) Locked.Stored(records, already = true)
@@ -1107,7 +1185,7 @@ class StudyService(
             val slot = index + 1
             StudyConnection(if (slot == 1) connectionId else UUID.nameUUIDFromBytes("$connectionId/$slot".toByteArray(Charsets.UTF_8)), topic, slot, text, now)
         }
-        return retrieveWrite(requestId, action, "topic=$topic texts=${texts.size}", visitorId, topic, content) { session, computed, records ->
+        return retrieveWrite(requestId, action, "topic=$topic texts=${texts.size}", visitorId, topic, content, visitorLabelOf(presentedToken)) { session, computed, records ->
             session.connectionOwner(connectionId)?.let { owner ->
                 return@retrieveWrite if (owner.visitorId == visitorId && owner.topicPath == topic) Locked.Stored(records, already = false)
                 else Locked.Refused(StudyRejection.ID_TAKEN, "connection id")

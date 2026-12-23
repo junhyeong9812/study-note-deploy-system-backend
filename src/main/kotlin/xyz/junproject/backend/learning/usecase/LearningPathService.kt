@@ -12,7 +12,12 @@ import xyz.junproject.backend.progress.usecase.QuestionAttempts
 import xyz.junproject.backend.progress.usecase.ReadingMark
 import xyz.junproject.backend.progress.usecase.ReadingOutcome
 import xyz.junproject.backend.progress.usecase.StudyProgressService
+import xyz.junproject.backend.progress.usecase.TopicReport
+import xyz.junproject.backend.progress.usecase.TopicReportKind
+import xyz.junproject.backend.progress.usecase.TopicReportWrite
 import xyz.junproject.backend.progress.usecase.VisitorRead
+import xyz.junproject.backend.study.domain.TopicReports
+import org.springframework.dao.DataAccessException
 import xyz.junproject.backend.quiz.domain.QuizQuestion
 import xyz.junproject.backend.quiz.domain.QuizSplitResult
 import xyz.junproject.backend.quiz.domain.QuizSplitter
@@ -31,6 +36,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.UUID
 import java.util.concurrent.TimeoutException
 
 /** 학습 경로가 거절하는 까닭 — 컨트롤러가 응답의 상태와 code(이름의 소문자)로 옮긴다 */
@@ -113,6 +119,15 @@ data class LearningHistory(
     val days: List<HistoryDay>,
 )
 
+/** 보고 조회가 ②를 채웠나 — 채움(넣을 것이 없었던 것 포함) · 이번에는 못 채움(다음 조회가 다시 한다). 응답에는 이름의 소문자 */
+enum class CompletionCheck { DONE, SKIPPED }
+
+/** ②의 채우기 한 번 — [check] 와 이번에 넣은 줄의 수 */
+data class CompletionFill(val check: CompletionCheck, val filled: Int)
+
+/** 보고 조회의 한 쪽 — [completionCheck] 는 방문자의 기록을 읽었을 때만 · [nextOffset] 은 늘 요청할 수 있는 값(넘으면 null) */
+data class ReportPage(val progress: ProgressLoad, val completionCheck: CompletionCheck?, val reports: List<TopicReport>, val nextOffset: Int?)
+
 /** 읽음 표시를 낸 결과 — [markedAt] 은 지금 상태를 만든 표시의 시각(표시가 없거나 저장하지 않았으면 null), [cookieToken] 은 저장했을 때만 */
 data class ReadingResult(val topic: String, val read: Boolean, val markedAt: Instant?, val cookieToken: String?, val notSavedReason: NotSavedReason?)
 
@@ -142,6 +157,8 @@ class LearningPathService(
     private val questionReadLimit: Int = QUESTION_READ_LIMIT,
     /** 새 방문자의 분당 상한 — 앱은 퀴즈의 첫 답과 함께 쓰는 하나를 넘긴다(설정) */
     private val newVisitorLimit: NewVisitorLimit = NewVisitorLimit(Clock.systemUTC()),
+    /** 그 판의 주제에 단계 학습 콘텐츠가 있나(보고 ②의 경계) — 앱은 StudyService 를 넘긴다(설정) */
+    private val studyContentKind: StudyContentKindPort = StudyContentKindPort.UNAVAILABLE,
 ) : AutoCloseable {
     companion object {
         /** 한 계산이 함께 띄우는 git 읽기의 수 */
@@ -162,6 +179,11 @@ class LearningPathService(
         const val HISTORY_DAYS_MIN = 1
         const val HISTORY_DAYS_MAX = 84
         private val HISTORY_DAYS_FORM = Regex("[0-9]{1,3}")
+        /** 보고 조회의 쪽 — `limit` 1 ~ 50(기본 20) · `offset` 0 ~ 10,000(기본 0) */
+        const val REPORT_LIMIT_DEFAULT = 20
+        const val REPORT_LIMIT_MAX = 50
+        const val REPORT_OFFSET_MAX = 10_000
+        private val REPORT_PAGE_FORM = Regex("[0-9]{1,5}")
 
         /** 경로 id 의 꼴 — 폴더 경로로 보고 그 안의 글 경로로 [PathGuard] 의 검증을 거친다(`..` · `.` · 빈 마디 · `/` 로 시작 · `.git`) */
         fun isWellFormedId(value: String): Boolean =
@@ -651,6 +673,137 @@ class LearningPathService(
         requestLog.log(requestId, "learning history progress=loaded days=$days history_days=${historyDays.size} " +
             "completed=${historyDays.sumOf { it.completed.size }} current_path=${currentPath?.id ?: "-"} content=${if (content == null) "unavailable" else "loaded"}")
         return LearningOutcome.Done(LearningHistory(ProgressLoad.LOADED, today, records.visitorLabel, currentPath, historyDays))
+    }
+
+    // ── 주제를 끝낼 때의 보고(T6a) ─────────────────────────
+
+    /** 쪽 칸의 값 — 없으면 [default], 숫자 글자가 아니거나 [range] 밖이면 null */
+    private fun pageValueOf(value: String?, default: Int, range: IntRange): Int? =
+        if (value == null) default else value.takeIf(REPORT_PAGE_FORM::matches)?.toInt()?.takeIf { it in range }
+
+    /**
+     * 보고 조회(`GET /api/learning/reports`) — 차례: 쪽 칸의 꼴(틀리면 invalid_request — 기록 · 글을 읽기 전) → 식별(쿠키 없음 · 모르는 토큰은
+     * `none` · 방문자를 만들지 않는다) → ②의 채우기([fillCompletionReports]) → 목록(`created_at` 내림차순 · [limit] + 1 줄을 읽어 남으면 다음 쪽).
+     * 기록을 읽지 못하면 `unavailable` 과 빈 목록. 로그에는 수만
+     */
+    fun reports(requestId: String, presentedToken: String?, limitValue: String?, offsetValue: String?): LearningOutcome<ReportPage> {
+        val limit = pageValueOf(limitValue, REPORT_LIMIT_DEFAULT, 1..REPORT_LIMIT_MAX)
+        val offset = pageValueOf(offsetValue, 0, 0..REPORT_OFFSET_MAX)
+        if (limit == null || offset == null) {
+            requestLog.log(requestId, "learning reports rejected(invalid_request) limit length=${limitValue?.length} offset length=${offsetValue?.length}", "warning")
+            return LearningOutcome.Rejected(LearningRejection.INVALID_REQUEST)
+        }
+        val read = progress.visitorReports(requestId, presentedToken) { visitorId, visitorLabel ->
+            val fill = fillCompletionReports(requestId, visitorId, visitorLabel)
+            fill to progress.topicReportsOf(visitorId, limit + 1, offset)
+        }
+        val page = when (read) {
+            is VisitorRead.Read -> {
+                val (fill, rows) = read.value
+                val nextOffset = (offset + limit).takeIf { rows.size > limit && it <= REPORT_OFFSET_MAX }
+                ReportPage(ProgressLoad.LOADED, fill.check, rows.take(limit), nextOffset).also {
+                    requestLog.log(requestId, "learning reports progress=loaded check=${fill.check.name.lowercase()} filled=${fill.filled} " +
+                        "count=${it.reports.size} offset=$offset")
+                }
+            }
+            VisitorRead.NoVisitor -> ReportPage(ProgressLoad.NONE, null, emptyList(), null)
+            VisitorRead.StorageUnavailable -> ReportPage(ProgressLoad.UNAVAILABLE, null, emptyList(), null)
+        }
+        if (page.progress != ProgressLoad.LOADED) {
+            requestLog.log(requestId, "learning reports progress=${page.progress.name.lowercase()} check=- filled=0 count=0 offset=$offset")
+        }
+        return LearningOutcome.Done(page)
+    }
+
+    /**
+     * ②의 채우기 — 단계 학습 콘텐츠가 없는 경로의 퀴즈 주제 가운데 지금 끝나 있는데 그 판의 보고가 없는 것을 넣는다(`path_completed`).
+     * 끝냄과 끝낸 시각은 학습 경로의 계산([groupsOf] → [topicProgress]) 그대로다. 판정의 head 는 트리의 판([Layout.sha]) 하나 — 질문 · 학습 콘텐츠의 종류 ·
+     * 보고의 `content_sha` 가 모두 그 판의 것이다. 되풀이해도 결과가 같다(이미 있는 키는 건너뛰고, 저장소의 UNIQUE 가 한 줄을 지킨다).
+     * 보고를 읽는 다른 길(로드맵 — T6b)도 읽기 전에 이것을 부른다. 기록 읽기의 DB 오류(DataAccessException)는 던진다 — 부르는 쪽이 장애로.
+     * 그 밖의 실패(글 저장소 장애 · 계산 · 넣기)는 로그와 [CompletionCheck.SKIPPED] 로 — 던지지 않는다. [visitorLabel] 은 실패 로그의 방문자 표지
+     */
+    fun fillCompletionReports(requestId: String, visitorId: Long, visitorLabel: String): CompletionFill {
+        val (layout, questions) = try {
+            layout(requestId).let { layout -> layout to questionsOf(requestId, layout) }
+        } catch (_: ContentUnavailable) {
+            return fillSkipped(requestId, "content_unavailable", 0)
+        }
+        val rows = progress.gradedQuestionAttemptsOf(visitorId, questionReadLimit + 1)
+        if (rows.size > questionReadLimit) return fillSkipped(requestId, "over_limit", 0)
+        val completed = try {
+            groupsOf(layout, questions, rows.map { it.question }, emptyMap(), rows.associate { it.question to it.lastGradedSubmittedAt })
+                .flatMap { group -> group.paths.flatMap { it.topics } }
+                .filter { it.kind == TopicKind.QUIZ && it.state == TopicState.COMPLETED && it.completedAt != null }
+                .distinctBy { it.topic }
+        } catch (error: Exception) {
+            requestLog.log(requestId, "study report failed kind=${TopicReportKind.PATH_COMPLETED.word} topic=- version=- visitor=$visitorLabel " +
+                "stage=compute: ${error.javaClass.simpleName}", "error")
+            return CompletionFill(CompletionCheck.SKIPPED, 0)
+        }
+        if (completed.isEmpty()) return CompletionFill(CompletionCheck.DONE, 0)
+        val existing = progress.pathReportKeysOf(visitorId)
+        var filled = 0
+        var skipped = false
+        for (topic in completed) {
+            val topicQuestions = questions[topic.topic] ?: continue       // 끝난 quiz 주제에는 늘 있다
+            val version = TopicReports.questionVersion(topicQuestions)
+            if ((topic.topic to version) in existing) continue
+            // 단계 학습의 주제 경로가 아니면 단계 학습이 있을 수 없다 — ②
+            val kind = if (!StudyService.isTopicPath(topic.topic)) StudyContentKind.NONE else try {
+                studyContentKind.kindAt(layout.sha, topic.topic)
+            } catch (_: Exception) {
+                return fillSkipped(requestId, "content_unavailable", filled)
+            }
+            if (kind == StudyContentKind.AVAILABLE) continue                // ①의 몫(I9)
+            val subject = "kind=${TopicReportKind.PATH_COMPLETED.word} topic=${topic.topic} version=$version"
+            val failed = "study report failed $subject visitor=$visitorLabel"
+            val report = try {
+                val attempts = progress.topicAttemptsOf(visitorId, topic.topic)
+                // 두 읽기 사이에 기록이 바뀌었나 — 질문마다 채점된 시도 가운데 가장 늦은 낸 시각이 접은 줄의 것과 같아야 한다(끝냄과 수치가 같은 상태를 본다)
+                val changed = topicQuestions.any { question ->
+                    val folded = rows.firstOrNull { QuizService.isCurrentAttempt(question, it.question.questionNumber, it.question.questionHash) &&
+                        it.question.topicPath == topic.topic }?.lastGradedSubmittedAt
+                    val reread = attempts.filter { it.grade != null && QuizService.isCurrentAttempt(question, it.questionNumber, it.questionHash) }
+                        .maxOfOrNull { it.submittedAt }
+                    folded != reread
+                }
+                if (changed) {
+                    requestLog.log(requestId, "study report skipped reason=changed topic=${topic.topic}")
+                    continue
+                }
+                TopicReport(UUID.randomUUID(), topic.topic, TopicReportKind.PATH_COMPLETED, version, layout.sha,
+                    TopicReports.pathCompletedMetrics(topicQuestions, attempts, topic.completedAt!!), clock.instant())
+            } catch (error: DataAccessException) {
+                throw error
+            } catch (error: Exception) {
+                requestLog.log(requestId, "$failed stage=compute: ${error.javaClass.simpleName}", "error")
+                skipped = true
+                continue
+            }
+            val written = try {
+                progress.insertTopicReport(visitorId, report)
+            } catch (error: Exception) {
+                TopicReportWrite.Failed(error.javaClass.simpleName)
+            }
+            when (written) {
+                TopicReportWrite.Saved -> {
+                    filled += 1
+                    requestLog.log(requestId, "study report saved $subject")
+                }
+                TopicReportWrite.Exists -> requestLog.log(requestId, "study report exists $subject")
+                TopicReportWrite.VisitorGone -> requestLog.log(requestId, "study report skipped reason=visitor_gone topic=${topic.topic}", "warning")
+                is TopicReportWrite.Failed -> {
+                    requestLog.log(requestId, "$failed stage=insert: ${written.failure}", "error")
+                    skipped = true
+                }
+            }
+        }
+        return CompletionFill(if (skipped) CompletionCheck.SKIPPED else CompletionCheck.DONE, filled)
+    }
+
+    private fun fillSkipped(requestId: String, reason: String, filled: Int): CompletionFill {
+        requestLog.log(requestId, "learning reports fill skipped reason=$reason", "warning")
+        return CompletionFill(CompletionCheck.SKIPPED, filled)
     }
 
     /**
