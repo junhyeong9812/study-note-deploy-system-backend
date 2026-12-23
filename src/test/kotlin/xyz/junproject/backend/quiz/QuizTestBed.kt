@@ -142,7 +142,7 @@ object QuizContent {
     /** 정답이 모자라 쪼갤 수 없는 주제(질문 1 · 2, 정답 1) */
     const val BROKEN_TOPIC = "cs/broken/missing-answer"
     /** cs 밖 — 파일은 있지만 이번 범위가 아니다 */
-    const val OUTSIDE_TOPIC = "languages/kotlin/basics"
+    const val OUTSIDE_TOPIC = "reference/kotlin/basics"
     /** 기록은 있으나 지금은 없어진 주제 */
     const val GONE_TOPIC = "cs/gone/removed-topic"
 

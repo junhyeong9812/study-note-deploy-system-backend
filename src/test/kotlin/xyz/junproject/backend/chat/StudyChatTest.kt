@@ -341,7 +341,7 @@ class StudyChatTest {
             assertEquals(422, response.status, "($what) ${response.body}")
             assertEquals(422, escalate(docPath = docPath, companion = companion).status, "($what) 단추")
         }
-        listOf("../x", "cs", "languages/kotlin/basics", "").forEach { topic ->
+        listOf("../x", "cs", "reference/kotlin/basics", "").forEach { topic ->
             assertEquals(422, chat(studyTopic = topic, docPath = "$topic/2-summary.md").status, "(study_topic '$topic')")
         }
         val plain = mockMvc.perform(MockMvcRequestBuilders.post("/api/chat").contentType(MediaType.APPLICATION_JSON).accept(MediaType.TEXT_PLAIN)

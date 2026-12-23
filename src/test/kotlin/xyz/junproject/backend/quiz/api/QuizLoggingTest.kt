@@ -67,7 +67,7 @@ class QuizLoggingTest {
             "$TOPIC\rreq-forged:backend:FORGED-RETURN",
             "$TOPIC:FORGED-COLON",
             "cs/../FORGED-TRAVERSAL",
-            "languages/FORGED-OUTSIDE",
+            "reference/FORGED-OUTSIDE",
         )
         forgedTopics.forEach { topic ->
             bed.questions(topic)

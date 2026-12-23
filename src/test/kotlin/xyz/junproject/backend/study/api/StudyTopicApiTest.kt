@@ -204,7 +204,7 @@ class StudyTopicApiTest {
         val missing = bed.topic(StudyFixture.MISSING_TOPIC)
         assertEquals(404, missing.status, bed.text(missing))
         assertEquals("not_found", bed.errorCode(missing))
-        listOf(null, "", "../etc", "cs/../secret", "languages/kotlin/basics", "cs/os/90-study-sample/", "cs/os/90-study-sample/2-summary.md").forEach { topic ->
+        listOf(null, "", "../etc", "cs/../secret", "reference/kotlin/basics", "cs/os/90-study-sample/", "cs/os/90-study-sample/2-summary.md").forEach { topic ->
             val response = bed.topic(topic)
             assertEquals(422, response.status, "($topic) ${bed.text(response)}")
             assertEquals("invalid_request", bed.errorCode(response), "($topic)")
