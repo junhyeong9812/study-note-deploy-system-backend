@@ -84,6 +84,9 @@ class AccountApiUnchangedTest {
     }
 
     private fun startAgain(enabled: Boolean) {
+        // 계정의 기록 주인은 익명의 지우기(deleteVisitor — world.reset 이 부른다)로 지워지지 않는다 — 계정의 길로 먼저 지운다
+        world.fake.failing.clear()
+        world.fake.visitorsByHash.keys.filter { it.startsWith("account:") }.forEach { world.fake.deleteAccountRecords(it.removePrefix("account:").toLong()) }
         world.reset()
         world.fake.sessions.clear()
         world.install(treeService, ReportFixture.baseFiles(), sha)
