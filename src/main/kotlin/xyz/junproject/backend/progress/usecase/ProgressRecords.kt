@@ -465,7 +465,10 @@ interface ProgressRecords {
     /** [from, until) 사이에 낸 시도의 수 */
     fun countAttemptsBetween(visitorId: Long, from: Instant, until: Instant): Int
     fun countAttempts(visitorId: Long): Int
-    /** 방문자 줄과 그 시도 · 채점을 지운다 — 지운 시도의 수 */
+    /**
+     * 익명 방문자의 줄과 그 시도 · 채점을 지운다 — 지운 시도의 수. 지울 줄이 없으면(그 사이 지워졌거나 로그인이 계정의 기록으로 옮김) DataAccessException —
+     * 지우지 못한 것을 0건 지움으로 답하지 않는다
+     */
     fun deleteVisitor(visitorId: Long): Int
     /**
      * 첫 답(쿠키 없음 · 모르는 토큰) — 방문자 줄과 시도를 한 트랜잭션으로 넣는다(명세 15). 시도 번호가 이미 다른 방문자의 것이면

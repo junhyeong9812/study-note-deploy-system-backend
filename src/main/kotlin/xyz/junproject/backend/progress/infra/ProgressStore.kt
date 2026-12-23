@@ -770,9 +770,13 @@ class ProgressStore(
                 statement.executeQuery().use { result -> result.next(); result.getObject(1, OffsetDateTime::class.java).toInstant() }
             }
 
+        /**
+         * 방문자 줄을 지우고 그 시도의 수를 낸다 — 자리: 번호 · 계정의 기록 주인인가. 지운 줄이 없으면 결과도 없다(시도가 0 인 방문자를 지운 것과 가른다).
+         * 기다리는 사이 로그인이 그 줄을 계정의 기록 주인으로 바꿨으면 둘째 자리가 맞지 않아 지우지 않는다
+         */
         const val DELETE_VISITOR = """
-            WITH removed AS (DELETE FROM study_visitor WHERE id = ? RETURNING id)
-            SELECT count(*) FROM quiz_attempt WHERE visitor_id IN (SELECT id FROM removed)"""
+            WITH removed AS (DELETE FROM study_visitor WHERE id = ? AND (account_id IS NOT NULL) = ? RETURNING id)
+            SELECT (SELECT count(*) FROM quiz_attempt WHERE visitor_id = removed.id) FROM removed"""
 
         const val INSERT_VISITOR = "INSERT INTO study_visitor (token_hash, last_visit_on, created_at) VALUES (?, ?, ?) RETURNING id"
 
@@ -1075,6 +1079,7 @@ class ProgressStore(
                 val visitorId = lockAccountVisitors(connection, accountTokenHash(accountId), null).values.singleOrNull() ?: return@inTransaction 0
                 connection.prepareStatement(DELETE_VISITOR.trimIndent()).use { statement ->
                     statement.setLong(1, visitorId)
+                    statement.setBoolean(2, true)
                     statement.executeQuery().use { result -> result.next(); result.getInt(1) }
                 }
             }
@@ -1186,9 +1191,9 @@ class ProgressStore(
     override fun countAttempts(visitorId: Long): Int =
         reach { database -> database.queryForObject("SELECT count(*) FROM quiz_attempt WHERE visitor_id = ?", Int::class.java, visitorId)!! }
 
-    /** 한 문장 — 바깥 SELECT 는 지우기 전의 스냅숏을 보므로 지운 방문자의 시도 수가 나온다(시도 · 채점 · 읽음 표시 · 예측 · 대조 · 보고는 ON DELETE CASCADE) */
+    /** 한 문장 — 바깥 SELECT 는 지우기 전의 스냅숏을 보므로 지운 방문자의 시도 수가 나온다(시도 · 채점 · 읽음 표시 · 예측 · 대조 · 보고는 ON DELETE CASCADE). 지운 줄이 없으면 queryForObject 가 던진다 */
     override fun deleteVisitor(visitorId: Long): Int =
-        reach { database -> database.queryForObject(DELETE_VISITOR.trimIndent(), Int::class.java, visitorId)!! }
+        reach { database -> database.queryForObject(DELETE_VISITOR.trimIndent(), Int::class.java, visitorId, false)!! }
 
     /**
      * 첫 답 — 방문자 줄과 시도를 한 트랜잭션으로(명세 15). 시도 번호가 남의 것이면(동시에 넣는 중인 남의 줄은 그 끝을 기다린다)

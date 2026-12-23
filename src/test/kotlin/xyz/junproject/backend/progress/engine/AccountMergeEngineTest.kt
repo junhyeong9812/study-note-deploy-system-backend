@@ -1,5 +1,6 @@
 package xyz.junproject.backend.progress.engine
 
+import jakarta.servlet.http.Cookie
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
@@ -8,16 +9,33 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.mock.web.MockHttpServletResponse
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+import org.springframework.test.web.servlet.setup.MockMvcBuilders
+import xyz.junproject.backend.learning.report.ReportFixture
+import xyz.junproject.backend.progress.domain.VisitorToken
 import xyz.junproject.backend.progress.infra.AccountTransactionStage
 import xyz.junproject.backend.progress.infra.ProgressStore
 import xyz.junproject.backend.progress.usecase.AccountLogin
 import xyz.junproject.backend.progress.usecase.AccountMergeResult
+import xyz.junproject.backend.progress.usecase.AccountSessions
 import xyz.junproject.backend.progress.usecase.AnswerSubmission
 import xyz.junproject.backend.progress.usecase.DroppedUnits
 import xyz.junproject.backend.progress.usecase.OpinionSource
 import xyz.junproject.backend.progress.usecase.QuizOpinion
+import xyz.junproject.backend.progress.usecase.StudyProgressService
 import xyz.junproject.backend.progress.usecase.TopicReport
 import xyz.junproject.backend.progress.usecase.TopicReportKind
+import xyz.junproject.backend.study.RetrieveFixture
+import xyz.junproject.backend.study.StudyFixture
+import xyz.junproject.backend.study.StudyTestBed
+import xyz.junproject.backend.study.api.StudyController
+import xyz.junproject.backend.study.connect
+import xyz.junproject.backend.study.installRetrieve
+import xyz.junproject.backend.study.integrationOf
+import xyz.junproject.backend.study.passQuestion
+import xyz.junproject.backend.study.usecase.StudyService
+import xyz.junproject.backend.study.visitorAtAlphaQuiz
 import java.sql.Timestamp
 import java.time.Duration
 import java.time.Instant
@@ -362,6 +380,100 @@ class AccountMergeEngineTest {
         }
         assertEquals(1, count("SELECT count(*) FROM topic_report"))
         assertEquals(1, store.countAttempts(target))
+    }
+
+    /** 합치기가 방문자 줄을 잠근 동안 같은 브라우저의 다른 탭이 익명 쿠키로 내 기록 지우기를 보낸다 — 그 응답 */
+    private fun deletionDuringMerge(bed: StudyTestBed, cookie: Cookie): MockHttpServletResponse {
+        lateinit var deletion: Future<MockHttpServletResponse>
+        atMergeStage = { stage ->
+            if (stage == AccountTransactionStage.AFTER_VISITORS_LOCKED) {
+                deletion = later { bed.perform(MockMvcRequestBuilders.delete("/api/quiz/my-records").cookie(cookie)) }
+                awaitBlocked()
+            }
+        }
+        login(VisitorToken.hash(cookie.value), session = "merged")
+        return deletion.get(20, TimeUnit.SECONDS)
+    }
+
+    private fun assertNotDeleted(bed: StudyTestBed, response: MockHttpServletResponse) = assertAll(
+        { assertEquals(503, response.status, bed.text(response)) },
+        { assertEquals("not_fully_deleted", bed.errorCode(response)) },
+        { assertEquals("failed", (bed.body(response)["data"] as Map<*, *>)["quiz_records"]) },
+        { assertNull(response.getCookie("study_visitor"), "지우지 못했는데 방문자 쿠키를 만료시켰다") },
+    )
+
+    @Test
+    fun `익명의 기록 지우기가 옮기는 합치기와 겹치면 지웠다고 답하지 않는다`() {
+        StudyTestBed(records = store).use { bed ->
+            val target = account()
+            attempt(target, 1, 1)
+            val cookie = bed.knownVisitor()
+            attempt(store.findVisitor(VisitorToken.hash(cookie.value))!!.id, 1, 2)
+            val response = deletionDuringMerge(bed, cookie)
+            assertAll(
+                { assertEquals(2, store.countAttempts(target), "계정의 기록 수") },
+                { assertEquals(target, store.findSessionVisitor("merged", now)?.visitor?.id, "새 세션") },
+                { assertNotDeleted(bed, response) },
+            )
+            // 합친 뒤 옛 쿠키로 다시 누르면 모르는 방문자다 — 지금의 답(지울 것이 없음) 그대로
+            val again = bed.perform(MockMvcRequestBuilders.delete("/api/quiz/my-records").cookie(cookie))
+            assertEquals(200 to 0, again.status to bed.data(again)["deleted_attempts"])
+        }
+    }
+
+    @Test
+    fun `익명의 기록 지우기가 입양과 겹치면 계정의 기록과 새 세션을 지우지 않는다`() {
+        StudyTestBed(records = store).use { bed ->
+            val cookie = bed.knownVisitor()
+            val browser = store.findVisitor(VisitorToken.hash(cookie.value))!!.id
+            attempt(browser, 1, 1)
+            val response = deletionDuringMerge(bed, cookie)
+            assertAll(
+                { assertEquals(1, store.countAttempts(browser), "계정의 기록 수") },
+                { assertEquals(browser, store.findSessionVisitor("merged", now)?.visitor?.id, "새 세션") },
+                { assertNotDeleted(bed, response) },
+            )
+        }
+    }
+
+    // ── 받아들인 한계 ─────────────────────────────────────
+
+    @Test
+    fun `받아들인 한계 - 합친 결과로 비로소 끝난 주제에는 study_done 보고가 생기지 않는다`() {
+        // 이 보고는 통합을 DONE 으로 넘기는 학습 쓰기 안에서만 들어간다. 합치기도 보고를 넣게 고치면 끝의 0 을 1 로 바꾼다
+        StudyTestBed(records = store).use { bed ->
+            bed.installRetrieve()
+            // 노트북: 옛 판에서 끝냈다(옛 판의 보고 하나)
+            val laptop = bed.visitorAtAlphaQuiz()
+            bed.passQuestion("Q1", laptop)
+            listOf(RetrieveFixture.BRAVO, RetrieveFixture.CHARLIE).forEach { bed.predictAndContrast(it.order, laptop, RetrieveFixture.TOPIC) }
+            bed.passQuestion("Q2", laptop)
+            assertEquals(200, bed.connect(listOf("노트북의 연결 쓰기 — 전환으로 이어진다"), laptop).status)
+            bed.passQuestion("Q3", laptop)
+            // 새 판에 절 하나가 늘었다. 폰: 새 판에서 통합의 퀴즈(Q3) 앞까지
+            bed.commit("b7".repeat(20), mapOf("${RetrieveFixture.TOPIC}/4-study.md" to ReportFixture.studyWithStagedRead(RetrieveFixture.TOPIC)))
+            bed.clock.advance(Duration.ofHours(1))
+            val phone = bed.visitorAtAlphaQuiz()
+            bed.passQuestion("Q1", phone)
+            listOf(RetrieveFixture.BRAVO, StudyFixture.READ, RetrieveFixture.CHARLIE).forEach { bed.predictAndContrast(it.order, phone, RetrieveFixture.TOPIC) }
+            bed.passQuestion("Q2", phone)
+            assertEquals(200, bed.connect(listOf("폰의 연결 쓰기 — 전환으로 이어진다"), phone).status)
+            fun stateOf(cookie: Cookie) = integrationOf(bed.data(bed.topic(RetrieveFixture.TOPIC, cookie)))["state"]
+            listOf(laptop, phone).forEach { assertNotEquals("DONE", stateOf(it), "준비: 새 판에서 이미 끝났다") }
+
+            login(VisitorToken.hash(laptop.value))
+            val session = VisitorToken.issueSession()
+            login(VisitorToken.hash(phone.value), session = VisitorToken.hash(session))
+
+            val progress = StudyProgressService(store, bed.clock, bed.logs.requestLog, accountSessions = AccountSessions(setOf(4242)))
+            val service = StudyService(bed.notes, progress, bed.clock, bed.logs.requestLog, bed.newVisitorLimit, bed.grader, bed.gradingQuota, bed.gradingClaim)
+            val merged = MockMvcBuilders.standaloneSetup(StudyController(service, bed.logs.requestLog)).build()
+                .perform(MockMvcRequestBuilders.get("/api/study/topic").param("topic", RetrieveFixture.TOPIC).cookie(Cookie("study_visitor", session))).andReturn().response
+            assertEquals("DONE", integrationOf(bed.data(merged))["state"], "합친 기록으로 주제가 끝나야 한다")
+            val newVersion = ReportFixture.studyVersion(StudyFixture.SUMMARY, ReportFixture.studyWithStagedRead(RetrieveFixture.TOPIC))
+            assertEquals(1, count("SELECT count(*) FROM topic_report WHERE kind = 'study_done'"), "옛 판의 보고")
+            assertEquals(0, count("SELECT count(*) FROM topic_report WHERE version = ?", newVersion))
+        }
     }
 
     // ── 지우기와 정리 ─────────────────────────────────────

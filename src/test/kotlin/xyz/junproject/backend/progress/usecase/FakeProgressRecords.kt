@@ -243,6 +243,9 @@ class FakeProgressRecords : ProgressRecords {
 
     override fun deleteVisitor(visitorId: Long): Int {
         call("deleteVisitor")
+        if (visitorsByHash.none { (hash, visitor) -> visitor.id == visitorId && !hash.startsWith("account:") }) {
+            throw DataAccessResourceFailureException("visitor gone (fake)")
+        }
         return removeVisitor(visitorId)
     }
 

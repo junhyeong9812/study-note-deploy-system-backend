@@ -241,13 +241,18 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 | `POST /api/account/logout`(JSON — 아니면 415) | `{logged_out}` · 지운 세션이 있을 때만 `study_visitor` 를 만료시킨다 |
 
 - `result`: `ok` · `denied` · `state_mismatch` · `state_expired` · `state_reused` · `invalid_request` · `code_rejected` · `github_unavailable` · `not_allowed` · `storage_unavailable` · `busy` · `login_unavailable`.
-- **설정**: `GITHUB_OAUTH_CLIENT_ID` · `GITHUB_OAUTH_CLIENT_SECRET` · `GITHUB_OAUTH_REDIRECT_URI`(`https://` · `#` 없음) · `ACCOUNT_LOGIN_SECRET`(32바이트 이상) · `ACCOUNT_ALLOWED_GITHUB_IDS`(숫자 id 의 쉼표 목록). 하나라도 비었거나 꼴이 틀리면 로그인 기능이 꺼지고, 이미 발급한 세션도 듣지 않는다(기록은 남는다). 뜰 때 한 줄: 켜짐 `account login: on(…)` · 다섯이 모두 비었으면 INFO `account login: off(not configured)` · 일부만 있거나 꼴이 틀리면 WARN `account login: off(missing=[…] malformed=[…])`(이름만). 속도 제한이 주소를 `CLAUDE_RUNNER_SECRET` 에서 가른 열쇠로 해시하므로, 그것이 비면 켜져 있어도 모든 콜백이 `busy` 다(뜰 때 WARN 한 줄).
+- **설정**: `GITHUB_OAUTH_CLIENT_ID` · `GITHUB_OAUTH_CLIENT_SECRET` · `GITHUB_OAUTH_REDIRECT_URI`(`https://` · `#` 없음) · `ACCOUNT_LOGIN_SECRET`(32바이트 이상) · `ACCOUNT_ALLOWED_GITHUB_IDS`(숫자 id 의 쉼표 목록), 그리고 Claude 실행 자리와 함께 쓰는 `CLAUDE_RUNNER_SECRET`(속도 제한이 주소를 해시하는 열쇠를 여기서 가른다). 하나라도 비었거나 꼴이 틀리면 로그인 기능이 꺼지고, 이미 발급한 세션도 듣지 않는다(기록은 남는다). 뜰 때 한 줄: 켜짐 `account login: on(…)` · 앞의 다섯이 모두 비었으면 INFO `account login: off(not configured)` · 일부만 있거나 꼴이 틀리면 WARN `account login: off(missing=[…] malformed=[…])`(이름만).
 - **토큰**: 쿠키 `study_visitor` 에 익명 토큰(43글자)이나 세션 토큰(`s1_` + 43글자)이 든다. 익명 꼴은 방문자 표로만, 세션 꼴은 세션 표(`account_session` — 토큰의 해시만)로만 찾는다. 세션은 마지막으로 쓴 때부터 적어도 30일, 많아야 31일 뒤에 풀린다. 허용 목록에서 빠진 계정의 세션은 다음 요청부터 듣지 않는다.
 - **계정의 기록 주인**: `study_visitor` 의 줄 하나(`account_id` = 계정 · `token_hash` = `account:<계정 id>`). 어떤 토큰으로도 찾아지지 않고 1년 정리에서 지우지 않는다.
 - **합치기**(로그인 때 한 트랜잭션): 계정에 기록 주인이 없으면 브라우저의 방문자 줄이 그대로 기록 주인이 되고, 있으면 줄을 옮긴다(열쇠와 내용은 그대로 — `visitor_id` 만 바뀐다). 두 쪽에 다 있는 단계 학습 단위는 더 최근에 쓴 쪽만 남는다: 예측 · 대조는 절마다 · 힌트와 학습 질문의 답은 질문마다 · 연결은 주제마다 · 보고는 (주제, 종류, 판)마다. 위키 퀴즈 · 복습의 답과 읽음 표시는 모두 옮긴다. 질문의 "쓴 시각"은 힌트를 연 때 · 답을 낸 때 · 채점한 때 · 다시 시도에서 포기한 때 가운데 가장 나중이다. 합치기는 되돌릴 수 없다.
 - 방문자에 매인 표를 더하면 `ProgressStore.RECORD_TABLES` 에도 더한다 — 빠지면 합치기가 그 표의 줄을 옮기지 않고 잃는다.
 - **내 기록 지우기**(`DELETE /api/quiz/my-records`)를 로그인한 채 부르면 계정의 기록 전부와 그 계정의 세션 전부가 지워진다(계정 줄은 남는다). 대화 이력은 그 브라우저의 것만 지운다.
 - Redis 의 표시: `account-login-state:<해시>`(state 는 한 번만) · `account-login-source:<해시>`(한 익명 기록은 먼저 온 계정만 가져간다) 각 600초 · `account-login:<주소의 HMAC>:<분>`(주소마다 분당 10 — 주소는 글자로 두지 않는다). Redis 에 닿지 못하면 로그인은 `busy` 로 끝난다.
+- **알려진 한계**(기록을 잃지는 않는다):
+  - 두 기기의 기록을 합친 결과로 주제가 비로소 끝나면 그 주제의 `study_done` 보고는 생기지 않는다 — 이 보고는 통합을 DONE 으로 넘기는 학습 쓰기 안에서만 들어가고, 보고 조회가 채우는 것은 `path_completed` 뿐이다. 원본 기록은 남고 주제의 상태는 DONE 으로 보인다.
+  - 로그인과 겹쳐 떠난 익명 쓰기의 응답이 늦게 오면 세션 쿠키를 옛 토큰(또는 새 익명 토큰)으로 덮어 로그아웃된 것처럼 보일 수 있다. 이미 저장한 기록은 계정에 있고 다시 로그인하면 보인다.
+  - 합치는 동안 들어온 채점이 404 `attempt_not_found` 로 답하면서 저장될 수 있다 — 시도가 이 방문자의 것인지는 기다리기 전에 보고, 넣기는 합치기가 끝난 뒤 계정으로 옮겨진 그 시도에 된다.
+  - 익명의 "내 기록 지우기"가 로그인과 겹치면 지우지 않고 503 `not_fully_deleted` 로 답한다(쿠키는 그대로 — 다시 누르면 그때의 쿠키로 지운다). 같은 지우기 둘이 정확히 겹친 때의 뒤의 것도 같다.
 
 ## Claude 로 넘김
 
