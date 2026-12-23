@@ -66,6 +66,55 @@ class LearningPathRealConfigTest {
             "animation" to listOf("advanced-effects"),
         )
 
+        /**
+         * cs/data-structure 의 읽는 차례 — 커리큘럼(`cs/data-structure/curriculum.md`)의 번호 차례(설계 `2026-12-23/learning-path-config/design.md` ③-1 의 목록).
+         * 번호가 겹치는 폴더(01 · 02 · 19 · 25 · 26 · 29)가 있어 이름순과 다르다
+         */
+        val DATA_STRUCTURE_ORDER = listOf(
+            "01-data-structures-basics", "02-adt-and-cost-contracts", "01-dynamic-array", "02-linked-list", "03-stack", "04-queue-deque",
+            "05-hashmap", "29-open-addressing", "06-binary-search-tree", "07-heap", "08-graph", "09-trie", "20-radix-trie", "10-lru-cache",
+            "14-union-find", "15-b-tree", "16-red-black-tree", "24-lsm-tree", "19-lsm-merge-model", "11-bloom-filter", "19-probabilistic-counting",
+            "12-skip-list", "31-consistent-hashing", "32-inverted-index", "25-ring-buffer", "26-timer-structures", "27-merkle-tree",
+            "29-concurrent-data-structures", "33-filesystem", "35-allocator", "34-dependency-resolver", "13-segment-tree", "17-fenwick-tree",
+            "18-bitset", "21-suffix-array", "22-sparse-table", "23-splay-tree", "25-spatial-index", "26-persistent", "28-rope", "30-interval-tree",
+            "43-ds-symptom-index", "44-ds-incidents",
+        )
+
+        /** cs/data-structure 의 번호 없는 폴더(같은 주제의 폴더가 둘) — 차례에 적지 않아 적힌 주제 뒤(맨 끝)에 선다 */
+        const val DATA_STRUCTURE_UNLISTED = "lsm-merge-model"
+
+        /** cs/algorithm 의 읽는 차례 — 커리큘럼(`cs/algorithm/curriculum.md`)의 번호 차례(설계 ③-1 의 목록) */
+        val ALGORITHM_ORDER = listOf(
+            "01-algorithm-basics", "02-asymptotic-analysis", "03-recursion", "06-binary-search", "01-elementary-sort", "02-merge-sort",
+            "03-quick-sort", "04-heap-sort", "09-sorting-in-practice", "05-non-comparison-sort", "11-external-sort-and-k-way-merge",
+            "12-hash-functions", "10-prefix-sum", "08-two-pointers", "09-sliding-window", "07-parametric-search", "11-bfs", "12-dfs", "14-dijkstra",
+            "15-bellman-floyd", "18-scc", "17-mst", "23-greedy", "24-divide-conquer", "21-dp-basics", "22-dp-advanced", "13-backtracking",
+            "25-string-matching", "27-string-hashing", "26-aho-corasick", "28-number-theory", "29-bit-manipulation",
+            "33-lossless-compression-lz77-huffman", "34-modern-codecs-lz4-zstd-brotli", "16-euler-path", "19-network-flow", "20-a-star",
+            "30-sweeping", "39-randomized-algorithms", "40-complexity-p-np", "41-computability-and-halting", "42-alg-symptom-index", "43-alg-incidents",
+        )
+
+        /** cs/web-platform 의 마감 둘(증상 색인 · 실사건) — 본문 주제 25 ~ 27 보다 뒤 */
+        val WEB_PLATFORM_CLOSING = listOf("23-web-symptom-index", "24-web-incidents")
+
+        /** cs/web-platform 의 읽는 차례 — 영역 README 의 절 차례(설계 ③-1): 01 ~ 22 를 번호대로, 그다음 25 ~ 27, 마감 둘은 맨 뒤 */
+        val WEB_PLATFORM_ORDER = listOf(
+            "01-browser-architecture", "02-rendering-pipeline", "03-event-loop", "04-dom-and-event-model", "05-fetch-from-browser",
+            "06-browser-storage", "07-service-workers-and-offline", "08-web-performance-vitals", "09-js-modules-and-bundling",
+            "10-rendering-strategies", "11-accessibility-basics", "12-internationalization-and-localization", "13-critical-path-and-resource-loading",
+            "14-image-optimization", "15-web-font-loading", "16-long-tasks-and-web-workers", "17-list-virtualization", "18-ui-rerender-and-memoization",
+            "19-hydration-cost-and-partial-hydration", "20-performance-budgets-and-regression-gates", "21-component-and-state-patterns",
+            "22-islands-and-micro-frontends",
+            "25-stacking-context-and-containing-block", "26-portals-and-two-trees", "27-modal-dialog-behavior",
+        ) + WEB_PLATFORM_CLOSING
+
+        /** 차례를 전부 적는 cs 영역 셋 — 경로 id → 글 저장소의 실제 주제 폴더(차례대로 · 적지 않는 폴더는 맨 끝) */
+        val THREE_AREA_TOPICS: Map<String, List<String>> = linkedMapOf(
+            "cs/data-structure" to DATA_STRUCTURE_ORDER + DATA_STRUCTURE_UNLISTED,
+            "cs/algorithm" to ALGORITHM_ORDER,
+            "cs/web-platform" to WEB_PLATFORM_ORDER,
+        )
+
         private const val QUESTIONS = "# 질문\n\n## 질문\n\n1. 무엇인가?\n"
         private const val ANSWERS = "# 정답\n\n## 정답\n\n### 1. 정답\n\n이것\n"
     }
@@ -176,5 +225,60 @@ class LearningPathRealConfigTest {
             assertTrue(pathIdsOf(group).all { (it as String).startsWith("$section/") }, group.toString())
         }
         assertTrue(groups.any { it["section"] == "cs" && "cs/os" in pathIdsOf(it) }, groups.toString())
+    }
+
+    // ── 번호가 겹치는 cs 영역 셋의 차례(학습 경로 설정 LPC-2) ───────────────
+
+    /** 세 영역의 주제를 글 저장소의 실제 폴더 이름으로 꾸민 트리에 둔다(트리의 폴더는 이름순) */
+    private fun putThreeAreas() {
+        THREE_AREA_TOPICS.forEach { (pathId, folders) ->
+            folders.forEach { folder ->
+                put("$pathId/$folder/1-question.md", QUESTIONS)
+                put("$pathId/$folder/3-answer.md", ANSWERS)
+            }
+        }
+    }
+
+    /** 그 경로에 대한 "차례의 이름이 트리에 없다" WARN — 차례에 오타가 있으면 그 이름이 여기에 실린다 */
+    private fun orderWarningsAbout(pathId: String) =
+        logs.lines.filter { it.startsWith("WARN") && it.contains("order names missing") && it.contains("$pathId/") }
+
+    @Test
+    fun `실제 설정의 data-structure 차례는 커리큘럼의 번호 차례다`() {
+        putThreeAreas()
+        val names = names(data(mockMvc().path("cs/data-structure")))
+        assertEquals(DATA_STRUCTURE_ORDER + DATA_STRUCTURE_UNLISTED, names)
+        assertEquals(emptyList<String>(), orderWarningsAbout("cs/data-structure"))
+    }
+
+    @Test
+    fun `실제 설정의 algorithm 차례는 커리큘럼의 번호 차례다`() {
+        putThreeAreas()
+        val names = names(data(mockMvc().path("cs/algorithm")))
+        assertEquals(ALGORITHM_ORDER, names)
+        assertEquals(emptyList<String>(), orderWarningsAbout("cs/algorithm"))
+    }
+
+    @Test
+    fun `실제 설정의 web-platform 의 마감 둘은 맨 뒤다`() {
+        putThreeAreas()
+        val names = names(data(mockMvc().path("cs/web-platform")))
+        assertEquals(WEB_PLATFORM_CLOSING, names.takeLast(2), names.toString())
+        assertEquals(WEB_PLATFORM_ORDER, names)
+        assertEquals(emptyList<String>(), orderWarningsAbout("cs/web-platform"))
+    }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun `실제 설정의 세 영역의 orders 에 두 번 적힌 이름이 없다`() {
+        val config = javaClass.classLoader.getResourceAsStream(LearningPlan.RESOURCE)!!.use { json.readValue(it, Map::class.java) }
+        val orders = (config["orders"] as List<Map<String, Any?>>?).orEmpty()
+        THREE_AREA_TOPICS.keys.forEach { pathId ->
+            val entries = orders.filter { it["path"] == pathId }
+            assertEquals(1, entries.size, "$pathId 의 orders 는 하나여야 한다: ${orders.map { it["path"] }}")
+            val topics = entries.single()["topics"] as List<String>
+            val repeated = topics.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+            assertEquals(emptySet<String>(), repeated, "$pathId 의 orders 에 두 번 적힌 이름")
+        }
     }
 }
