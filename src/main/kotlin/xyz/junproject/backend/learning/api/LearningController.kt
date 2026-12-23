@@ -46,6 +46,8 @@ class LearningController(
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build()
+        /** 저장된 보고의 metrics(서버가 쓴 JSON)를 응답의 객체로 */
+        private val metricsJson: JsonMapper = JsonMapper.builder().build()
     }
 
     private fun statusOf(reason: LearningRejection): HttpStatus = when (reason) {
@@ -132,6 +134,34 @@ class LearningController(
                         "completed" to day.completed.map { mapOf("topic" to it.topic, "name" to it.name) },
                     )
                 },
+            )
+        }
+    }
+
+    /**
+     * 주제를 끝낼 때의 보고(T6a) — `?limit=<1..50>&offset=<0..10000>`. 쿠키의 방문자 자신의 것만(방문자 · 보고 번호를 가리키는 칸은 받지 않는다).
+     * 쿠키를 읽기만 한다(`Set-Cookie` 없음). 조회 앞에 ②(단계 학습 콘텐츠가 없는 주제의 끝냄)를 채운다
+     */
+    @GetMapping("/reports")
+    fun reports(
+        @RequestParam(required = false) limit: String?,
+        @RequestParam(required = false) offset: String?,
+        @CookieValue(VisitorCookie.NAME, required = false) visitorToken: String?,
+        @RequestHeader("X-Request-Id", required = false) incomingId: String?,
+    ): ResponseEntity<Map<String, Any?>> {
+        val requestId = requestLog.acceptOrIssue(incomingId)
+        return respond(learningPathService.reports(requestId, visitorToken, limit, offset)) { page ->
+            mapOf(
+                "progress" to page.progress.name.lowercase(),
+                "completion_check" to page.completionCheck?.name?.lowercase(),
+                "reports" to page.reports.map { report ->
+                    mapOf(
+                        "report_id" to report.reportId.toString(), "topic" to report.topicPath, "kind" to report.kind.word,
+                        "version" to report.version, "content_sha" to report.contentSha, "created_at" to report.createdAt.toString(),
+                        "metrics" to metricsJson.readValue(report.metricsJson, LinkedHashMap::class.java),
+                    )
+                },
+                "next_offset" to page.nextOffset,
             )
         }
     }

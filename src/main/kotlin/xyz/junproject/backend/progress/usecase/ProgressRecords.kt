@@ -68,7 +68,29 @@ data class QuestionAttempts(
  * [question] 과 그 마지막 채점([QuestionAttempts.lastGrade])을 고른 시도의 낸 시각 — 채점된 시도 가운데 가장 늦게 낸 시각이라
  * 뒤의 채점 전 시도는 옮기지 않는다([QuestionAttempts.lastSubmittedAt] 은 채점 전 시도까지 본다). 채점된 시도가 없으면 null. 히스토리의 끝낸 날이 쓴다
  */
-data class GradedQuestionAttempts(val question: QuestionAttempts, val lastGradedSubmittedAt: Instant?)
+data class GradedQuestionAttempts(val question: QuestionAttempts, val lastGradedSubmittedAt: Instant?) {
+    companion object {
+        /** 같은 낸 시각의 시도를 가르는 차례 — 시도 번호의 글자 차례(PostgreSQL 의 uuid 차례 — 바이트를 부호 없이 견준다. [UUID.compareTo] 는 부호 있게 견줘 다르다) */
+        private val SUBMITTED_ORDER = compareBy<AttemptSummary>({ it.submittedAt }, { it.attemptId.toString() })
+
+        /**
+         * 이미 읽은 시도를 메모리에서 질문 하나(주제 · 번호 · 해시)로 접는다 — 저장소의 접기([ProgressRecords.gradedQuestionAttemptsOf] ·
+         * `ProgressStore.QUESTION_ATTEMPTS`)와 같은 규칙: [QuestionAttempts.attempts] = 줄 수 · [QuestionAttempts.lastGrade] = 채점된 시도 가운데
+         * (낸 시각, 시도 번호)의 차례로 마지막인 것(`ORDER BY submitted_at DESC, attempt_id DESC` 의 첫 줄)의 등급 · [QuestionAttempts.lastSubmittedAt] =
+         * 가장 늦은 낸 시각 · [lastGradedSubmittedAt] = 그 마지막 채점된 시도의 낸 시각. [attempts] 는 시도를 읽는 길이 돌려준 보이는 시도여야 한다
+         * (저장소의 접기와 같은 조건 — 학습 흐름의 확정 전 시도 · 채점 없는 복습 시도가 빠진 것). 돌려주는 차례는 주제 · 번호 · 해시(글자 차례).
+         * 한 번 읽은 기록에서 끝냄의 판정과 보고의 수치를 함께 셀 때 쓴다(T6a ②)
+         */
+        fun foldOf(attempts: List<AttemptSummary>): List<GradedQuestionAttempts> =
+            attempts.groupBy { Triple(it.topicPath, it.questionNumber, it.questionHash) }.map { (key, group) ->
+                val lastGraded = group.filter { it.grade != null }.maxWithOrNull(SUBMITTED_ORDER)
+                GradedQuestionAttempts(
+                    QuestionAttempts(key.first, key.second, key.third, group.size, lastGraded?.grade, group.maxOf { it.submittedAt }),
+                    lastGraded?.submittedAt,
+                )
+            }.sortedWith(compareBy({ it.question.topicPath }, { it.question.questionNumber }, { it.question.questionHash }))
+    }
+}
 
 /** 한국 날짜 하루 · 주제 하나에 낸 시도의 수 — [answered] = 낸 시도(채점 전 · 옛 판도), [correct] = 그 가운데 채점이 맞음인 것(낸 날에 센다) */
 data class TopicDayAttempts(val day: LocalDate, val topicPath: String, val answered: Int, val correct: Int)
@@ -235,6 +257,12 @@ interface StudyRetrieveSession {
     /** 그 질문의 보이는 시도(낸 시각의 차례 · 본문 없이) — 잠금 아래에서 복습일인가를 다시 판정한다(S4 고침 2 의 4) */
     fun questionAttempts(topicPath: String, questionNumber: Int): List<AttemptSummary> =
         throw org.springframework.dao.DataAccessResourceFailureException("this progress store keeps no review records")
+    /**
+     * 보고 한 줄을 이 묶음 안에서 넣는다(T6a ①) — savepoint 안에서: 넣기가 실패해도 묶음은 살아 있고 [TopicReportWrite.Failed] 를 돌려준다.
+     * savepoint 를 만들거나 되돌리지 못하면(묶음을 이어 쓸 수 없다) DataAccessException 을 던진다 — 묶음 전체가 실패한다.
+     * 기본(보고를 두지 않는 저장소): 실패
+     */
+    fun insertTopicReport(report: TopicReport): TopicReportWrite = TopicReportWrite.Failed("NoTopicReportStore")
 }
 
 // ── 오늘의 복습(S4)의 기록 ────────────────────────────────────
@@ -289,6 +317,35 @@ data class NewReviewAttempt(
     /** 포기의 번호(S4 고침 3 의 3 — 답 전 포기는 그 시도 번호 자신을 `give_up_id` 에 남겨 번호의 종류를 안다) */
     val giveUpId: UUID? = null,
 )
+
+// ── 주제를 끝낼 때의 보고(T6a) ─────────────────────────────
+
+/** 보고의 종류 — ① 단계 학습의 통합이 DONE 이 된 쓰기 · ② 단계 학습 콘텐츠가 없는 주제의 학습 경로 끝냄. 표 · 응답에는 [word] */
+enum class TopicReportKind(val word: String) { STUDY_DONE("study_done"), PATH_COMPLETED("path_completed") }
+
+/**
+ * 보고 한 줄(표 `topic_report`) — 덧붙이기만 한다. [version] = 판(① `studyVersion` 8자 · ② 질문 집합의 지문 64자) · [contentSha] = 판단한 head ·
+ * [metricsJson] = 수 · 시각 · 식별자만 담은 JSON(학습자의 글도 글 저장소의 글도 없다) · [createdAt] = 넣은 때
+ */
+data class TopicReport(
+    val reportId: UUID,
+    val topicPath: String,
+    val kind: TopicReportKind,
+    val version: String,
+    val contentSha: String,
+    val metricsJson: String,
+    val createdAt: Instant,
+)
+
+/** 보고를 넣은 결과 — 던지지 않는다. 같은 (방문자, 주제, 종류, 판)이 이미 있으면 [Exists](처음 줄이 그대로) */
+sealed interface TopicReportWrite {
+    data object Saved : TopicReportWrite
+    data object Exists : TopicReportWrite
+    /** 넣기 전에 방문자 줄이 지워졌다(FK 위반) — ②에서만 */
+    data object VisitorGone : TopicReportWrite
+    /** [failure] = 예외의 클래스 이름만(문구에 값이 섞일 수 있어 싣지 않는다) */
+    data class Failed(val failure: String) : TopicReportWrite
+}
 
 /** 저장된 예측 · 대조의 갈래 — 새로 넣음 · 같은 번호의 재전송(처음 결과) · 이미 낸 절(다른 번호 — 처음 것이 그대로) */
 enum class StudyWriteResult { SAVED, REPLAYED, ALREADY }
@@ -407,9 +464,13 @@ interface ProgressRecords {
      * 예측 번호가 이미 다른 방문자의 것이면 아무것도 남기지 않고 null. DB 오류면 아무것도 남기지 않고 DataAccessException
      */
     fun recordFirstPrediction(tokenHash: String, today: LocalDate, prediction: StudyPrediction): StudyTopicRecords?
-    /** 대조를 덧붙인다 — [recordPrediction] 과 같은 묶음 · 같은 차례([isCurrent] 는 "그 절이 지금 CONTRAST 인가" · 상한은 그날의 대조 수) */
+    /**
+     * 대조를 덧붙인다 — [recordPrediction] 과 같은 묶음 · 같은 차례([isCurrent] 는 "그 절이 지금 CONTRAST 인가" · 상한은 그날의 대조 수).
+     * [onSaved] 는 새로 넣었을 때만(SAVED) 같은 묶음 안에서 부른다 — (넣기 전 기록, 넣은 뒤 기록, 이 묶음 안의 보고 넣기 — T6a ①)
+     */
     fun recordContrast(visitorId: Long, contrast: StudyContrast, isCurrent: (StudyTopicRecords) -> Boolean,
-                       dayStart: Instant, dayEnd: Instant, dailyLimit: Int): StudyWrite
+                       dayStart: Instant, dayEnd: Instant, dailyLimit: Int,
+                       onSaved: (StudyTopicRecords, StudyTopicRecords, (TopicReport) -> TopicReportWrite) -> Unit = { _, _, _ -> }): StudyWrite
     /**
      * 이 방문자의 그 학습 시도(S3b) — 없거나 남의 것이거나 위키의 시도면 null.
      * 기본(인출의 기록을 두지 않는 저장소): 학습 시도가 없다
@@ -427,4 +488,13 @@ interface ProgressRecords {
     fun isStudyFlowAttempt(visitorId: Long, attemptId: UUID): Boolean = studyAttemptOf(visitorId, attemptId) != null
     /** 이 방문자의 복습 기록(S4 — 잠금 없이 읽는다). 기본(복습의 기록을 두지 않는 저장소): 없음 */
     fun reviewRecordsOf(visitorId: Long, dayStart: Instant, dayEnd: Instant): ReviewRecords = ReviewRecords.EMPTY
+    /**
+     * 보고 한 줄을 넣는다(T6a ② — 묶음 없이 한 문장). 같은 (방문자, 주제, 종류, 판)이 있으면 [TopicReportWrite.Exists] · 방문자 줄이 없으면
+     * [TopicReportWrite.VisitorGone] · 넣기 문장의 실패는 [TopicReportWrite.Failed]. DB 에 닿지 못하면 DataAccessException
+     */
+    fun insertTopicReport(visitorId: Long, report: TopicReport): TopicReportWrite
+    /** 이 방문자의 ② 보고(`path_completed`)가 이미 있는 (주제, 판) */
+    fun pathReportKeysOf(visitorId: Long): Set<Pair<String, String>>
+    /** 이 방문자의 보고 — `created_at` 내림차순 · 같으면 `report_id` 내림차순, [offset] 부터 [limit] 줄 */
+    fun topicReportsOf(visitorId: Long, limit: Int, offset: Int): List<TopicReport>
 }

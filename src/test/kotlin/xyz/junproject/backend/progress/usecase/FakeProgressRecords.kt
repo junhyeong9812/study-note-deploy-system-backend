@@ -119,10 +119,13 @@ class FakeProgressRecords : ProgressRecords {
     /** 최근 시도 읽기가 받은 한도 */
     val recentReadLimits = mutableListOf<Int>()
 
+    /** 저장소의 `ORDER BY submitted_at, attempt_id` — 같은 시각이면 시도 번호의 글자 차례(PostgreSQL 의 uuid 차례 — 바이트를 부호 없이 견준다) */
+    private val submittedOrder = compareBy<StoredAttempt>({ it.submittedAt }, { it.attemptId.toString() })
+
     override fun attemptsOfTopic(visitorId: Long, topicPath: String): List<AttemptSummary> {
         call("attemptsOfTopic")
         topicReads += visitorId to topicPath
-        return visibleOf(visitorId).filter { it.topicPath == topicPath }.sortedBy { it.submittedAt }.map(::visibleSummaryOf)
+        return visibleOf(visitorId).filter { it.topicPath == topicPath }.sortedWith(submittedOrder).map(::visibleSummaryOf)
     }
 
     override fun attemptsOfQuestion(visitorId: Long, topicPath: String, questionNumber: Int): List<StoredAttempt> {
@@ -158,10 +161,8 @@ class FakeProgressRecords : ProgressRecords {
     }
 
     private fun foldQuestions(visitorId: Long, limit: Int): List<GradedQuestionAttempts> {
-        // 같은 시각이면 시도 번호의 글자 차례(PostgreSQL 의 uuid 차례 — 바이트를 부호 없이 견준다)
-        val order = compareBy<StoredAttempt>({ it.submittedAt }, { it.attemptId.toString() })
         return visibleOf(visitorId).groupBy { Triple(it.topicPath, it.questionNumber, it.questionHash) }.map { (key, group) ->
-            val lastGraded = group.filter { it.grade != null }.maxWithOrNull(order)
+            val lastGraded = group.filter { it.grade != null }.maxWithOrNull(submittedOrder)
             GradedQuestionAttempts(QuestionAttempts(key.first, key.second, key.third, group.size, lastGraded?.grade, group.maxOf { it.submittedAt }),
                 lastGraded?.submittedAt)
         }.sortedWith(compareBy({ it.question.topicPath }, { it.question.questionNumber }, { it.question.questionHash })).take(limit)
@@ -298,8 +299,9 @@ class FakeProgressRecords : ProgressRecords {
         studyConnections.filter { it.first == visitorId && it.second.topicPath == topicPath }.map { it.second }.sortedBy { it.slot },
     )
 
-    /** 방문자의 학습 기록을 지운다 — 시도 줄을 먼저 지운 뒤 부른다(시도가 없는 학습 시도 · 그 요소 확인은 저장소의 CASCADE 처럼 함께 사라진다) */
+    /** 방문자의 학습 기록 · 보고를 지운다 — 시도 줄을 먼저 지운 뒤 부른다(시도가 없는 학습 시도 · 그 요소 확인은 저장소의 CASCADE 처럼 함께 사라진다) */
     private fun removeStudyRecordsOf(visitorId: Long) = synchronized(studyPredictions) {
+        topicReports.removeIf { it.first == visitorId }
         studyPredictions.removeIf { it.first == visitorId }
         studyContrasts.removeIf { it.first == visitorId }
         studyHints.removeIf { it.first == visitorId }
@@ -319,7 +321,8 @@ class FakeProgressRecords : ProgressRecords {
 
     /** 저장소의 묶음과 같은 차례 — 같은 번호 → 남의 번호 → 이미 낸 절 → 지금 상태 → 그날의 수 → 넣기 */
     private fun <T> recordStudy(visitorId: Long, rows: MutableList<Pair<Long, T>>, row: T, keyOf: (T) -> StudyRowKey,
-                                isCurrent: (StudyTopicRecords) -> Boolean, dayStart: Instant, dayEnd: Instant, dailyLimit: Int): StudyWrite =
+                                isCurrent: (StudyTopicRecords) -> Boolean, dayStart: Instant, dayEnd: Instant, dailyLimit: Int,
+                                onSaved: (StudyTopicRecords, StudyTopicRecords, (TopicReport) -> TopicReportWrite) -> Unit = { _, _, _ -> }): StudyWrite =
         synchronized(studyPredictions) {
             if (visitorsByHash.values.none { it.id == visitorId }) throw DataAccessResourceFailureException("visitor gone (fake)")
             val key = keyOf(row)
@@ -333,7 +336,17 @@ class FakeProgressRecords : ProgressRecords {
             if (!isCurrent(records)) return StudyWrite.NotCurrent
             if (mine.count { !it.submittedAt.isBefore(dayStart) && it.submittedAt.isBefore(dayEnd) } >= dailyLimit) return StudyWrite.DailyLimitReached
             rows += visitorId to row
-            StudyWrite.Stored(studyRecordsLocked(visitorId, key.topicPath), StudyWriteResult.SAVED)
+            val after = studyRecordsLocked(visitorId, key.topicPath)
+            val reportCount = topicReports.size
+            try {
+                onSaved(records, after) { report -> insertReportLocked(visitorId, report) }
+            } catch (failure: Throwable) {
+                // 저장소의 묶음처럼 통째로 되돌린다 — 넣은 줄과 고리가 넣은 보고
+                rows.removeAt(rows.lastIndex)
+                while (topicReports.size > reportCount) topicReports.removeAt(topicReports.lastIndex)
+                throw failure
+            }
+            StudyWrite.Stored(after, StudyWriteResult.SAVED)
         }
 
     override fun recordPrediction(visitorId: Long, prediction: StudyPrediction, isCurrent: (StudyTopicRecords) -> Boolean,
@@ -344,10 +357,11 @@ class FakeProgressRecords : ProgressRecords {
     }
 
     override fun recordContrast(visitorId: Long, contrast: StudyContrast, isCurrent: (StudyTopicRecords) -> Boolean,
-                                dayStart: Instant, dayEnd: Instant, dailyLimit: Int): StudyWrite {
+                                dayStart: Instant, dayEnd: Instant, dailyLimit: Int,
+                                onSaved: (StudyTopicRecords, StudyTopicRecords, (TopicReport) -> TopicReportWrite) -> Unit): StudyWrite {
         call("recordContrast")
         return recordStudy(visitorId, studyContrasts, contrast, { StudyRowKey(it.contrastId, it.topicPath, it.sectionId, it.submittedAt) },
-            isCurrent, dayStart, dayEnd, dailyLimit)
+            isCurrent, dayStart, dayEnd, dailyLimit, onSaved)
     }
 
     override fun recordFirstPrediction(tokenHash: String, today: LocalDate, prediction: StudyPrediction): StudyTopicRecords? {
@@ -446,6 +460,63 @@ class FakeProgressRecords : ProgressRecords {
                 session.rollback()
                 throw failure
             }
+        }
+    }
+
+    // ── 주제를 끝낼 때의 보고(T6a) — (방문자 번호, 보고). [studyPredictions] 의 잠금 아래에서만 만진다 ─────────────────
+
+    val topicReports = mutableListOf<Pair<Long, TopicReport>>()
+
+    /** 참이면 보고 넣기가 DB 오류가 아닌 예외(IllegalStateException)를 던진다 — 결과로 돌려주지 않는다 */
+    @Volatile var reportInsertThrows = false
+
+    /**
+     * 참이면 묶음(인출의 쓰기 묶음) 안의 보고 넣기가 DataAccessResourceFailureException 을 던진다 — 저장소가 savepoint 를 만들거나
+     * 되돌리지 못한 경우(묶음을 이어 쓸 수 없다)의 흉내. 묶음 밖의 넣기(②)는 듣지 않는다
+     */
+    @Volatile var sessionReportInsertFailsStorage = false
+
+    /**
+     * 표 `topic_report` 처럼 — 같은 (방문자, 주제, 종류, 판)은 한 줄(EXISTS) · 방문자 줄이 없으면 FK 위반(VISITOR_GONE).
+     * [failing] 에 `insertTopicReport` 가 들면 넣기만 실패한다 — 던지지 않고 FAILED. [reportInsertThrows] 면 던진다. [failingAll] 은 [call] 로 듣는다
+     */
+    private fun insertReportLocked(visitorId: Long, report: TopicReport): TopicReportWrite {
+        if (reportInsertThrows) {
+            calls += "insertTopicReport"
+            throw IllegalStateException("report insert failure (fake)")
+        }
+        if (!failingAll && "insertTopicReport" in failing) {
+            calls += "insertTopicReport"
+            return TopicReportWrite.Failed("DataAccessResourceFailureException")
+        }
+        call("insertTopicReport")
+        if (visitorsByHash.values.none { it.id == visitorId }) return TopicReportWrite.VisitorGone
+        val taken = topicReports.any { (owner, row) ->
+            owner == visitorId && row.topicPath == report.topicPath && row.kind == report.kind && row.version == report.version
+        }
+        if (taken) return TopicReportWrite.Exists
+        topicReports += visitorId to report
+        return TopicReportWrite.Saved
+    }
+
+    override fun insertTopicReport(visitorId: Long, report: TopicReport): TopicReportWrite =
+        synchronized(studyPredictions) { insertReportLocked(visitorId, report) }
+
+    override fun pathReportKeysOf(visitorId: Long): Set<Pair<String, String>> {
+        call("pathReportKeysOf")
+        return synchronized(studyPredictions) {
+            topicReports.filter { (owner, row) -> owner == visitorId && row.kind == TopicReportKind.PATH_COMPLETED }
+                .map { it.second.topicPath to it.second.version }.toSet()
+        }
+    }
+
+    /** 저장소의 차례 — `created_at` 내림차순, 같으면 `report_id` 내림차순(글자 차례) */
+    override fun topicReportsOf(visitorId: Long, limit: Int, offset: Int): List<TopicReport> {
+        call("topicReportsOf")
+        return synchronized(studyPredictions) {
+            topicReports.filter { it.first == visitorId }.map { it.second }
+                .sortedWith(compareByDescending<TopicReport> { it.createdAt }.thenByDescending { it.reportId.toString() })
+                .drop(offset).take(limit)
         }
     }
 
@@ -556,6 +627,17 @@ class FakeProgressRecords : ProgressRecords {
             if (stored.grade != null) throw DuplicateKeyException("quiz_grade key taken (fake)")
             attempts[attemptId] = stored.copy(grade = grade, gradedAt = gradedAt)
             undo += { attempts[attemptId]?.let { attempts[attemptId] = it.copy(grade = null, gradedAt = null) } }
+        }
+
+        /** 묶음 안의 보고 넣기 — 표의 UNIQUE 처럼 같은 키는 EXISTS · [failing] 의 `insertTopicReport` 면 던지지 않고 FAILED(savepoint 의 되돌림처럼 묶음은 산다) */
+        override fun insertTopicReport(report: TopicReport): TopicReportWrite {
+            if (sessionReportInsertFailsStorage) {
+                calls += "insertTopicReport"
+                throw DataAccessResourceFailureException("report savepoint could not be set (fake)")
+            }
+            val written = insertReportLocked(visitorId, report)
+            if (written == TopicReportWrite.Saved) undo += { topicReports.removeIf { it.second.reportId == report.reportId } }
+            return written
         }
 
         override fun insertConnections(connections: List<StudyConnection>) = connections.forEach { connection ->

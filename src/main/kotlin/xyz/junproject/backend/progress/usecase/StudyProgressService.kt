@@ -409,9 +409,13 @@ class StudyProgressService(
 
     /**
      * 대조를 덧붙인다 — [isCurrent] = "이 기록이면 그 절이 지금 CONTRAST 인가". 모르는 방문자는 예측이 없어 대조할 절이 없다 — 방문자를 만들지 않고 거절.
-     * 묶음 · 차례는 [submitPrediction] 의 아는 방문자와 같다. 로그에는 주제 · 절 id · 갈래 · 길이 · 결과만
+     * 묶음 · 차례는 [submitPrediction] 의 아는 방문자와 같다. 로그에는 주제 · 절 id · 갈래 · 길이 · 결과만.
+     * [onSaved] 는 새로 넣었을 때 같은 묶음 안에서 불린다([ProgressRecords.recordContrast] — 보고 T6a ①)
      */
-    fun submitContrast(requestId: String, presentedToken: String?, contrast: StudyContrast, isCurrent: (StudyTopicRecords) -> Boolean): StudyWriteOutcome {
+    fun submitContrast(
+        requestId: String, presentedToken: String?, contrast: StudyContrast, isCurrent: (StudyTopicRecords) -> Boolean,
+        onSaved: (StudyTopicRecords, StudyTopicRecords, (TopicReport) -> TopicReportWrite) -> Unit = { _, _, _ -> },
+    ): StudyWriteOutcome {
         val subject = "topic=${contrast.topicPath} section=${contrast.sectionId} verdict=${contrast.verdict} " +
             "length=${contrast.explanation?.let { it.codePointCount(0, it.length) } ?: 0}"
         val (dayStart, dayEnd) = dayOf(contrast.submittedAt)
@@ -421,7 +425,7 @@ class StudyProgressService(
                 VisitorLookup.Unavailable -> return StudyWriteOutcome.StorageUnavailable
                 VisitorLookup.Unknown -> return StudyWriteOutcome.NotCurrent.also { logStudyWrite(requestId, "contrast", subject, it, newVisitor = false) }
             }
-            val written = records.recordContrast(visitor.id, contrast, isCurrent, dayStart, dayEnd, DAILY_CONTRAST_LIMIT)
+            val written = records.recordContrast(visitor.id, contrast, isCurrent, dayStart, dayEnd, DAILY_CONTRAST_LIMIT, onSaved)
             return outcomeOf(written, presentedToken!!).also { logStudyWrite(requestId, "contrast", subject, it, newVisitor = false) }
         } catch (error: DataAccessException) {
             logStorageFailure(requestId, "contrast($subject)", error)
@@ -565,6 +569,33 @@ class StudyProgressService(
             // 식별을 지난 토큰은 꼴이 맞는 제시된 토큰이다(Found 는 그때만 나온다)
             LearningHistoryRecords(VisitorToken.hash(presentedToken!!).take(VISITOR_LABEL_CHARS), questions, days, readingMarks)
         }
+
+    // ── 주제를 끝낼 때의 보고(T6a) ─────────────────────────
+
+    /**
+     * 보고 조회의 묶음 — 한 번의 식별로 [work](방문자 번호, 방문자 표지 — 토큰 해시의 앞 [VISITOR_LABEL_CHARS] 자)를 돈다.
+     * 방문자를 만들지 않는다. [work] 안의 DB 오류(DataAccessException)는 로그와 [VisitorRead.StorageUnavailable] 로
+     */
+    fun <T> visitorReports(requestId: String, presentedToken: String?, work: (Long, String) -> T): VisitorRead<T> =
+        readFor(requestId, presentedToken, "list topic reports") { visitor ->
+            // 식별을 지난 토큰은 꼴이 맞는 제시된 토큰이다(Found 는 그때만 나온다)
+            work(visitor.id, VisitorToken.hash(presentedToken!!).take(VISITOR_LABEL_CHARS))
+        }
+
+    /** 질문 하나로 접은 시도와 마지막 채점된 시도의 낸 시각(②의 채우기) — 방문자는 이미 찾은 것. DataAccessException 은 부르는 쪽이 */
+    fun gradedQuestionAttemptsOf(visitorId: Long, limit: Int): List<GradedQuestionAttempts> = records.gradedQuestionAttemptsOf(visitorId, limit)
+
+    /** 그 주제의 보이는 시도(본문 없이 · 낸 시각 차례 — ②의 수치) — DataAccessException 은 부르는 쪽이 */
+    fun topicAttemptsOf(visitorId: Long, topicPath: String): List<AttemptSummary> = records.attemptsOfTopic(visitorId, topicPath)
+
+    /** 이미 있는 ② 보고의 (주제, 판) — DataAccessException 은 부르는 쪽이 */
+    fun pathReportKeysOf(visitorId: Long): Set<Pair<String, String>> = records.pathReportKeysOf(visitorId)
+
+    /** ②의 넣기(한 문장) — 넣기 문장의 실패는 결과로 · DB 에 닿지 못하면 DataAccessException */
+    fun insertTopicReport(visitorId: Long, report: TopicReport): TopicReportWrite = records.insertTopicReport(visitorId, report)
+
+    /** 이 방문자의 보고 한 쪽 — DataAccessException 은 부르는 쪽이 */
+    fun topicReportsOf(visitorId: Long, limit: Int, offset: Int): List<TopicReport> = records.topicReportsOf(visitorId, limit, offset)
 
     /** 스스로 고른 결과를 그 시도에 덧붙인다 — 모르는 방문자는 만들지 않는다 */
     fun grade(requestId: String, presentedToken: String?, attemptId: UUID, grade: Grade): GradeOutcome {
