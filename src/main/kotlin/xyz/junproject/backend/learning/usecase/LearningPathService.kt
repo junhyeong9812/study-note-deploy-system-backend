@@ -759,13 +759,15 @@ class LearningPathService(
             val failed = "study report failed $subject visitor=$visitorLabel"
             val report = try {
                 val attempts = progress.topicAttemptsOf(visitorId, topic.topic)
-                // 두 읽기 사이에 기록이 바뀌었나 — 질문마다 채점된 시도 가운데 가장 늦은 낸 시각이 접은 줄의 것과 같아야 한다(끝냄과 수치가 같은 상태를 본다)
+                // 두 읽기 사이에 기록이 바뀌었나 — 끝냄을 정한 근거(질문마다 마지막 채점된 시도의 낸 시각과 채점 — [topicProgress] 가 보는 둘)가
+                // 접은 줄과 같아야 한다. 마지막은 접기와 같은 차례(낸 시각, 같으면 시도 번호의 글자 차례 — PostgreSQL 의 uuid 차례)로 고른다:
+                // 시각만 견주면 같은 시각 · 더 큰 번호의 틀림 채점이 그 사이에 생겨도 지나간다
                 val changed = topicQuestions.any { question ->
                     val folded = rows.firstOrNull { QuizService.isCurrentAttempt(question, it.question.questionNumber, it.question.questionHash) &&
-                        it.question.topicPath == topic.topic }?.lastGradedSubmittedAt
+                        it.question.topicPath == topic.topic }?.let { it.lastGradedSubmittedAt to it.question.lastGrade }
                     val reread = attempts.filter { it.grade != null && QuizService.isCurrentAttempt(question, it.questionNumber, it.questionHash) }
-                        .maxOfOrNull { it.submittedAt }
-                    folded != reread
+                        .maxWithOrNull(compareBy({ it.submittedAt }, { it.attemptId.toString() }))?.let { it.submittedAt to it.grade }
+                    (folded ?: (null to null)) != (reread ?: (null to null))
                 }
                 if (changed) {
                     requestLog.log(requestId, "study report skipped reason=changed topic=${topic.topic}")
