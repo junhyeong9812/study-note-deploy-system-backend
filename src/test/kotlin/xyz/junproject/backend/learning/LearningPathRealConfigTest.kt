@@ -106,7 +106,7 @@ class LearningPathRealConfigTest {
         /** cs/web-platform 의 마감 둘(증상 색인 · 실사건) — 본문 주제 25 ~ 27 보다 뒤 */
         val WEB_PLATFORM_CLOSING = listOf("23-web-symptom-index", "24-web-incidents")
 
-        /** cs/web-platform 의 읽는 차례 — 영역 README 의 절 차례(설계 ③-1): 01 ~ 22 를 번호대로, 그다음 25 ~ 27, 마감 둘은 맨 뒤 */
+        /** cs/web-platform 의 읽는 차례 — 번호 차례, 단 마감 둘(23 · 24)은 맨 뒤: 01 ~ 22 → 25 ~ 27 → 23 · 24 */
         val WEB_PLATFORM_ORDER = listOf(
             "01-browser-architecture", "02-rendering-pipeline", "03-event-loop", "04-dom-and-event-model", "05-fetch-from-browser",
             "06-browser-storage", "07-service-workers-and-offline", "08-web-performance-vitals", "09-js-modules-and-bundling",
@@ -257,7 +257,7 @@ class LearningPathRealConfigTest {
         assertTrue(groups.any { it["section"] == "cs" && "cs/os" in pathIdsOf(it) }, groups.toString())
     }
 
-    // ── 번호가 겹치는 cs 영역 셋의 차례(학습 경로 설정 LPC-2) ───────────────
+    // ── 차례를 전부 적은 cs 영역 셋(학습 경로 설정 LPC-2) ───────────────
 
     /** 세 영역의 주제를 글 저장소의 실제 폴더 이름으로 꾸민 트리에 둔다(트리의 폴더는 이름순) */
     private fun putThreeAreas() {

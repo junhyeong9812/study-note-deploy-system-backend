@@ -9,7 +9,7 @@
     { "id": "part-6", "title": "Part 6", "parallel": false, "areas": ["data-engineering", "data-analysis"] },
     { "id": "part-7", "title": "Part 7", "parallel": false, "areas": ["ai-engineering"] },
     { "id": "history", "title": "변천사", "parallel": true, "root": "history", "section": "history",
-      "areas": ["web", "network", "database", "js", "python", "rust", "java", "spring"] },
+      "areas": ["web", "network", "linux-container", "database", "js", "typescript", "python", "rust", "go", "java", "kotlin", "spring"] },
     { "id": "playground", "title": "Playground", "parallel": true, "root": "playground", "section": "playground",
       "areas": ["css", "javascript", "animation", "python", "java", "rust", "cse"] }
   ],

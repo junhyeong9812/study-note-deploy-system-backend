@@ -33,10 +33,11 @@ import java.util.UUID
  * 학습 경로 설정을 바꾸기 전과 뒤(학습 경로 설정 LPC-2 — 명세 `docs/cross-cutting/plans/2026-12-23/learning-path-config/requirement-spec.md`
  * ② 불변식 1 · 2, 설계 `design.md` 4.1 의 불1 · 불2 · ③-1).
  *
- * 같은 꾸민 트리 · 같은 방문자 · 같은 기록 위에 **옛 설정**(테스트 리소스 [BEFORE_RESOURCE] — 차례를 적기 전의 `learning-paths.json` 그대로)과
+ * 같은 꾸민 트리 · 같은 방문자 · 같은 기록 위에 **옛 설정**(테스트 리소스 [BEFORE_RESOURCE] — 지금 설정에서 세 영역의 `orders` 항목만 뺀 것)과
  * **새 설정**(실제 리소스 [LearningPlan.RESOURCE])으로 서비스 둘을 세워 `/api/learning/paths` · `/api/learning/path?id=` 의 답을 견준다.
  * - 차례를 적은 세 경로([LearningPathRealConfigTest.THREE_AREA_TOPICS]): 주제의 집합과 주제마다의 상태 · 수, 경로의 전체 · 끝냄 · 시작 수가 같다.
  *   달라도 되는 것은 주제의 차례와 그에 따르는 `next_topic`(첫 미완료 주제) · 그 경로로 가는 이어서 공부의 주제뿐이다.
+ *   그 값은 새 차례의 첫 미완료 주제이고 경로 목록 · 경로 하나 · 이어서 공부가 같은 값을 준다.
  * - 그 밖의 경로 · 묶음 · 이어서 공부는 글자까지 같다.
  */
 class LearningPathOrderChangeTest {
@@ -55,7 +56,7 @@ class LearningPathOrderChangeTest {
     }
 
     companion object {
-        /** 차례를 적기 전의 설정 — 바꾸기 전 `src/main/resources/learning-paths.json` 을 그대로 복사한 것 */
+        /** 차례를 적기 전의 설정 — 지금 `src/main/resources/learning-paths.json` 에서 세 영역의 `orders` 항목만 뺀 것(낡으면 아래 첫 테스트가 실패한다) */
         const val BEFORE_RESOURCE = "learning/learning-paths-before-three-area-orders.json"
 
         val NOW: Instant = Instant.parse("2026-12-23T03:00:00Z")
@@ -68,8 +69,11 @@ class LearningPathOrderChangeTest {
         /** 질문 글이 없는 주제(reading) — 세 영역 안에도 하나 둔다(읽음 표시가 차례와 무관하게 쓰이는지) */
         const val WEB_READING_TOPIC = "cs/web-platform/22-islands-and-micro-frontends"
 
+        /** 변천사의 새 갈래의 편 — 학습 파일 셋이 있어 quiz 다 */
+        const val HISTORY_QUIZ_TOPIC = "history/go/01-탄생-1.0"
+
         /** 세 영역 밖의 경로 — 글자까지 같아야 한다 */
-        val OTHER_QUIZ_TOPICS = listOf("cs/os/01-process", "cs/os/02-thread", "cs/math/01-logic", "playground/css/grid/01-x")
+        val OTHER_QUIZ_TOPICS = listOf("cs/os/01-process", "cs/os/02-thread", "cs/math/01-logic", "playground/css/grid/01-x", HISTORY_QUIZ_TOPIC)
         val OTHER_READING_TOPICS = listOf("history/java/jdk-1.0", "history/java/java-5")
 
         fun questionsText(marker: String): String =
@@ -97,7 +101,8 @@ class LearningPathOrderChangeTest {
         }
         put("$WEB_READING_TOPIC/2-summary.md", "# 글\n")
         OTHER_QUIZ_TOPICS.forEach(::putQuizTopic)
-        OTHER_READING_TOPICS.forEach { topic -> put("$topic/post.md", "# 편\n") }
+        put("$HISTORY_QUIZ_TOPIC/4-study.md", "# 단계 학습\n")
+        (OTHER_READING_TOPICS + HISTORY_QUIZ_TOPIC).forEach { topic -> put("$topic/post.md", "# 편\n") }
     }
 
     /** 같은 트리 · 같은 기록 저장소 위의 두 설정 — (옛, 새) */
@@ -163,6 +168,7 @@ class LearningPathOrderChangeTest {
         completeTopic(visitor, "cs/math/01-logic", 90)
         markRead(visitor, "history/java/jdk-1.0", 100)
         completeTopic(visitor, "playground/css/grid/01-x", 110)
+        completeTopic(visitor, HISTORY_QUIZ_TOPIC, 120)
         putAttempt(visitor, latestIn, 1, 200, Grade.CORRECT)
         return cookie
     }
@@ -190,6 +196,11 @@ class LearningPathOrderChangeTest {
     @Suppress("UNCHECKED_CAST")
     private fun topicsOf(data: Map<String, Any?>) = data["topics"] as List<Map<String, Any?>>
 
+    @Suppress("UNCHECKED_CAST")
+    private fun resumeOf(data: Map<String, Any?>) = data["resume"] as Map<String, Any?>?
+
+    private fun summaryOf(data: Map<String, Any?>, pathId: String) = groupsOf(data).flatMap(::pathsOf).single { it["id"] == pathId }
+
     private fun isReordered(pathId: String) = pathId in LearningPathRealConfigTest.THREE_AREA_TOPICS
 
     /** 첫 미완료 주제(in_progress · not_started) — next_topic 의 뜻 */
@@ -202,10 +213,8 @@ class LearningPathOrderChangeTest {
         val new = data(after.paths(cookie))
         assertEquals(old - "groups" - "resume", new - "groups" - "resume", "$label: 경로 목록의 칸")
 
-        @Suppress("UNCHECKED_CAST")
-        val oldResume = old["resume"] as Map<String, Any?>?
-        @Suppress("UNCHECKED_CAST")
-        val newResume = new["resume"] as Map<String, Any?>?
+        val oldResume = resumeOf(old)
+        val newResume = resumeOf(new)
         if (oldResume != null && isReordered(oldResume["path_id"] as String)) {
             assertEquals(oldResume["path_id"], newResume?.get("path_id"), "$label: 이어서 공부의 경로")
         } else {
@@ -239,7 +248,6 @@ class LearningPathOrderChangeTest {
         assertEquals(old - "topics" - "next_topic", new - "topics" - "next_topic", "$label: $pathId 의 칸")
         val byTopic = { topics: List<Map<String, Any?>> -> topics.sortedBy { it["topic"] as String } }
         assertEquals(byTopic(topicsOf(old)), byTopic(topicsOf(new)), "$label: $pathId 의 주제마다 상태 · 수")
-        assertEquals(firstUnfinished(topicsOf(new)), new["next_topic"], "$label: $pathId 의 next_topic 은 새 차례의 첫 미완료 주제")
     }
 
     private fun assertKept(before: MockMvc, after: MockMvc, cookie: Cookie?, label: String) {
@@ -247,9 +255,42 @@ class LearningPathOrderChangeTest {
         assertTrue(LearningPathRealConfigTest.THREE_AREA_TOPICS.keys.all { it in pathIds }, "준비: 세 경로가 목록에 있다 — $pathIds")
         assertTrue(OTHER_QUIZ_TOPICS.map { it.split("/").take(2).joinToString("/") }.all { it in pathIds }, "준비: 그 밖의 경로가 목록에 있다 — $pathIds")
         pathIds.forEach { pathId -> assertPathKept(before, after, pathId, cookie, label) }
+        assertNextTopicFollowsNewOrder(after, cookie, label)
     }
 
+    /** 세 경로의 다음 주제 — 경로 목록 · 경로 하나 · (그 경로를 가리키는) 이어서 공부가 모두 새 차례의 첫 미완료 주제다 */
+    private fun assertNextTopicFollowsNewOrder(after: MockMvc, cookie: Cookie?, label: String) {
+        val list = data(after.paths(cookie))
+        LearningPathRealConfigTest.THREE_AREA_TOPICS.keys.forEach { pathId ->
+            val detail = data(after.path(pathId, cookie))
+            val expected = firstUnfinished(topicsOf(detail))
+            assertNotNull(expected, "준비: $pathId 에 미완료 주제가 있다")
+            assertEquals(expected, detail["next_topic"], "$label: $pathId 의 next_topic")
+            assertEquals(expected, summaryOf(list, pathId)["next_topic"], "$label: 경로 목록의 $pathId 의 next_topic")
+            val resume = resumeOf(list)
+            if (resume?.get("path_id") == pathId) assertEquals(expected, resume - "path_id", "$label: 이어서 공부의 주제")
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun config(resource: String): Map<String, Any?> =
+        javaClass.classLoader.getResourceAsStream(resource)!!.use { json.readValue(it, Map::class.java) } as Map<String, Any?>
+
+    @Suppress("UNCHECKED_CAST")
+    private fun ordersOf(config: Map<String, Any?>) = config["orders"] as List<Map<String, Any?>>
+
     // ── 테스트 ─────────────────────────────────────────────
+
+    @Test
+    fun `옛 설정과 새 설정은 orders 의 세 항목만 다르다`() {
+        val old = config(BEFORE_RESOURCE)
+        val new = config(LearningPlan.RESOURCE)
+        assertEquals(new - "orders", old - "orders", "orders 밖의 칸")
+        val (added, kept) = ordersOf(new).partition { isReordered(it["path"] as String) }
+        assertEquals(kept, ordersOf(old), "세 영역 밖의 orders")
+        assertEquals(LearningPathRealConfigTest.THREE_AREA_TOPICS.keys, added.map { it["path"] }.toSet(), "새 설정에만 있는 orders")
+        assertEquals(3, added.size, "새 설정에만 있는 orders 의 수")
+    }
 
     @Test
     fun `옛 설정과 새 설정은 세 영역의 차례만 다르다 - 준비`() {
@@ -266,9 +307,11 @@ class LearningPathOrderChangeTest {
     fun `설정을 바꾸기 전과 뒤에 기존 경로의 주제마다 상태와 수가 같다 - 세 영역에서 공부한 방문자`() {
         val (before, after) = beforeAndAfter()
         val cookie = studiedVisitor(latestIn = "cs/os/02-thread")
-        val dataStructure = data(before.paths(cookie)).let { list -> groupsOf(list).flatMap(::pathsOf).single { it["id"] == "cs/data-structure" } }
+        val dataStructure = summaryOf(data(before.paths(cookie)), "cs/data-structure")
         assertEquals(2, dataStructure["topics_completed"], "준비: 끝낸 주제가 있다 — $dataStructure")
         assertEquals(4, dataStructure["topics_started"], "준비: 시작한 주제가 있다 — $dataStructure")
+        val historyTopic = topicsOf(data(after.path("history/go", cookie))).single()
+        assertEquals("quiz" to "completed", historyTopic["kind"] to historyTopic["state"], "준비: 변천사 새 갈래의 편은 끝낸 퀴즈 주제다 — $historyTopic")
         assertKept(before, after, cookie, "세 영역에서 공부한 방문자")
     }
 
@@ -276,10 +319,33 @@ class LearningPathOrderChangeTest {
     fun `설정을 바꾸기 전과 뒤에 이어서 공부는 같은 경로로 간다 - 가장 나중의 활동이 data-structure 인 방문자`() {
         val (before, after) = beforeAndAfter()
         val cookie = studiedVisitor(latestIn = "cs/data-structure/10-lru-cache")
-        @Suppress("UNCHECKED_CAST")
-        val resume = data(before.paths(cookie))["resume"] as Map<String, Any?>?
+        val resume = resumeOf(data(before.paths(cookie)))
         assertEquals("cs/data-structure", resume?.get("path_id"), "준비: 이어서 공부가 data-structure 로 간다 — $resume")
         assertKept(before, after, cookie, "data-structure 를 이어 가는 방문자")
+    }
+
+    @Test
+    fun `다음 주제와 이어서 공부는 옛 차례가 아니라 새 차례의 첫 미완료 주제다`() {
+        val (before, after) = beforeAndAfter()
+        // 경로 → (끝낸 주제, 옛 차례의 다음 주제, 새 차례의 다음 주제) — 두 차례의 답이 갈리는 데까지 끝낸 방문자
+        listOf(
+            Triple("cs/data-structure", listOf("01-data-structures-basics"), "01-dynamic-array" to "02-adt-and-cost-contracts"),
+            Triple("cs/algorithm", listOf("01-algorithm-basics", "01-elementary-sort", "02-asymptotic-analysis"), "02-merge-sort" to "03-recursion"),
+            Triple("cs/web-platform", LearningPathRealConfigTest.WEB_PLATFORM_ORDER.take(22), "23-web-symptom-index" to "25-stacking-context-and-containing-block"),
+        ).forEach { (pathId, finished, nextNames) ->
+            val (cookie, visitor) = knownVisitor()
+            finished.map { "$pathId/$it" }.forEachIndexed { index, topic ->
+                if (topic == WEB_READING_TOPIC) markRead(visitor, topic, index * 10L) else completeTopic(visitor, topic, index * 10L)
+            }
+            listOf(before to nextNames.first, after to nextNames.second).forEach { (mockMvc, name) ->
+                val expected = mapOf("topic" to "$pathId/$name", "name" to name)
+                val list = data(mockMvc.paths(cookie))
+                assertEquals(expected, data(mockMvc.path(pathId, cookie))["next_topic"], "$pathId 의 next_topic")
+                assertEquals(expected, summaryOf(list, pathId)["next_topic"], "경로 목록의 $pathId 의 next_topic")
+                assertEquals(expected + ("path_id" to pathId), resumeOf(list), "$pathId 로 가는 이어서 공부")
+            }
+            assertKept(before, after, cookie, "$pathId 를 이어 가는 방문자")
+        }
     }
 
     @Test
