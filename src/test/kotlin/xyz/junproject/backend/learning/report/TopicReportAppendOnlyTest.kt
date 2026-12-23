@@ -15,8 +15,9 @@ class TopicReportAppendOnlyTest {
     private fun sources(): List<File> = sourceRoot.walkTopDown().filter { it.isFile && (it.extension == "kt" || it.extension == "sql") }.toList()
 
     @Test
-    fun `T-I1 앱의 코드에 UPDATE topic_report 나 DELETE FROM topic_report 가 없다`() {
-        // 고장 내기: ProgressStore 에 DELETE FROM topic_report(예: 방문자 지우기에서 손으로 지우기)를 더하면 빨강
+    fun `T-I1 앱의 코드에 UPDATE topic_report 나 DELETE FROM topic_report 나 덮어쓰는 넣기가 없다`() {
+        // 고장 내기: ProgressStore 에 DELETE FROM topic_report(예: 방문자 지우기에서 손으로 지우기)를 더하거나
+        // 넣기의 ON CONFLICT … DO NOTHING 을 DO UPDATE SET metrics = EXCLUDED.metrics 로 바꾸면 빨강
         val files = sources()
         assertTrue(files.size > 10, "준비: ${sourceRoot.absolutePath} 에서 소스를 찾지 못했다(${files.size})")
         // 그린 위장 막기: 검사가 보는 글에 표가 실제로 있어야 한다(표를 만드는 SQL)
@@ -26,6 +27,9 @@ class TopicReportAppendOnlyTest {
             Regex("\\bUPDATE\\s+topic_report\\b", RegexOption.IGNORE_CASE),
             Regex("\\bDELETE\\s+FROM\\s+topic_report\\b", RegexOption.IGNORE_CASE),
             Regex("\\bTRUNCATE\\s+(TABLE\\s+)?topic_report\\b", RegexOption.IGNORE_CASE),
+            // 덮어쓰는 넣기 — 같은 문장(다음 INSERT INTO 전 · 문자열 이음 `" + "` 을 넘어) 안의 ON CONFLICT … DO UPDATE
+            Regex("\\bINSERT\\s+INTO\\s+topic_report\\b(?:(?!\\bINSERT\\s+INTO\\b)[\\s\\S]){0,800}?\\bON\\s+CONFLICT\\b[^;]{0,200}?\\bDO\\s+UPDATE\\b",
+                RegexOption.IGNORE_CASE),
         )
         val found = files.flatMap { file ->
             val text = file.readText()

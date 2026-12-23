@@ -27,6 +27,7 @@ import xyz.junproject.backend.study.connect
 import xyz.junproject.backend.study.giveUp
 import xyz.junproject.backend.study.hint
 import xyz.junproject.backend.study.installRetrieve
+import xyz.junproject.backend.study.integrationOf
 import xyz.junproject.backend.study.passQuestion
 import xyz.junproject.backend.study.visitorAtAlphaQuiz
 import java.sql.Timestamp
@@ -121,10 +122,17 @@ class TopicReportStoreEngineTest {
         val predicted = bed.predict(StudyFixture.READ.order, cookie, topic = TOPIC)
         assertEquals(200, predicted.status, "준비: READ 의 예측: ${bed.text(predicted)}")
         val readId = bed.sectionIdAt(StudyFixture.READ.order, TOPIC)
+        val mark = bed.logs.lines.size
         val contrasted = bed.contrast(readId, cookie, verdict = "SAME", explanation = null, topic = TOPIC)
+        val contrastLines = bed.logs.lines.drop(mark)
         assertEquals(200, contrasted.status, "보고 넣기의 실패가 대조를 실패시켰다: ${bed.text(contrasted)}")
         assertEquals(1, count("SELECT count(*) FROM study_contrast WHERE visitor_id = ? AND section_id = ?", visitorId, readId), "대조가 커밋되지 않았다")
         assertEquals(0, count("SELECT count(*) FROM topic_report"))
+        // 그린 위장 막기: 대조가 DONE 을 되살렸고(전이) 대조의 고리가 넣기를 실제로 시도해 CHECK 에 막혔다 — 고리를 빼면 이 ERROR 가 없어 빨강
+        assertEquals("DONE", integrationOf(bed.data(bed.topic(TOPIC, cookie)))["state"], "준비: 판 B 의 READ 대조 뒤 DONE 이 되살아나지 않았다")
+        val versionB = ReportFixture.studyVersion(StudyFixture.SUMMARY, ReportFixture.studyWithStagedRead(TOPIC))
+        assertTrue(contrastLines.any { it.startsWith("ERROR") && it.contains("study report failed") && it.contains("kind=study_done") &&
+            it.contains("version=$versionB") && it.contains("stage=insert") }, "대조의 고리가 넣기를 시도하지 않았다: $contrastLines")
     }
 
     // ── T-I8 · 한 줄뿐 ─────────────────────────────────────
@@ -151,22 +159,24 @@ class TopicReportStoreEngineTest {
     }
 
     @Test
-    fun `T-I8e 같은 방문자의 두 탭이 마지막 통합 질문의 확정과 포기를 동시에 보내도 보고는 하나이고 두 응답 모두 500 이 아니다`() {
-        // 고장 내기: ①의 넣기를 잠금 밖(커밋 뒤)으로 옮기고 UNIQUE 를 빼면 두 탭이 함께 넣어 줄이 둘이어서 빨강
+    fun `T-I8e 같은 방문자의 두 탭이 ANSWER 인 마지막 통합 질문을 동시에 포기해도 하나만 끝내고 보고는 하나이며 두 응답 모두 500 이 아니다`() {
+        // 두 탭이 같은 전이(Q3 의 ANSWER → 포기로 DONE)를 다툰다 — 시도 번호가 달라 키 위반이 없어, 막는 것은 방문자 줄의 잠금과 표의 UNIQUE 둘이다.
+        // 고장 내기: inStudyLock 의 잠금(lockVisitor)을 빼면 두 탭이 모두 ANSWER 를 보고 포기를 둘 넣어 둘 다 200 이어서 빨강(보고는 UNIQUE 가 하나로 지킨다).
+        // 잠금과 UNIQUE 를 함께 빼면 두 탭이 모두 "쓰기 전 DONE 아님 → 뒤 DONE"으로 판정해 보고가 둘이어서 빨강. UNIQUE 하나만 빼는 것은 T-I8c 가 본다
         val executor = Executors.newFixedThreadPool(2)
         try {
             repeat(10) { round ->
                 val cookie = bed.visitorAtAlphaQuiz()
                 reachIntegrationQuiz(cookie)
-                val q3 = UUID.randomUUID()
-                assertEquals(200, bed.answer("Q3", cookie, attemptId = q3).status, "준비: ($round) Q3 의 답")
                 val start = CountDownLatch(1)
-                val confirmTab = executor.submit(Callable { start.await(); bed.confirm(q3, listOf(true, true), cookie) })
-                val giveUpTab = executor.submit(Callable { start.await(); bed.giveUp("Q3", cookie) })
+                val tabs = List(2) { executor.submit(Callable { start.await(); bed.giveUp("Q3", cookie, attemptId = UUID.randomUUID()) }) }
                 start.countDown()
-                val statuses = listOf(confirmTab.get(30, TimeUnit.SECONDS).status, giveUpTab.get(30, TimeUnit.SECONDS).status)
+                val responses = tabs.map { it.get(30, TimeUnit.SECONDS) }
+                val statuses = responses.map { it.status }
                 statuses.forEach { status -> assertTrue(status < 500, "($round) 동시 쓰기의 응답이 $status") }
-                assertTrue(200 in statuses, "($round) 둘 다 끝내지 못했다: $statuses")
+                assertEquals(listOf(200, 409), statuses.sorted(), "($round) 하나만 끝내고 다른 하나는 거절되어야 한다: ${responses.map { bed.text(it) }}")
+                assertEquals(1, count("SELECT count(*) FROM quiz_attempt WHERE visitor_id = ? AND question_number = 3", visitorIdOf(cookie)),
+                    "($round) 포기의 시도가 하나여야 한다")
                 assertEquals(1, reportsOf(visitorIdOf(cookie)), "($round) 동시에 끝낸 쓰기의 보고 수")
             }
         } finally {
