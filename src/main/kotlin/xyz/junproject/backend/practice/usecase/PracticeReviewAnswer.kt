@@ -81,6 +81,11 @@ internal class PracticeReviewAnswer(private val materials: ReviewMaterials) {
         val SLASH_COMMENT = Regex("\\s(//|/\\*)")
         /** 말로 옮기며 떼기 쉬운 줄 끝의 부호 */
         val LINE_END_MARKS = charArrayOf(';', '{', ':', ',')
+        /** 말로 옮기며 떼기 쉬운 줄 앞의 `}` 와 제어 · 선언 낱말 — 실제 문제의 모범 답안에서 긴 줄의 앞에 나오는 것 */
+        val LINE_START_WORDS = Regex("^\\s*\\}?\\s*(?:(?:if|for|while|return|raise|throw|except|with|del|import|from|use|export|public|private|internal|pub|static|final|readonly|override|operator|class|struct|type|def|fun|func|function|fn|val|var|let|const|mut|new)(?=[\\s(])\\s*)*")
+        /** 앞의 낱말을 떼면 이름(과 빈 괄호)만 남는 줄 — 이름은 적어도 된다 */
+        val NAME_ONLY = Regex("\\s*[\\w.:]+(?:\\(\\))?[;{:,\\s]*")
+        val QUOTATION_MARKS = Regex("[\"'`]")
 
         val strictJson: JsonMapper = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
@@ -186,16 +191,25 @@ internal class PracticeReviewAnswer(private val materials: ReviewMaterials) {
         val lines = materials.gradedFiles[file.stringValue()] ?: return null
         if (line.intValue() !in 1..lines.size) return null
         val visibleQuote = ReviewText.visible(quoted)
-        val found = linesQuoted(lines, ReviewText.compact(visibleQuote))
-        val nearest = found.minByOrNull { abs(it - line.intValue()) }?.takeIf { abs(it - line.intValue()) <= LINE_TOLERANCE }
-        return ReviewLocation(file.stringValue(), nearest ?: found.singleOrNull() ?: return null, oneLine(visibleQuote))
+        return ReviewLocation(file.stringValue(), quotedLine(lines, ReviewText.compact(visibleQuote), line.intValue()) ?: return null, oneLine(visibleQuote))
     }
 
-    /** 인용이 있는 줄 번호들 — 줄 전체가 같은 것이 있으면 그것만(`x = 1` 이 `x = 10` 에 붙지 않게), 없으면 줄의 일부가 같은 것 */
-    private fun linesQuoted(lines: List<String>, compactQuote: String): List<Int> {
+    /**
+     * 인용이 있는 줄 — 위에서부터 처음 맞는 단계로 정하고, 어디에도 없으면 null.
+     *
+     * | 단계 | 찾는 곳 | 견주는 것 | 후보가 여럿이면 |
+     * |---|---|---|---|
+     * | 1 | 적은 줄의 두 줄 안 | 줄 전체 | 가까운 쪽 |
+     * | 2 | 적은 줄의 두 줄 안 | 줄의 일부 | 가까운 쪽 |
+     * | 3 | 파일 전체 | 줄 전체 | 다음 단계로 |
+     * | 4 | 파일 전체 | 줄의 일부 | 없음 |
+     */
+    private fun quotedLine(lines: List<String>, compactQuote: String, writtenLine: Int): Int? {
         val compactLines = lines.map(ReviewText::compact)
-        val whole = compactLines.indices.filter { compactLines[it] == compactQuote }
-        return whole.ifEmpty { compactLines.indices.filter { compactQuote in compactLines[it] } }.map { it + 1 }
+        val whole = compactLines.indices.filter { compactLines[it] == compactQuote }.map { it + 1 }
+        val part = compactLines.indices.filter { compactQuote in compactLines[it] }.map { it + 1 }
+        fun nearest(found: List<Int>) = found.minByOrNull { abs(it - writtenLine) }?.takeIf { abs(it - writtenLine) <= LINE_TOLERANCE }
+        return nearest(whole) ?: nearest(part) ?: whole.singleOrNull() ?: part.singleOrNull()
     }
 
     // ── 답을 주는 글 ──────────────────────────────────────
@@ -204,29 +218,33 @@ internal class PracticeReviewAnswer(private val materials: ReviewMaterials) {
     private fun givesAnswerAway(text: String): Boolean {
         if (materials.passed) return false
         if (CODE_FENCES.any { it in text } || LINE_BREAK.containsMatchIn(text)) return true
-        val compactText = ReviewText.compact(text)
+        val compactText = comparable(text)
         return solutionLines.any { it in compactText }
     }
 
     /** 모범 답안에만 있는 긴 줄 — 제출 · 시작 코드 · 문제 글 · 테스트에 이미 있는 줄은 드러나는 것이 없다 */
     private val solutionLines: List<String> by lazy {
         val problem = materials.problem
-        val known = (materials.submission.files.map { it.content } + (problem.starter + problem.tests).map { it.text } + problem.problemMarkdown).map(ReviewText::compact)
+        val known = (materials.submission.files.map { it.content } + (problem.starter + problem.tests).map { it.text } + problem.problemMarkdown).map(::comparable)
         problem.solution.flatMap { file -> file.text.lines() }.flatMap(::formsOf).distinct()
             .filter { line -> known.none { line in it } }
     }
 
     /**
-     * 모범 답안의 한 줄이 글에 옮겨지는 꼴 — 그대로, 줄 끝의 주석을 뗀 것, 저마다 끝의 부호까지 뗀 것.
-     * 짧은지는 부호를 떼기 전에 잰다(`:` 하나로 21자인 줄이 부호를 떼면 풀리지 않게). 주석을 떼어 짧아진 코드는 짧은 줄이다
+     * 모범 답안의 한 줄이 글에 옮겨지는 꼴 — 그대로와 줄 끝의 주석을 뗀 것, 저마다 앞의 `}` 와 제어 · 선언 낱말을 뗀 것, 저마다 끝의 부호까지 뗀 것.
+     * 짧은지는 낱말과 부호를 떼기 전에 잰다(`:` 하나로 21자인 줄이 부호를 떼면 풀리지 않게). 주석을 떼어 짧아진 코드는 짧은 줄이다.
+     * 한계: 이름을 바꾸거나 식을 고쳐 쓴 꼴은 막지 않는다
      */
     private fun formsOf(line: String): List<String> {
         val comment = if (materials.problem.meta.language == "python") PYTHON_COMMENT else SLASH_COMMENT
         val withoutComment = comment.findAll(line).map { line.substring(0, it.range.first) }
-        return (sequenceOf(line) + withoutComment).map(ReviewText::compact)
-            .filter { ReviewText.codePointsOf(it) > SOLUTION_LINE_CODE_POINTS }
+        return (sequenceOf(line) + withoutComment).filter { ReviewText.codePointsOf(ReviewText.compact(it)) > SOLUTION_LINE_CODE_POINTS }
+            .flatMap { sequenceOf(it, LINE_START_WORDS.replaceFirst(it, "").takeUnless(NAME_ONLY::matches)) }.filterNotNull().map(::comparable)
             .flatMap { sequenceOf(it, it.trimEnd(*LINE_END_MARKS)) }.filter { it.isNotEmpty() }.toList()
     }
+
+    /** 모범 답안과 견주는 꼴 — 공백을 지우고 따옴표의 종류를 하나로 */
+    private fun comparable(text: String): String = QUOTATION_MARKS.replace(ReviewText.compact(text), "'")
 
     private fun oneLine(text: String): String = text.replace(LINE_BREAK, " ").replace('\t', ' ')
 }

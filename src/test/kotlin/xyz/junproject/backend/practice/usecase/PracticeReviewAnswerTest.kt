@@ -65,6 +65,30 @@ class PracticeReviewAnswerTest {
     }
 
     @Test
+    fun `인용의 줄은 적은 자리 가까이에서 먼저 찾고 저마다 전체가 같은 줄을 일부가 같은 줄보다 먼저 본다`() {
+        fun lineOf(lines: Map<Int, String>, written: Int, quote: String): Int? {
+            val content = (1..30).joinToString("\n") { lines[it] ?: "other_$it" }
+            val request = request(submission(listOf(SubmittedFile("sum.py", content))))
+            return accepted(answer(issues = listOf(plain, issue(file = "sum.py", line = written, quote = quote))), request).issues.getOrNull(1)?.location?.line
+        }
+        // 1 → 2: 가까이에 전체가 같은 줄이 없으면 멀리 있는 전체보다 가까운 일부
+        assertEquals(2, lineOf(mapOf(2 to "return None  # 없음", 24 to "return None"), 2, "return None"))
+        assertEquals(2, lineOf(mapOf(2 to "return None  # 없음", 24 to "return None", 26 to "return None"), 2, "return None"))
+        // 1: 두 줄 안에 전체가 같은 줄이 있으면, 적은 바로 그 줄이 일부로 맞아도 전체 쪽 — 적은 줄이 1이든 3이든 3
+        val assignments = mapOf(1 to "x = 10", 3 to "x = 1")
+        assertEquals(3, lineOf(assignments, 3, "x = 1"))
+        assertEquals(3, lineOf(assignments, 1, "x = 1"))
+        // 2: 가까운 일부가 둘이면 가까운 쪽
+        assertEquals(6, lineOf(mapOf(3 to "f(value)", 6 to "g(value)"), 5, "(value)"))
+        // 3: 가까이에 없으면 파일에 하나뿐인 전체 — 일부가 같은 줄이 더 있어도
+        assertEquals(20, lineOf(mapOf(12 to "x = 10", 20 to "x = 1", 28 to "x = 15"), 5, "x = 1"))
+        // 4: 전체가 하나로 정해지지 않으면 파일에 하나뿐인 일부, 그것도 여럿이면 뺀다
+        assertEquals(20, lineOf(mapOf(20 to "x = 1  # 하나"), 5, "x = 1"))
+        assertNull(lineOf(mapOf(12 to "x = 10", 20 to "x = 15"), 5, "x = 1"))
+        assertNull(lineOf(mapOf(12 to "x = 1", 20 to "x = 1"), 5, "x = 1"))
+    }
+
+    @Test
     fun `떨어진 제출에서 코드 덩어리와 모범 답안의 줄이 든 의견을 뺀다`() {
         val leaks = listOf("```return a + b```", "이렇게 쓴다\nreturn a + b", "이렇게\u2028쓴다", "`${SOLUTION_LINE.replace(" ", "")}` 로 쓴다",
             "`${SOLUTION_LINE.replace("sum", "su\u200Bm")}`")
@@ -83,16 +107,18 @@ class PracticeReviewAnswerTest {
         assertEquals(0, accepted(answer(issues = emptyList())).dropped, "처음부터 없으면 실패가 아니다")
     }
 
+    /** 모범 답안에 [solutionLine] 이 있는 문제에서 [text] 를 말한 의견이 빠진 수 */
+    private fun droppedOf(solutionLine: String, text: String, language: String, name: String): Int {
+        val files = PracticeReviewFixtures.problemFiles().apply {
+            put("practice.json", PracticeFixtures.meta(language = language).toByteArray())
+            if (language == "java") put("tests/SumTest.java", "class SumTest {}\n".toByteArray())
+            put("solution/$name", "$solutionLine\n".toByteArray())
+        }
+        return accepted(answer(issues = listOf(plain, issue(direction = "`$text` 로 쓴다"))), request(source = PracticeReviewFixtures.source(files))).dropped
+    }
+
     @Test
     fun `모범 답안의 줄은 끝의 부호와 주석을 떼어 옮겨도 뺀다`() {
-        fun droppedOf(solutionLine: String, text: String, language: String, name: String): Int {
-            val files = PracticeReviewFixtures.problemFiles().apply {
-                put("practice.json", PracticeFixtures.meta(language = language).toByteArray())
-                if (language == "java") put("tests/SumTest.java", "class SumTest {}\n".toByteArray())
-                put("solution/$name", "$solutionLine\n".toByteArray())
-            }
-            return accepted(answer(issues = listOf(plain, issue(direction = "`$text` 로 쓴다"))), request(source = PracticeReviewFixtures.source(files))).dropped
-        }
         val java = listOf(
             "        nodes.put(key, node.value()); // 넣는다" to listOf("nodes.put(key, node.value())", "nodes.put(key, node.value());"),
             "        while (head.next() != tail) { /* 돈다 */" to listOf("while (head.next() != tail)", "while (head.next() != tail) {"),
@@ -107,6 +133,27 @@ class PracticeReviewAnswerTest {
         // 주석을 떼면 짧은 코드와, 다른 언어의 주석 글자는 거르지 않는다
         assertEquals(0, droppedOf("    index += 1  # 다음 자리로 한 칸 넘어간다", "index += 1", "python", "extra.py"))
         assertEquals(0, droppedOf("    middle_position = (lowest + highest) // 2", "middle_position = (lowest + highest)", "python", "extra.py"))
+    }
+
+    @Test
+    fun `모범 답안의 줄은 앞의 낱말을 떼거나 따옴표의 종류를 바꿔 옮겨도 뺀다`() {
+        val java = listOf(
+            "        if (existing != null) return existing.value();" to "(existing != null) return existing.value()",
+            "        private final Node head = Node.sentinel();" to "Node head = Node.sentinel()",
+            "        } else if (count > capacity) {" to "else if (count > capacity)",
+            "        throw new IllegalArgumentException(message);" to "IllegalArgumentException(message)",
+            "        return nodes.get(\"first key\");" to "nodes.get('first key')",
+        )
+        for ((line, text) in java) assertEquals(1, droppedOf(line, text, "java", "Sum.java"), text)
+        val python = listOf("    return first_value + second" to "first_value + second", "    status = 'delivered to user'" to "status = \"delivered to user\"",
+            // 낱말까지 21자 — 떼어 짧아져도 빠진다
+            "    return sum(rows) + extra" to "sum(rows) + extra")
+        for ((line, text) in python) assertEquals(1, droppedOf(line, text, "python", "extra.py"), text)
+        // 떼면 이름만 남는 줄의 이름과, 낱말로 시작하는 이름은 그대로 말할 수 있다
+        assertEquals(0, droppedOf("    raise InsufficientPointError()", "InsufficientPointError()", "python", "extra.py"))
+        assertEquals(0, droppedOf("    return self._evictions_count", "self._evictions_count", "python", "extra.py"))
+        assertEquals(0, droppedOf("import java.util.LinkedHashMap;", "java.util.LinkedHashMap", "java", "Sum.java"))
+        assertEquals(0, droppedOf("    return_value = first + 1", "_value = first + 1", "python", "extra.py"))
     }
 
     @Test
