@@ -171,6 +171,22 @@ object PracticeFixtures {
             "func TestClampLow(t *testing.T) { // $TESTS_MARK\n\tif got := mathutil.Clamp(-1, 0, 10); got != 0 {\n\t\tt.Fatalf(\"Clamp(-1, 0, 10) = %d\", got)\n\t}\n}\n").toByteArray(),
         "solution/mathutil.go" to "package mathutil\n\nfunc Clamp(value, low, high int) int { return min(max(value, low), high) } // $SOLUTION_MARK\n".toByteArray(),
     )
+
+    // ── Rust 의 문제(P7-5b — cargo 의 통합 테스트 · 문제의 `tests/` 가 실행 폴더의 루트에 덮이므로 그 안의 `tests/` 가 cargo 의 자리다) ──
+
+    const val RUST = "$LANGUAGES_TOPIC/practice/06-mathutil-rust"
+
+    /** 맞는 꼴의 rust 문제 — `tests/Cargo.toml` · `tests/Cargo.lock`(빌드 설정은 문제의 것) · `tests/tests/mathutil.rs` */
+    fun rustProblem(): MutableMap<String, ByteArray> = linkedMapOf(
+        "problem.md" to "# 수 다루기(Rust)\n$PROBLEM_MARK clamp 를 만든다.\n".toByteArray(),
+        "practice.json" to meta(language = "rust", title = "수 다루기(Rust)", timeLimit = 30).toByteArray(),
+        "starter/src/lib.rs" to "pub fn clamp(_value: i32, _low: i32, _high: i32) -> i32 { todo!() } // $STARTER_MARK\n".toByteArray(),
+        "tests/Cargo.toml" to ("[package]\nname = \"mathutil\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\nbuild = false\nautobins = false\n\n" +
+            "[lib]\ndoctest = false\n").toByteArray(),
+        "tests/Cargo.lock" to "version = 4\n\n[[package]]\nname = \"mathutil\"\nversion = \"0.0.0\"\n".toByteArray(),
+        "tests/tests/mathutil.rs" to "use mathutil::clamp;\n\n#[test]\nfn clamp_low() { // $TESTS_MARK\n    assert_eq!(clamp(-1, 0, 10), 0);\n}\n".toByteArray(),
+        "solution/src/lib.rs" to "pub fn clamp(value: i32, low: i32, high: i32) -> i32 { value.max(low).min(high) } // $SOLUTION_MARK\n".toByteArray(),
+    )
 }
 
 /**
@@ -369,6 +385,7 @@ class FakeRunnerServer : AutoCloseable {
          * 러너가 실제로 준 200 의 몸(`src/test/resources/practice/runner-answers/<이름>.json` — P7-1 리뷰 2차의 실측 · Node 26 · 러너의 상한 그대로):
          * `javascript-passed` · `typescript-passed`(이름 = [PracticeFixtures.JAVASCRIPT_TESTS] · [PracticeFixtures.TYPESCRIPT_TESTS]) ·
          * `typescript-build-failed`(`incomplete` · `build_failed` · 출력에 `TS2322`) · `javascript-tool-failed`(`incomplete` · `tool_failed`)
+         * `rust-passed` · `rust-failed` · `rust-error` · `rust-build-failed` · `rust-timeout`(상한 1초) · `rust-rejected`(422 의 몸)
          */
         fun recordedAnswer(name: String): String =
             String(requireNotNull(FakeRunnerServer::class.java.getResourceAsStream("/practice/runner-answers/$name.json")) { "자료 runner-answers/$name.json 이 없다" }.readAllBytes(), Charsets.UTF_8)

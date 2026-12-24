@@ -14,6 +14,7 @@ import xyz.junproject.backend.practice.PracticeFixtures.JAVASCRIPT
 import xyz.junproject.backend.practice.PracticeFixtures.JAVASCRIPT_TESTS
 import xyz.junproject.backend.practice.PracticeFixtures.KOTLIN
 import xyz.junproject.backend.practice.PracticeFixtures.LANGUAGES_TOPIC
+import xyz.junproject.backend.practice.PracticeFixtures.RUST
 import xyz.junproject.backend.practice.PracticeFixtures.SUM
 import xyz.junproject.backend.practice.PracticeFixtures.TYPESCRIPT
 import xyz.junproject.backend.practice.PracticeFixtures.TYPESCRIPT_TESTS
@@ -164,6 +165,58 @@ class PracticeLanguagesTest {
         assertEquals("module mathutil\n\ngo 1.27\n", String(judge.decoded("tests").getValue("go.mod")), "go.mod 는 문제의 것")
         assertEquals(listOf("go.mod"), bed.data(response)["overwritten_paths"], "응답의 덮인 경로")
         assertEquals(listOf("go.mod"), bed.records.submissions.single().overwrittenPaths, "기록의 덮인 경로")
+    }
+
+    private val rustAnswer = "pub fn clamp(value: i32, _low: i32, _high: i32) -> i32 { value }\n"
+
+    // 지키는 줄: Rust 설계 4.1 "python,rust 를 켠 시험" — 켠 Rust 문제는 language: rust 와 문제의 tests/ 가 그대로 러너에 간다
+    @Test
+    fun `RUNNER_LANGUAGES 에 rust 가 들면 rust 문제를 받고 language 와 tests 가 그대로 러너에 간다`() {
+        val bed = newBed(runnerLanguages = "python,rust")
+        val problem = PracticeFixtures.rustProblem()
+        bed.source.putProblem(RUST, problem)
+
+        val response = bed.submit(path = RUST, files = listOf("src/lib.rs" to rustAnswer))
+        assertEquals(200, response.status, response.contentAsString)
+        assertEquals(listOf("baseline", "judge"), bed.runner.modes())
+        bed.runner.calls.forEach { call ->
+            assertEquals("rust", call.json["language"], "${call.mode}: 러너에 간 language")
+            val tests = call.decoded("tests")
+            assertEquals(setOf("Cargo.toml", "Cargo.lock", "tests/mathutil.rs"), tests.keys, "${call.mode}: tests 는 글 저장소의 tests/")
+            tests.forEach { (path, bytes) -> assertEquals(String(problem.getValue("tests/$path")), String(bytes), "${call.mode}: $path 의 내용") }
+        }
+        assertEquals(rustAnswer, String(bed.runner.calls[1].decoded("files").getValue("src/lib.rs")), "judge 의 files 는 제출")
+
+        // rust 를 켜지 않은 설정에서는 422
+        val withoutRust = newBed(runnerLanguages = "python,go")
+        withoutRust.source.putProblem(RUST, problem)
+        assertNotSupported(withoutRust, RUST, listOf("src/lib.rs" to rustAnswer), "rust (켜지 않음)")
+    }
+
+    // 지키는 줄: Rust 설계 2.4 "빌드 설정은 문제의 것이다" · "첫 조각이 tests 인 파일은 테스트와 같은 경로여도 (러너가) 거절한다"
+    // → backend 가 문제와 같은 경로를 빼고 보내야 이어 쓴 제출이 거절되지 않는다. 문제에 없는 tests/ 의 파일은 그대로 보내 러너가 판정한다.
+    @Test
+    fun `rust 제출의 Cargo toml Cargo lock 과 문제에 있는 tests 의 파일은 빼고 보내고 덮인 경로로 싣고 기록한다`() {
+        val bed = newBed(runnerLanguages = "python,rust")
+        val problem = PracticeFixtures.rustProblem()
+        bed.source.putProblem(RUST, problem)
+
+        val response = bed.submit(path = RUST, files = listOf(
+            "src/lib.rs" to rustAnswer,
+            "Cargo.toml" to "[package]\nname = \"mine\"\n",
+            "Cargo.lock" to "version = 3\n",
+            "tests/mathutil.rs" to "#[test]\nfn clamp_low() {}\n",
+            "tests/mine.rs" to "#[test]\nfn mine() {}\n",
+        ))
+        assertEquals(200, response.status, response.contentAsString)
+        val judge = bed.runner.calls.single { it.mode == "judge" }
+        assertEquals(setOf("src/lib.rs", "tests/mine.rs"), judge.decoded("files").keys, "문제와 같은 경로를 보냈거나 다른 파일을 뺐다")
+        val overwritten = listOf("Cargo.lock", "Cargo.toml", "tests/mathutil.rs")
+        overwritten.forEach { path ->
+            assertEquals(String(problem.getValue("tests/$path")), String(judge.decoded("tests").getValue(path)), "$path 는 문제의 것")
+        }
+        assertEquals(overwritten, bed.data(response)["overwritten_paths"], "응답의 덮인 경로")
+        assertEquals(overwritten, bed.records.submissions.single().overwrittenPaths, "기록의 덮인 경로")
     }
 
     // 지키는 줄: §28 "RUNNER_LANGUAGES … 조각의 앞뒤 공백은 뗀다"(러너와 같은 읽기) · 계약 1 "그 밖의 언어인 문제는 목록 · 문제 읽기에는 보이되 제출은 422"

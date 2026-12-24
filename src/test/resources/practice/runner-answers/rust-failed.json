@@ -1,0 +1,24 @@
+{
+ "duration_seconds": 1.131776054,
+ "notice": "통과는 결과 파일의 테스트 이름이 기대 목록과 정확히 같고, 테스트마다 종료 코드 0 과 테스트 도구의 완료 줄이 있으며, 테스트 도구가 실패 없이 끝났을 때만이다. 러너는 정직한 풀이와 실수(스택 넘침 · abort · exit(0) 포함)를 가르고, 도구가 저절로 줍는 파일(tests/ · build.rs · rust-toolchain · 문제의 것이 아닌 Cargo.toml · Cargo.lock)과 실행 중에 테스트 파일을 고치는 길을 막는다. 테스트와 풀이가 한 프로세스에서 도는 한, 완료 줄을 표준 출력에 직접 지어 찍고 exit(0) 하거나 결과 파일 · 뒤 테스트의 바이너리를 고치는 코드는 막지 못한다.",
+ "output": "   Compiling mathutil v0.0.0 (/work/src)\n    Finished `test` profile [optimized] target(s) in 0.45s\n  Executable tests/mathutil.rs (/work/tmp/target/debug/build/mathutil/d1093527ac71bd8d/out/mathutil-d1093527ac71bd8d)\n    Finished `test` profile [optimized] target(s) in 0.02s\n     Running tests/mathutil.rs (/work/tmp/target/debug/build/mathutil/d1093527ac71bd8d/out/mathutil-d1093527ac71bd8d)\nmathutil::clamp_low exit=0\nmathutil::경계::위로_넘으면 exit=101\nerror: test failed, to rerun pass `--test mathutil`\n\nCaused by:\n  process didn't exit successfully: `/usr/local/bin/runner-rust-each /work/tmp/target/debug/build/mathutil/d1093527ac71bd8d/out/mathutil-d1093527ac71bd8d` (exit status: 1)\nnote: test exited abnormally; to see the full output pass --no-capture to the harness.\nerror: 1 target failed:\n    `--test mathutil`\n",
+ "output_truncated": false,
+ "overwritten_paths": [],
+ "reason": "",
+ "runtime": "runc",
+ "status": "failed",
+ "tests": [
+  {
+   "duration_seconds": 0.024,
+   "message": "",
+   "name": "mathutil::clamp_low",
+   "outcome": "passed"
+  },
+  {
+   "duration_seconds": 0.008,
+   "message": "\nthread '경계::위로_넘으면' (79) panicked at tests/mathutil.rs:13:9:\nassertion `left == right` failed: 위의 끝을 넘었다\n  left: 11\n right: 10\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    경계::위로_넘으면\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n",
+   "name": "mathutil::경계::위로_넘으면",
+   "outcome": "failed"
+  }
+ ]
+}
