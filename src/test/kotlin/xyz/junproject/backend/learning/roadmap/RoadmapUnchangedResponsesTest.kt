@@ -132,7 +132,9 @@ class RoadmapUnchangedResponsesTest {
         awaitSaved(8)
         actual.append(shown("chat history", client.perform(MockMvcRequestBuilders.get("/api/chat/history").param("doc_path", document).cookie(cookie, session))))
         actual.append("== 모델이 받은 글\n").append(chatStream.messageLists.joinToString("\n")).append('\n')
-        actual.append("== 저장\n").append(redis.lists.toSortedMap().entries.joinToString("\n") { "${it.key} ${redis.timeToLive[it.key]} ${it.value}" })
+        // 세션 없이 온 대화의 번호는 무작위라 키 차례로 세우면 두 줄이 가끔 뒤바뀐다 — 정해진 세션의 대화를 먼저 적는다
+        val conversations = redis.lists.entries.sortedWith(compareBy({ SESSION !in it.key }, { it.key }))
+        actual.append("== 저장\n").append(conversations.joinToString("\n") { "${it.key} ${redis.timeToLive[it.key]} ${it.value}" })
             .append('\n').append(redis.values.toSortedMap().entries.joinToString("\n")).append('\n')
 
         val expected = javaClass.getResource("/roadmap/unchanged-responses.txt")?.readText() ?: ""
