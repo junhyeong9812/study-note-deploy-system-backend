@@ -332,6 +332,7 @@ class LearningPathLanguagesVisitorTest {
         assertNull(after.resumeTopic(learner))
     }
 
+    // 두 조건(갈래가 같음 · 병행 묶음이 아님)이 함께 막아 하나만 고장 나면 초록이다 — 갈래는 LearningPathSectionResumeTest 의 "cs 의 마지막 경로를 끝내도 …", 병행은 위의 "훈련을 끝낸 방문자는 다섯 언어 모두 …" 가 따로 지킨다
     @Test
     fun `커리큘럼의 남은 경로를 모두 끝낸 방문자를 언어로 보내지 않는다 - 옛 설정과 같다`() {
         val (before, after) = beforeAndAfter()
