@@ -153,7 +153,7 @@ class PracticeReviewAnswerTest {
         assertEquals(0, droppedOf("    raise InsufficientPointError()", "InsufficientPointError()", "python", "extra.py"))
         assertEquals(0, droppedOf("    return self._evictions_count", "self._evictions_count", "python", "extra.py"))
         assertEquals(0, droppedOf("import java.util.LinkedHashMap;", "java.util.LinkedHashMap", "java", "Sum.java"))
-        assertEquals(0, droppedOf("    return_value = first + 1", "_value = first + 1", "python", "extra.py"))
+        assertEquals(0, droppedOf("    return_value = first + second", "_value = first + second", "python", "extra.py"))
     }
 
     @Test

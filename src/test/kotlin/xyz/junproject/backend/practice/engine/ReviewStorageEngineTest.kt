@@ -32,9 +32,6 @@ import xyz.junproject.backend.practice.usecase.PracticeReview
 import xyz.junproject.backend.practice.usecase.PracticeRunnerPort
 import xyz.junproject.backend.practice.usecase.PracticeService
 import xyz.junproject.backend.practice.usecase.PracticeSubmission
-import xyz.junproject.backend.practice.usecase.ReviewIssue
-import xyz.junproject.backend.practice.usecase.ReviewLocation
-import xyz.junproject.backend.practice.usecase.ReviewPraise
 import xyz.junproject.backend.practice.usecase.RunRequest
 import xyz.junproject.backend.practice.usecase.RunResult
 import xyz.junproject.backend.practice.usecase.RunStatus
@@ -200,6 +197,15 @@ class ReviewStorageEngineTest {
         assertNotNull(review(bed.get(submission.submissionId)))
     }
 
+    @Test
+    fun `의견의 표가 없던 DB 에는 표가 생기고 있던 제출은 남는다`() {
+        val submission = recorded()
+        jdbc.execute("DROP TABLE practice_review")
+        ProgressStore(jdbc).createSchema()
+        assertEquals(true, data(bed.post(submission.submissionId))["saved"])
+        assertEquals(1, reviewCount())
+    }
+
     // ── 글자까지 같다 ──
 
     private fun assertSameAfterReading(submission: PracticeSubmission): Map<String, Any?> {
@@ -243,19 +249,5 @@ class ReviewStorageEngineTest {
         }
         val review = assertSameAfterReading(submission)
         assertFalse('\u0000' in review.toString())
-    }
-
-    @Test
-    fun `NUL 이 든 의견을 바로 저장해도 제출과 같은 글자로 바꿔 담는다`() {
-        val submission = recorded()
-        val text = "앞\u0000뒤 \\u0000"
-        val location = ReviewLocation("counter.py", 1, text)
-        val stored = store.saveReview(submission.submissionId,
-            StoredReview(PracticeReview(text, listOf(ReviewPraise(text, null)), listOf(ReviewIssue(text, text, text, location)), text, 0), PracticeTestBed.NOW))
-        assertEquals(stored, store.findReview(submission.submissionId))
-        val replaced = "앞\ufffd뒤 \\u0000"
-        assertEquals(replaced, stored.review.summary)
-        assertEquals(replaced, stored.review.good.single().text)
-        assertEquals(ReviewIssue(replaced, replaced, replaced, location.copy(quote = replaced)), stored.review.issues.single())
     }
 }

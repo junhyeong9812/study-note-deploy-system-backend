@@ -3,14 +3,12 @@ package xyz.junproject.backend.practice.api
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.springframework.mock.web.MockHttpServletResponse
 import tools.jackson.databind.ObjectMapper
 import xyz.junproject.backend.learning.roadmap.StubRunner
 import xyz.junproject.backend.practice.FakePracticeRecords
-import xyz.junproject.backend.practice.FakePracticeSource
 import xyz.junproject.backend.practice.PracticeConfiguration
 import xyz.junproject.backend.practice.PracticeReviewBed
 import xyz.junproject.backend.practice.PracticeReviewBed.Companion.data
@@ -21,28 +19,22 @@ import xyz.junproject.backend.practice.usecase.PracticeReviewFixtures.answer
 import xyz.junproject.backend.practice.usecase.PracticeReviewFixtures.issue
 import xyz.junproject.backend.practice.usecase.PracticeReviewFixtures.submission
 import xyz.junproject.backend.practice.usecase.PracticeSubmission
-import xyz.junproject.backend.practice.usecase.RunStatus
 import xyz.junproject.backend.practice.usecase.SubmittedFile
 import xyz.junproject.backend.quiz.MutableClock
 import xyz.junproject.backend.shared.infra.ClaudeRunnerClient
-import java.time.Duration
 import java.util.UUID
 
 /** 의견의 두 길 — 소켓을 여는 가짜 실행 자리와 실제 클라이언트로 */
 class PracticeReviewApiTest {
     private val claude = StubRunner().also { stub -> stub.respond = { stub.answered(ANSWER) } }
     private val records = FakePracticeRecords()
-    private val source: FakePracticeSource = PracticeReviewFixtures.source()
     private val clock = MutableClock(PracticeTestBed.NOW)
-    private val beds = mutableListOf<PracticeReviewBed>()
-    private val bed = bed(claude.url)
-
-    private fun bed(claudeUrl: String) = PracticeReviewBed(records, clock, source,
-        ClaudeRunnerClient(claudeUrl, StubRunner.SECRET, ObjectMapper(), clock, purpose = PracticeConfiguration.REVIEW_PURPOSE)).also { beds += it }
+    private val bed = PracticeReviewBed(records, clock, PracticeReviewFixtures.source(),
+        ClaudeRunnerClient(claude.url, StubRunner.SECRET, ObjectMapper(), clock, purpose = PracticeConfiguration.REVIEW_PURPOSE))
 
     @AfterEach
     fun close() {
-        beds.forEach { it.close() }
+        bed.close()
         claude.close()
     }
 
@@ -86,91 +78,10 @@ class PracticeReviewApiTest {
     }
 
     @Test
-    fun `주인이 아니면 번호의 꼴도 제출이 있는지도 보지 않고 같은 403 이며 부르지 않는다`() {
-        for (id in listOf(stored(), UUID.randomUUID(), "not-an-id")) {
-            assertFailed(403, "owner_only", bed.get(id, owner = false))
-            assertFailed(403, "owner_only", bed.post(id, owner = false))
-        }
-        assertEquals(emptyList<Any>(), records.calls + claude.received)
-    }
-
-    @Test
-    fun `번호가 틀리거나 제출이 없거나 기록을 읽지 못하면 부르지 않는다`() {
-        val id = stored()
-        for (send in listOf<(Any) -> MockHttpServletResponse>({ bed.get(it) }, { bed.post(it) })) {
-            assertFailed(422, "invalid_submission_id", send("1-1-1-1-1"))
-            assertFailed(404, "submission_not_found", send(UUID.randomUUID()))
-            for (call in listOf("findSubmission", "findReview")) {
-                records.failing += call
-                assertFailed(503, "storage_unavailable", send(id))
-                records.failing.clear()
-            }
-        }
-        assertTrue(claude.received.isEmpty())
-    }
-
-    @Test
-    fun `러너가 거절한 제출에는 의견을 주지 않는다`() {
-        val id = stored(submission(status = RunStatus.REJECTED))
-        assertEquals(mapOf("available" to false, "review" to null), data(bed.get(id)))
-        assertFailed(409, "not_reviewable", bed.post(id))
-        assertTrue(claude.received.isEmpty())
-    }
-
-    @Test
-    fun `실행 자리의 설정이 없어도 저장된 의견은 주고 새로 부르지는 못한다`() {
-        val withReview = stored()
-        val withoutReview = stored()
-        val saved = review(bed.post(withReview))
-        val unset = bed("")
-        assertEquals(mapOf("available" to false, "review" to saved), data(unset.get(withReview)))
-        assertEquals(saved, review(unset.post(withReview)))
-        assertEquals(mapOf("available" to false, "review" to null), data(unset.get(withoutReview)))
-        assertFailed(503, "claude_unavailable", unset.post(withoutReview))
-    }
-
-    @Test
-    fun `채점한 판의 문제를 읽지 못하거나 프롬프트가 너무 크거나 남은 시간이 모자라면 부르지 않는다`() {
-        assertFailed(503, "content_unavailable", bed.post(stored(submission().copy(contentSha = "5".repeat(40)))))
-        assertFailed(422, "too_large_for_review", bed.post(stored(submission(listOf(SubmittedFile("sum.py", "x".repeat(48_000)))))))
-        // 문제를 읽는 데 31초가 걸렸다 — 55초에서 24초만 남는다
-        val slow = PracticeReviewBed(records, clock, object : xyz.junproject.backend.practice.usecase.PracticeSourcePort by source {
-            override fun listTree(commit: String, folder: String) = source.listTree(commit, folder).also { clock.advance(Duration.ofSeconds(31)) }
-        }, ClaudeRunnerClient(claude.url, StubRunner.SECRET, ObjectMapper(), clock)).also { beds += it }
-        assertFailed(504, "claude_timeout", slow.post(stored()))
-        assertTrue(claude.received.isEmpty())
-    }
-
-    @Test
-    fun `Claude 가 답하지 않으면 까닭마다의 코드를 주고 저장하지 않으며 다시 누르면 다시 부른다`() {
-        val id = stored()
-        val refusals = listOf(Triple(429, "busy", 429 to "claude_busy"), Triple(429, "limit_reached", 429 to "claude_limit"), Triple(429, "disabled", 429 to "claude_disabled"),
-            Triple(504, "timeout", 504 to "claude_timeout"), Triple(502, "claude_failed", 503 to "claude_unavailable"), Triple(422, "unknown_purpose", 503 to "claude_unavailable"))
-        for ((status, code, expected) in refusals) {
-            claude.respond = { claude.refused(status, code) }
-            assertFailed(expected.first, expected.second, bed.post(id))
-        }
-        for ((text, truncated) in listOf("JSON 이 아니다" to false, ANSWER to true)) {
-            claude.respond = { claude.answered(text, truncated) }
-            assertFailed(502, "review_malformed", bed.post(id))
-        }
-        assertNull(data(bed.get(id))["review"])
-        claude.respond = { claude.answered(ANSWER) }
-        assertEquals(200, bed.post(id).status)
-        assertEquals(refusals.size + 3, claude.received.size)
+    fun `실행 자리가 용도를 모르면 설정이 틀린 것이라 ERROR 로 남긴다`() {
+        claude.respond = { claude.refused(422, "unknown_purpose") }
+        assertFailed(503, "claude_unavailable", bed.post(stored()))
         assertTrue(bed.logs.lines.any { it.startsWith("ERROR") && "code=unknown_purpose" in it })
-    }
-
-    @Test
-    fun `저장하지 못해도 받은 의견은 준다`() {
-        val id = stored()
-        records.failing += "saveReview"
-        val response = bed.post(id)
-        assertEquals(200, response.status)
-        assertEquals(false, data(response)["saved"])
-        assertEquals("SUMMARY-MARK", review(response)!!["summary"])
-        records.failing.clear()
-        assertNull(data(bed.get(id))["review"])
     }
 
     @Test

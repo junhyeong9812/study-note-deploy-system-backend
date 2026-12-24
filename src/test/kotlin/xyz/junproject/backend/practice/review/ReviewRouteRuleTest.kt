@@ -83,11 +83,10 @@ class ReviewRouteRuleTest {
     }
 
     @Test
-    fun `제어 문자도 방향을 바꾸는 문자도 아닌 글자는 바꾸지 않는다`() {
+    fun `폭이 없는 글자는 지우고 그 밖의 글자는 바꾸지 않는다`() {
         val submission = saved()
-        val joinedEmoji = "\ud83d\udc69\u200d\ud83d\udcbb 처럼 이어 붙인 글자"
-        claude.reply = { answered(ReviewSamples.answer(summary = joinedEmoji, issues = listOf(ReviewSamples.issue()))) }
-        assertEquals(joinedEmoji, review(bed().post(submission.id))?.get("summary"))
+        claude.reply = { answered(ReviewSamples.answer(summary = "\ud83d\udc69 폭이\u200b 없는\u200d 글자", issues = listOf(ReviewSamples.issue()))) }
+        assertEquals("\ud83d\udc69 폭이 없는 글자", review(bed().post(submission.id))?.get("summary"))
     }
 
     @Test
@@ -285,6 +284,17 @@ class ReviewRouteRuleTest {
         records.failing.clear()
         assertEquals(true, data(bed.post(submission.id))["saved"])
         assertEquals(2, claude.prompts.size)
+    }
+
+    @Test
+    fun `기다리다 중단되면 503 이고 저장하지 않으며 중단 표시를 되돌려 놓는다`() {
+        val submission = saved()
+        claude.reply = { throw InterruptedException("EXCEPTION-MARK") }
+        val response = bed().post(submission.id)
+        assertTrue(Thread.interrupted(), "중단 표시가 없다")   // 읽으며 지운다 — 뒤의 시험에 남기지 않게
+        assertEquals(503 to "claude_unavailable", outcome(response))
+        assertTrue(records.reviews.isEmpty())
+        assertNoMarks("중단")
     }
 
     // ── 로그 ──
