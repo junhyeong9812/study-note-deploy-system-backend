@@ -77,8 +77,8 @@ class RoadmapAgentService(
         /** 질문 · 답 본문의 상한(코드 포인트) */
         const val QUESTION_CODE_POINTS = 1_000
         const val ANSWER_CODE_POINTS = 4_000
-        /** 요청을 받은 때부터 — 실행 자리의 용도 `roadmap` 의 시간과 같다 */
-        val TIMEOUT: Duration = Duration.ofSeconds(60)
+        /** 요청을 받은 때부터 — 앞단 서버(엣지)의 읽기 한도 60초보다 짧아야 앞단의 504 가 아니라 우리의 `claude_timeout` 이 나간다 */
+        val TIMEOUT: Duration = Duration.ofSeconds(55)
         /** 남은 시간이 이보다 적으면 부르지 않는다 — 실행 자리는 이쪽의 남은 시간을 몰라, 우리가 포기한 뒤에도 하나뿐인 자리를 제 60초까지 쥔다 */
         val MINIMUM_RUN_TIME: Duration = Duration.ofSeconds(25)
         /** 저장해 두는 대화의 항목 수 — 대화가 이어지면 7일 만료가 계속 늘어나므로 수로 묶는다 */

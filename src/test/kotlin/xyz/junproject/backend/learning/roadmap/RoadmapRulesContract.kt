@@ -674,9 +674,9 @@ abstract class RoadmapRulesContract {
     }
 
     @Test
-    fun `재료를 읽다 60초가 지나면 세지 않고 504 이고 남은 기한은 요청을 받은 때부터 센다`() {
+    fun `재료를 읽다 55초가 지나면 세지 않고 504 이고 남은 기한은 요청을 받은 때부터 센다`() {
         val learner = learner()
-        bed.probe.afterCall = { name, _ -> if (name == "topicDayAttemptsOf") bed.helper.clock.advance(Duration.ofSeconds(61)) }
+        bed.probe.afterCall = { name, _ -> if (name == "topicDayAttemptsOf") bed.helper.clock.advance(Duration.ofSeconds(56)) }
         rejected(504, "claude_timeout", ask(learner))
         assertUntouched("기한이 지난 요청")
         bed.probe.reset()
@@ -687,7 +687,8 @@ abstract class RoadmapRulesContract {
         bed.probe.afterCall = { name, _ -> if (name == "topicDayAttemptsOf") bed.helper.clock.advance(Duration.ofSeconds(10)) }
         assertEquals(200, standalone(grader).let { mockMvc -> mockMvc.perform(MockMvcRequestBuilders.post(QUESTIONS).contentType(MediaType.APPLICATION_JSON)
             .content("""{"question":"물음"}""".toByteArray()).cookie(*cookies(learner))).andReturn().response.status })
-        assertEquals(listOf(started.plusSeconds(60)), grader.deadlines.toList())
+        // 앞단 서버의 읽기 한도(60초)보다 짧다
+        assertEquals(listOf(started.plusSeconds(55)), grader.deadlines.toList())
     }
 
     @Test

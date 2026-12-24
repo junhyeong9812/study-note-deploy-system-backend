@@ -215,11 +215,11 @@ class RoadmapAgentApiTest {
     @Test
     fun `남은 시간이 25초보다 적으면 세지도 부르지도 않고 25초면 부른다`() {
         val (cookie, _) = learner()
-        world.records.afterFoldedRead = { world.clock.advance(Duration.ofMillis(17_501)) }       // 한 요청에서 두 번 읽는다
+        world.records.afterFoldedRead = { world.clock.advance(Duration.ofMillis(15_001)) }       // 한 요청에서 두 번 읽는다
         assertRejected(504, "claude_timeout", ask(cookie))
         assertEquals(0, claude.calls.get())
         assertTrue(redis.values.isEmpty(), "횟수를 셌다: ${redis.values}")
-        world.records.afterFoldedRead = { world.clock.advance(Duration.ofMillis(17_500)) }
+        world.records.afterFoldedRead = { world.clock.advance(Duration.ofMillis(15_000)) }
         assertEquals(200, ask(cookie).status)
     }
 
