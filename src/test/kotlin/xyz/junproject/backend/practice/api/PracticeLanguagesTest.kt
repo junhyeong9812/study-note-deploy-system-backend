@@ -7,6 +7,7 @@ import xyz.junproject.backend.practice.FakeRunnerServer
 import xyz.junproject.backend.practice.FakeRunnerServer.Companion.recordedAnswer
 import xyz.junproject.backend.practice.PracticeFixtures
 import xyz.junproject.backend.practice.PracticeFixtures.BASE_TESTS
+import xyz.junproject.backend.practice.PracticeFixtures.GO
 import xyz.junproject.backend.practice.PracticeFixtures.HEAD
 import xyz.junproject.backend.practice.PracticeFixtures.JAVA
 import xyz.junproject.backend.practice.PracticeFixtures.JAVASCRIPT
@@ -120,6 +121,49 @@ class PracticeLanguagesTest {
         val javaOnly = newBed(runnerLanguages = "python,java")
         javaOnly.source.putProblem(KOTLIN, PracticeFixtures.kotlinProblem())
         assertNotSupported(javaOnly, KOTLIN, listOf("MathUtil.kt" to "fun clamp(value: Int, low: Int, high: Int): Int = value\n"), "kotlin (java 만 켬)")
+    }
+
+    private val goAnswer = "package mathutil\n\nfunc Clamp(value, low, high int) int { return value }\n"
+
+    // 지키는 줄: Go 설계 5절 B2 "켠 Go 문제는 language: go 와 tests/go.mod 가 그대로 러너에 간다"
+    @Test
+    fun `RUNNER_LANGUAGES 에 go 가 들면 go 문제를 받고 language 와 tests 의 go mod 가 그대로 러너에 간다`() {
+        val bed = newBed(runnerLanguages = "python,go")
+        bed.source.putProblem(GO, PracticeFixtures.goProblem())
+
+        val response = bed.submit(path = GO, files = listOf("mathutil.go" to goAnswer))
+        assertEquals(200, response.status, response.contentAsString)
+        assertEquals("passed", bed.data(response)["status"])
+        assertEquals(listOf("baseline", "judge"), bed.runner.modes())
+        bed.runner.calls.forEach { call ->
+            assertEquals("go", call.json["language"], "${call.mode}: 러너에 간 language")
+            assertEquals(30, call.json["time_limit_seconds"], "${call.mode}: 러너에 간 time_limit_seconds")
+            val tests = call.decoded("tests")
+            assertEquals(setOf("go.mod", "mathutil_test.go"), tests.keys, "${call.mode}: tests 는 글 저장소의 tests/")
+            assertEquals("module mathutil\n\ngo 1.27\n", String(tests.getValue("go.mod")), "${call.mode}: go.mod 의 내용")
+        }
+        assertEquals(setOf("mathutil.go"), bed.runner.calls[0].decoded("files").keys, "baseline 의 files 는 solution/")
+        assertEquals(goAnswer, String(bed.runner.calls[1].decoded("files").getValue("mathutil.go")), "judge 의 files 는 제출")
+
+        // go 를 켜지 않은 설정에서는 422
+        val withoutGo = newBed(runnerLanguages = "python,java,kotlin")
+        withoutGo.source.putProblem(GO, PracticeFixtures.goProblem())
+        assertNotSupported(withoutGo, GO, listOf("mathutil.go" to goAnswer), "go (켜지 않음)")
+    }
+
+    // 지키는 줄: Go 설계 5절 B3 "제출의 루트 go.mod 는 러너에 가지 않고 덮인 경로로 기록된다"
+    @Test
+    fun `go 제출의 루트 go mod 는 러너에 보내지 않고 덮인 경로로 싣고 기록한다`() {
+        val bed = newBed(runnerLanguages = "python,go")
+        bed.source.putProblem(GO, PracticeFixtures.goProblem())
+
+        val response = bed.submit(path = GO, files = listOf("mathutil.go" to goAnswer, "go.mod" to "module mine\n\ngo 1.20\n"))
+        assertEquals(200, response.status, response.contentAsString)
+        val judge = bed.runner.calls.single { it.mode == "judge" }
+        assertEquals(setOf("mathutil.go"), judge.decoded("files").keys, "제출의 go.mod 를 러너에 보냈다")
+        assertEquals("module mathutil\n\ngo 1.27\n", String(judge.decoded("tests").getValue("go.mod")), "go.mod 는 문제의 것")
+        assertEquals(listOf("go.mod"), bed.data(response)["overwritten_paths"], "응답의 덮인 경로")
+        assertEquals(listOf("go.mod"), bed.records.submissions.single().overwrittenPaths, "기록의 덮인 경로")
     }
 
     // 지키는 줄: §28 "RUNNER_LANGUAGES … 조각의 앞뒤 공백은 뗀다"(러너와 같은 읽기) · 계약 1 "그 밖의 언어인 문제는 목록 · 문제 읽기에는 보이되 제출은 422"
