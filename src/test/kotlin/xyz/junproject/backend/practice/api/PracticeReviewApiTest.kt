@@ -78,6 +78,18 @@ class PracticeReviewApiTest {
     }
 
     @Test
+    fun `의견에 섞인 모르는 칸의 글은 응답과 저장과 로그에 없다`() {
+        val id = stored()
+        claude.respond = { claude.answered(answer(issues = listOf(issue() + ("text" to "EXTRA-MARK ${PracticeReviewFixtures.SOLUTION_LINE}")))) }
+        val response = bed.post(id)
+        assertEquals(0, review(response)!!["dropped"])
+        assertEquals(setOf("look", "why", "direction", "file", "line", "quote"), ((review(response)!!["issues"] as List<*>).single() as Map<*, *>).keys)
+        for (place in listOf(response.contentAsString, bed.get(id).contentAsString, records.reviews.getValue(id).toString()) + bed.logs.lines) {
+            assertFalse("EXTRA-MARK" in place || "SOLUTION-MARK" in place, place)
+        }
+    }
+
+    @Test
     fun `실행 자리가 용도를 모르면 설정이 틀린 것이라 ERROR 로 남긴다`() {
         claude.respond = { claude.refused(422, "unknown_purpose") }
         assertFailed(503, "claude_unavailable", bed.post(stored()))

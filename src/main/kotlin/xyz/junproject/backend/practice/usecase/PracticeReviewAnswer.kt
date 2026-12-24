@@ -164,10 +164,10 @@ internal class PracticeReviewAnswer(private val materials: ReviewMaterials) {
         return if (hasNoLocation(item)) ReviewIssue(look, why, direction, null) else ReviewIssue(look, why, direction, locationOf(item) ?: return null)
     }
 
-    /** [texts] 와, 위치의 세 칸이 모두 있거나 모두 없다 */
+    /** [texts] 가 모두 있고, 위치의 세 칸이 모두 있거나 모두 없다. 그 밖의 칸은 읽지 않는다 — 버리되 뺀 수에 세지 않는다 */
     private fun hasFields(item: JsonNode, texts: Set<String>): Boolean {
         val fields = if (item.isObject) item.propertyNames().toSet() else return false
-        return fields == texts || fields == texts + LOCATION_FIELDS
+        return fields.containsAll(texts) && (fields intersect LOCATION_FIELDS).size in setOf(0, LOCATION_FIELDS.size)
     }
 
     private fun itemTextOf(item: JsonNode, field: String): String? =

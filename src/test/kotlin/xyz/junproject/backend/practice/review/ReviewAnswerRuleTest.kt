@@ -83,10 +83,20 @@ class ReviewAnswerRuleTest {
     }
 
     @Test
-    fun `모르는 칸이 바깥에 있으면 틀린 꼴이고 항목 안에 있으면 그 항목만 뺀다`() {
+    fun `모르는 칸이 바깥에 있으면 틀린 꼴이고 항목 안에 있으면 그 칸만 버린다`() {
         assertMalformed(toJson(answerFields() + ("score" to 3)))
-        assertOnlyItemDropped(good = listOf(praise() + ("score" to 3)))
-        assertOnlyItemDropped(issues = listOf(issue() + ("code" to "x = 1")))
+        val expected = accepted(answer(good = listOf(praise()), issues = listOf(issue())))
+        assertEquals(0, expected.dropped)
+        for (unknown in listOf("text" to "", "text" to ReviewSamples.SOLUTION_ONLY_LINE, "score" to 3, "code" to null, "more" to listOf("x = 1"))) {
+            assertEquals(expected, accepted(answer(good = listOf(praise()), issues = listOf(issue() + unknown))), "$unknown")
+            if (unknown.first != "text") assertEquals(expected, accepted(answer(good = listOf(praise() + unknown), issues = listOf(issue()))), "$unknown")
+        }
+    }
+
+    @Test
+    fun `모르는 칸은 빠진 칸을 대신하지 못한다`() {
+        for (field in listOf("look", "why", "direction", "file")) assertOnlyItemDropped(issues = listOf(issue() - field + ("text" to "두 번째로 볼 곳")), described = field)
+        assertOnlyItemDropped(good = listOf(praise() - "text" + ("look" to "좋은 점")))
     }
 
     @Test
