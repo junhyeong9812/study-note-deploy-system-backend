@@ -169,8 +169,8 @@ class ChatService(
         redis.opsForList().range(key(sessionId, docPath), 0, -1).orEmpty()
             .map { objectMapper.readValue(it, ChatMessage::class.java) }
 
-    /** 질문 · 답 두 줄을 한 명령(RPUSH 에 두 값)으로 — 질문만 남는 일이 없게(명세 §21-8) */
-    private fun appendExchange(sessionId: String, docPath: String, question: ChatMessage, answer: ChatMessage) {
+    /** 질문 · 답 두 줄을 한 명령(RPUSH 에 두 값)으로 — 질문만 남는 일이 없게(명세 §21-8). 로드맵 에이전트의 대화도 이것으로 남긴다([docPath] = 그 기록 자리) */
+    fun appendExchange(sessionId: String, docPath: String, question: ChatMessage, answer: ChatMessage) {
         val redisKey = key(sessionId, docPath)
         redis.opsForList().rightPushAll(redisKey, objectMapper.writeValueAsString(question), objectMapper.writeValueAsString(answer))
         redis.expire(redisKey, TTL)           // 대화가 이어지는 동안 수명 연장
