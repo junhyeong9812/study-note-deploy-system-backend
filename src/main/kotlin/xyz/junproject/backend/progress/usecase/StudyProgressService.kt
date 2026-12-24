@@ -665,6 +665,17 @@ class StudyProgressService(
         }
     }
 
+    /**
+     * 이 방문자에게 학습 기록이 하나라도 있는가 — 시도(위키 · 단계 학습 · 복습 · 확정 전) · 단계 학습의 기록 · 지금 "읽음"인 주제.
+     * 방문자 줄만 있거나 읽음을 모두 되돌렸으면 없음이다. 방문자는 이미 찾은 것. 읽지 못하면 로그와 null
+     */
+    fun hasRecords(requestId: String, visitorId: Long): Boolean? = try {
+        records.countAttempts(visitorId) > 0 || records.hasStudyRecord(visitorId) || records.readingMarksOf(visitorId).isNotEmpty()
+    } catch (error: DataAccessException) {
+        logStorageFailure(requestId, "find any record", error)
+        null
+    }
+
     /** 내 기록 지우기 전에 보일 수 — 모르는 방문자는 0 */
     fun countForDeletion(requestId: String, presentedToken: String?): CountOutcome {
         val visitor = when (val lookup = identify(requestId, presentedToken)) {

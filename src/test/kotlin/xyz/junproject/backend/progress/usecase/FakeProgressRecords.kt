@@ -241,6 +241,13 @@ class FakeProgressRecords : ProgressRecords {
 
     override fun countAttempts(visitorId: Long): Int { call("countAttempts"); return ownedBy(visitorId).size }
 
+    override fun hasStudyRecord(visitorId: Long): Boolean {
+        call("hasStudyRecord")
+        return synchronized(studyPredictions) {
+            listOf(studyPredictions, studyContrasts, studyHints, studyConnections).any { rows -> rows.any { it.first == visitorId } }
+        }
+    }
+
     override fun deleteVisitor(visitorId: Long): Int {
         call("deleteVisitor")
         if (visitorsByHash.none { (hash, visitor) -> visitor.id == visitorId && !hash.startsWith("account:") }) {
