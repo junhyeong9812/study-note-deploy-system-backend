@@ -49,7 +49,26 @@ class LearningPathRealConfigTest {
             "go" to "01-탄생-1.0",
             "kotlin" to "01-탄생-1.0",
         )
-        val PLAYGROUND_AREAS = listOf("css", "javascript", "animation", "python", "java", "rust", "cse")
+        val PLAYGROUND_AREAS = listOf("animation", "cse")
+
+        /** 언어 묶음의 차례 — 묶음 id → 경로 id 와 이름. 문법과 훈련이 함께 있는 다섯 언어는 경로 둘(글이 아직 없는 config-formats 는 묶음째 빠진다) */
+        val LANGUAGE_GROUPS: Map<String, List<Pair<String, String>>> = linkedMapOf(
+            "lang-shell" to listOf("languages/shell" to "셸 문법"),
+            "lang-c" to listOf("languages/c" to "C 문법"),
+            "lang-java" to listOf("languages/java" to "Java 문법", "playground/java" to "Java 훈련"),
+            "lang-kotlin" to listOf("languages/kotlin" to "Kotlin 문법"),
+            "lang-go" to listOf("languages/go" to "Go 문법"),
+            "lang-rust" to listOf("languages/rust" to "Rust 문법", "playground/rust" to "Rust 훈련"),
+            "lang-python" to listOf("languages/python" to "Python 문법", "playground/python" to "Python 훈련"),
+            "lang-sql" to listOf("languages/sql" to "SQL 문법"),
+            "lang-html" to listOf("languages/html" to "HTML 문법"),
+            "lang-css" to listOf("languages/css" to "CSS 문법", "playground/css" to "CSS 훈련"),
+            "lang-js" to listOf("languages/js" to "JavaScript 문법", "playground/javascript" to "JavaScript 훈련"),
+            "lang-ts" to listOf("languages/ts" to "TypeScript 문법"),
+            "lang-web-api" to listOf("languages/web-api" to "Web API 문법"),
+            "lang-cpp" to listOf("languages/cpp" to "C++ 문법"),
+            "lang-csharp" to listOf("languages/csharp" to "C# 문법"),
+        )
 
         /** history/java 의 차례 — jdk-1.0 … jdk-1.4 → java-5 … java-26 → 99-그-뒤 */
         val JAVA_ORDER = listOf("jdk-1.0", "jdk-1.1", "jdk-1.2", "jdk-1.3", "jdk-1.4") + (5..26).map { "java-$it" } + "99-그-뒤"
@@ -153,6 +172,10 @@ class LearningPathRealConfigTest {
                 put("playground/$area/$folder/01-x/3-answer.md", ANSWERS)
             }
         }
+        LANGUAGE_GROUPS.values.flatten().map { it.first }.filter { it.startsWith("languages/") }.forEach { pathId ->
+            put("$pathId/syntax/01-x/1-question.md", QUESTIONS)
+            put("$pathId/syntax/01-x/3-answer.md", ANSWERS)
+        }
         put("playground/cse/01-calculus/1-question.md", QUESTIONS)
         put("playground/cse/01-calculus/3-answer.md", ANSWERS)
         val plan = javaClass.classLoader.getResourceAsStream(LearningPlan.RESOURCE)!!.use(LearningPlan::read)
@@ -200,7 +223,7 @@ class LearningPathRealConfigTest {
     }
 
     @Test
-    fun `실제 설정의 playground 묶음은 Playground 이고 병행이며 갈래 일곱을 차례대로 둔다`() {
+    fun `실제 설정의 playground 묶음은 Playground 이고 병행이며 언어가 아닌 갈래 둘을 차례대로 둔다`() {
         val mvc = mockMvc()
         val groups = groupsOf(data(mvc.perform(MockMvcRequestBuilders.get("/api/learning/paths")).andReturn().response))
         val playground = groups.filter { it["section"] == "playground" }
@@ -208,6 +231,25 @@ class LearningPathRealConfigTest {
         assertEquals("Playground", playground.single()["title"])
         assertEquals(true, playground.single()["parallel"])
         assertEquals(PLAYGROUND_AREAS.map { "playground/$it" }, pathIdsOf(playground.single()))
+    }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun `실제 설정의 언어 묶음은 언어마다 하나이고 병행이며 문법과 훈련을 차례대로 둔다`() {
+        val groups = groupsOf(data(mockMvc().perform(MockMvcRequestBuilders.get("/api/learning/paths")).andReturn().response))
+        val languages = groups.filter { it["section"] == "languages" }
+        assertEquals(LANGUAGE_GROUPS.toList(), languages.map { group ->
+            group["id"] to (group["paths"] as List<Map<String, Any?>>).map { it["id"] to it["name"] }
+        })
+        assertTrue(languages.all { it["parallel"] == true }, languages.toString())
+        assertEquals(listOf("languages", "history", "playground"), groups.map { it["section"] }.distinct(), "갈래의 차례")
+    }
+
+    @Test
+    fun `글이 아직 없는 언어는 묶음째 빠지고 경고가 남는다`() {
+        val groups = groupsOf(data(mockMvc().perform(MockMvcRequestBuilders.get("/api/learning/paths")).andReturn().response))
+        assertTrue(groups.none { it["id"] == "lang-config-formats" }, groups.toString())
+        assertTrue(logs.lines.any { it.startsWith("WARN") && it.contains("left out") && it.contains("languages/config-formats") }, logs.lines.toString())
     }
 
     @Test
@@ -244,15 +286,17 @@ class LearningPathRealConfigTest {
     }
 
     @Test
-    fun `실제 설정의 cs 묶음은 section 이 cs 이고 history 와 playground 의 경로는 cs 묶음에 섞이지 않는다`() {
+    fun `실제 설정의 cs 묶음은 section 이 cs 이고 다른 뿌리의 경로는 cs 묶음에 섞이지 않는다`() {
         notes.head = sha
         put("cs/os/01-process/1-question.md", QUESTIONS)
         put("cs/os/01-process/3-answer.md", ANSWERS)
         val groups = groupsOf(data(mockMvc().perform(MockMvcRequestBuilders.get("/api/learning/paths")).andReturn().response))
         groups.forEach { group ->
             val section = group["section"]
-            assertTrue(section in setOf("cs", "history", "playground"), group.toString())
-            assertTrue(pathIdsOf(group).all { (it as String).startsWith("$section/") }, group.toString())
+            assertTrue(section in setOf("cs", "languages", "history", "playground"), group.toString())
+            // 언어 묶음만 뿌리가 둘이다(문법 languages · 훈련 playground)
+            val roots = if (section == "languages") setOf("languages", "playground") else setOf(section)
+            assertTrue(pathIdsOf(group).all { (it as String).substringBefore("/") in roots }, group.toString())
         }
         assertTrue(groups.any { it["section"] == "cs" && "cs/os" in pathIdsOf(it) }, groups.toString())
     }

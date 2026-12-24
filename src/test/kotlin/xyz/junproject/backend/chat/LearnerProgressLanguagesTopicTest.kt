@@ -29,7 +29,7 @@ import java.util.UUID
 /**
  * 채팅의 진행 조각 `[학습자의 진행]` 이 경로에 든 언어 주제에 `cs` 와 같이 붙고, 주제 경로가 아닌 언어 폴더에는 붙지 않는다 —
  * 명세 study-note 저장소 `docs/cross-cutting/plans/2026-12-23/languages-in-path/requirement-spec.md` 2절의 불변식 1.
- * 실제 설정에는 아직 언어의 묶음이 없어(그 명세의 L4) 언어를 뿌리로 둔 설정을 여기서 만든다.
+ * `cs` 와 `languages` 에 같은 이름의 영역을 나란히 두고 견주려고 실제 설정 대신 작은 설정을 여기서 만든다.
  */
 class LearnerProgressLanguagesTopicTest {
     private val now = Instant.parse("2026-12-23T03:00:00Z")

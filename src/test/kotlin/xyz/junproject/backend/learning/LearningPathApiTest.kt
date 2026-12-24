@@ -305,10 +305,10 @@ class LearningPathApiTest {
         assertEquals(sha, data["content_sha"])
 
         val groups = groupsOf(data)
-        // 조각 2: 설정에 playground 묶음(병행)이 더해져 트리에 있는 playground/java 가 경로가 된다(history 는 이 트리에 없어 빠진다)
-        assertEquals(EXPECTED_GROUPS.map { it.first } + "playground", groups.map { it["id"] }, data.toString())
-        assertEquals((0..7).map { "Part $it" } + "Playground", groups.map { it["title"] })
-        assertEquals(listOf(true) + List(7) { false } + true, groups.map { it["parallel"] }, "Part 0 과 Playground 만 병행이다")
+        // 트리에 있는 playground/java 는 언어 묶음 Java(병행)의 경로다(languages · history 와 playground 묶음의 폴더는 이 트리에 없어 빠진다)
+        assertEquals(EXPECTED_GROUPS.map { it.first } + "lang-java", groups.map { it["id"] }, data.toString())
+        assertEquals((0..7).map { "Part $it" } + "Java", groups.map { it["title"] })
+        assertEquals(listOf(true) + List(7) { false } + true, groups.map { it["parallel"] }, "Part 0 과 언어 묶음만 병행이다")
         EXPECTED_GROUPS.zip(groups).forEach { (expected, group) ->
             assertEquals(expected.second.map { "cs/$it" }, pathsOf(group).map { it["id"] }, "${expected.first} 의 경로와 차례")
             assertEquals(expected.second, pathsOf(group).map { it["name"] }, "${expected.first} 의 경로 이름")
@@ -320,7 +320,7 @@ class LearningPathApiTest {
         val data = okData(paths())
         val ids = groupsOf(data).flatMap(::pathsOf).map { it["id"] }
         assertFalse(ids.contains("cs/foundations"), ids.toString())
-        // 조각 2: cs 밖의 경로는 설정의 뿌리(history · playground)의 것뿐 — 이 트리에서는 playground/java 하나
+        // 조각 2: cs 밖의 경로는 설정의 뿌리(languages · history · playground)의 것뿐 — 이 트리에서는 playground/java 하나
         assertEquals(listOf("playground/java"), ids.filterNot { it.toString().startsWith("cs/") }, ids.toString())
 
         val response = path("cs/foundations")
@@ -716,8 +716,8 @@ class LearningPathApiTest {
         val listResponse = paths(cookie)
         val list = okData(listResponse)
         assertEquals("unavailable", list["progress"])
-        // 조각 2: playground 묶음이 더해진다
-        assertEquals(EXPECTED_GROUPS.map { it.first } + "playground", groupsOf(list).map { it["id"] })
+        // playground/java 가 든 언어 묶음이 더해진다
+        assertEquals(EXPECTED_GROUPS.map { it.first } + "lang-java", groupsOf(list).map { it["id"] })
         val os = pathSummary(list, "cs/os")
         assertEquals(6, os["topics_total"])
         assertEquals(0, os["topics_completed"])

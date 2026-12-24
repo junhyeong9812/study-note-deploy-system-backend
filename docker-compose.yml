@@ -8,6 +8,12 @@ x-app: &app
     EMBEDDING_URL: http://embedding:8080
     LLM_URL: ${LLM_URL:?set-in-env}          # .164 wrapper (배포 .env — repo에 IP 금지)
     OWNER_COOKIE_SECRET: ${OWNER_COOKIE_SECRET:-} # 주인 표시 쿠키의 서명 열쇠(어드민과 같은 값) — 비우면 누구도 주인이 아니다
+    # GitHub 로그인 — 아래 다섯 값과 CLAUDE_RUNNER_SECRET(속도 제한이 주소를 해시하는 열쇠의 재료) 가운데 하나라도 비었거나 꼴이 틀리면 로그인 기능이 꺼진다(그 밖은 그대로)
+    GITHUB_OAUTH_CLIENT_ID: ${GITHUB_OAUTH_CLIENT_ID:-}
+    GITHUB_OAUTH_CLIENT_SECRET: ${GITHUB_OAUTH_CLIENT_SECRET:-}
+    GITHUB_OAUTH_REDIRECT_URI: ${GITHUB_OAUTH_REDIRECT_URI:-}
+    ACCOUNT_LOGIN_SECRET: ${ACCOUNT_LOGIN_SECRET:-}
+    ACCOUNT_ALLOWED_GITHUB_IDS: ${ACCOUNT_ALLOWED_GITHUB_IDS:-}
     CLAUDE_RUNNER_URL: ${CLAUDE_RUNNER_URL:-}       # Claude 실행 자리 — 비우면 실행 자리 없음(자동 넘김 없음 · 단추는 escalate_unavailable)
     CLAUDE_RUNNER_SECRET: ${CLAUDE_RUNNER_SECRET:-} # 실행 자리의 호출용 비밀값과 같은 값
     CLAUDE_VISITOR_DAILY_TOTAL: ${CLAUDE_VISITOR_DAILY_TOTAL:-20}             # 방문자의 자동 넘김 — 하루 전체 횟수(0 이면 방문자는 넘기지 않는다)

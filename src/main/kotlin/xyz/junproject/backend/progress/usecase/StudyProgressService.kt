@@ -4,15 +4,30 @@ import org.springframework.dao.DataAccessException
 import xyz.junproject.backend.progress.domain.Grade
 import xyz.junproject.backend.progress.domain.ReviewSchedule
 import xyz.junproject.backend.progress.domain.VisitorToken
+import xyz.junproject.backend.progress.domain.VisitorTokenKind
 import xyz.junproject.backend.shared.infra.RequestLog
 import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 import java.time.Period
 import java.util.UUID
 
+/** 로그인한 요청의 계정 — [githubLogin] 은 표시용(없으면 null) */
+data class SessionAccount(val accountId: Long, val githubLogin: String?)
+
+/** 지금 듣는 계정 세션의 범위 — 허용 목록의 GitHub 숫자 id. 비면 로그인 기능이 꺼진 것이라 세션 표를 보지 않는다 */
+data class AccountSessions(val allowedGithubIds: Set<Long>) {
+    val enabled: Boolean get() = allowedGithubIds.isNotEmpty()
+
+    companion object {
+        val OFF = AccountSessions(emptySet())
+    }
+}
+
 sealed interface VisitorLookup {
-    data class Found(val visitor: Visitor) : VisitorLookup
-    /** 쿠키 없음 · 꼴이 틀림 · 목록에 없음 */
+    /** [account] 는 세션 토큰으로 찾았을 때만 — 그때 [visitor] 는 그 계정의 기록 주인이다 */
+    data class Found(val visitor: Visitor, val account: SessionAccount? = null) : VisitorLookup
+    /** 쿠키 없음 · 꼴이 틀림 · 목록에 없음 · 듣지 않는 세션(만료 · 허용 목록에서 빠짐 · 로그인 기능 꺼짐) */
     data object Unknown : VisitorLookup
     /** DB 오류로 확인하지 못함 — 새 토큰을 발급하지도 쿠키를 지우지도 않는다 */
     data object Unavailable : VisitorLookup
@@ -133,6 +148,8 @@ class StudyProgressService(
     private val purgeBatchSize: Int = PURGE_BATCH_SIZE,
     /** 보관 삭제 한 실행의 총량 상한(명세 15) */
     private val purgeMaxPerRun: Int = PURGE_MAX_PER_RUN,
+    /** 지금 듣는 계정 세션 — 기본은 로그인 기능 꺼짐 */
+    private val accountSessions: AccountSessions = AccountSessions.OFF,
     private val issueToken: () -> String = { VisitorToken.issue() },
 ) {
     companion object {
@@ -153,6 +170,12 @@ class StudyProgressService(
         const val DAILY_HINT_LIMIT = 300
         const val DAILY_CONFIRMATION_LIMIT = 300
         const val DAILY_CONNECTION_LIMIT = 300
+        /**
+         * 세션의 수명과 연장의 문턱 — 만료까지 문턱보다 적게 남았을 때만 늘려 세션 줄의 쓰기는 하루에 많아야 한 번이다.
+         * 그래서 마지막으로 쓴 때부터 적어도 30일, 많아야 31일 뒤에 풀린다
+         */
+        val SESSION_LIFETIME: Duration = Duration.ofDays(31)
+        val SESSION_EXTEND_BELOW: Duration = Duration.ofDays(30)
     }
 
     private fun today() = ReviewSchedule.dateOf(clock.instant())
@@ -164,24 +187,46 @@ class StudyProgressService(
     /**
      * 쿠키의 토큰으로 방문자를 찾는다 — 읽기만 하는 요청은 방문자를 만들지 않는다.
      * 한국 날짜가 바뀐 뒤의 첫 식별에서만 마지막 방문을 갱신하고, 그 실패는 요청을 막지 않는다.
+     * 익명 꼴은 방문자 표로만, 세션 꼴은 세션 표로만 찾는다.
      */
     fun identify(requestId: String, presentedToken: String?): VisitorLookup {
-        if (presentedToken == null || !VisitorToken.isWellFormed(presentedToken)) return VisitorLookup.Unknown
-        val visitor = try {
-            records.findVisitor(VisitorToken.hash(presentedToken))
+        if (presentedToken == null) return VisitorLookup.Unknown
+        val found = try {
+            when (VisitorToken.kindOf(presentedToken)) {
+                VisitorTokenKind.MALFORMED -> null
+                VisitorTokenKind.ANONYMOUS -> records.findVisitor(VisitorToken.hash(presentedToken))?.let { VisitorLookup.Found(it) }
+                VisitorTokenKind.SESSION -> findSession(requestId, VisitorToken.hash(presentedToken))
+            }
         } catch (error: DataAccessException) {
             logStorageFailure(requestId, "identify", error)
             return VisitorLookup.Unavailable
         } ?: return VisitorLookup.Unknown
         val today = today()
-        if (!visitor.lastVisitOn.isBefore(today)) return VisitorLookup.Found(visitor)
+        if (!found.visitor.lastVisitOn.isBefore(today)) return found
         return try {
-            records.touchVisit(visitor.id, today)
-            VisitorLookup.Found(visitor.copy(lastVisitOn = today))
+            records.touchVisit(found.visitor.id, today)
+            found.copy(visitor = found.visitor.copy(lastVisitOn = today))
         } catch (error: DataAccessException) {
             logStorageFailure(requestId, "touch visit", error)
-            VisitorLookup.Found(visitor)
+            found
         }
+    }
+
+    /** 세션 토큰의 계정과 그 기록 주인 — 로그인 기능이 꺼져 있으면 저장소에 묻지 않고, 허용 목록에서 빠진 계정이면 null. 연장의 실패는 요청을 막지 않는다 */
+    private fun findSession(requestId: String, tokenHash: String): VisitorLookup.Found? {
+        if (!accountSessions.enabled) return null
+        val now = clock.instant()
+        val session = records.findSessionVisitor(tokenHash, now) ?: return null
+        if (session.githubId !in accountSessions.allowedGithubIds) return null
+        val extendBefore = now.plus(SESSION_EXTEND_BELOW)
+        if (session.expiresAt.isBefore(extendBefore)) {
+            try {
+                records.extendSession(tokenHash, now.plus(SESSION_LIFETIME), extendBefore)
+            } catch (error: DataAccessException) {
+                logStorageFailure(requestId, "extend session", error)
+            }
+        }
+        return VisitorLookup.Found(session.visitor, SessionAccount(session.accountId, session.githubLogin))
     }
 
     /**
@@ -646,17 +691,20 @@ class StudyProgressService(
         }
     }
 
-    /** 그 방문자의 시도 · 채점 · 읽음 표시 · 방문자 줄을 지운다 — 모르는 방문자는 지울 것이 없다(0) */
+    /**
+     * 그 방문자의 시도 · 채점 · 읽음 표시 · 방문자 줄을 지운다 — 모르는 방문자는 지울 것이 없다(0).
+     * 로그인한 요청이면 계정의 기록 전부와 그 계정의 세션 전부(모든 기기에서 로그아웃 · 계정 줄은 남는다)
+     */
     fun deleteMine(requestId: String, presentedToken: String?): DeleteOutcome {
-        val visitor = when (val lookup = identify(requestId, presentedToken)) {
-            is VisitorLookup.Found -> lookup.visitor
+        val (visitor, account) = when (val lookup = identify(requestId, presentedToken)) {
+            is VisitorLookup.Found -> lookup
             VisitorLookup.Unknown -> return DeleteOutcome.Deleted(0)
             VisitorLookup.Unavailable -> return DeleteOutcome.StorageUnavailable
         }
         return try {
             // 단순화: 지우기 전에 따로 센다(지우기와 한 문장이 아니다) — 그 사이에 남긴 표시는 수에 빠질 수 있다(지우기는 그 표시까지 지운다)
             val readingMarks = records.readingMarksOf(visitor.id).size
-            val deleted = records.deleteVisitor(visitor.id)
+            val deleted = if (account == null) records.deleteVisitor(visitor.id) else records.deleteAccountRecords(account.accountId)
             requestLog.log(requestId, "progress visitor deleted attempts=$deleted readingMarks=$readingMarks")
             DeleteOutcome.Deleted(deleted, readingMarks)
         } catch (error: DataAccessException) {
@@ -669,8 +717,10 @@ class StudyProgressService(
      * 마지막 방문이 한국 날짜로 [RETENTION] 전보다 앞선 방문자를 지운다 — 한 묶음은 [purgeBatchSize] 명(한 문장이 시간 제한에
      * 걸리지 않게), 남으면 되풀이하고 한 실행에서 [purgeMaxPerRun] 명에 닿으면 멈춰 남은 수를 결과와 로그에 남긴다(명세 15).
      * 어떤 실패도 던지지 않고 로그와 결과로 남긴다 — 앞 묶음에서 지운 것은 그대로 지워진 채다.
+     * 계정의 기록 주인은 지우지 않는다. 같은 실행에서 만료된 세션도 지운다(그 성패는 결과에 섞지 않고 로그로).
      */
     fun purgeInactiveVisitors(requestId: String): PurgeOutcome {
+        purgeExpiredSessions(requestId)
         val cutoff = today().minus(RETENTION)
         var purged = 0
         return try {
@@ -687,6 +737,15 @@ class StudyProgressService(
         } catch (error: Exception) {
             requestLog.log(requestId, "progress retention failed: ${error.javaClass.simpleName} purgedBeforeFailure=$purged lastVisitBefore=$cutoff", "error")
             PurgeOutcome.Failed
+        }
+    }
+
+    private fun purgeExpiredSessions(requestId: String) {
+        try {
+            val deleted = records.deleteExpiredSessions(clock.instant())
+            if (deleted > 0) requestLog.log(requestId, "progress expired sessions purged=$deleted")
+        } catch (error: Exception) {
+            requestLog.log(requestId, "progress expired sessions purge failed: ${error.javaClass.simpleName}", "error")
         }
     }
 }

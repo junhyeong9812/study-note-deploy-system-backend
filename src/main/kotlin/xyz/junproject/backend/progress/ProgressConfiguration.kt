@@ -12,6 +12,7 @@ import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.scheduling.annotation.EnableScheduling
 import xyz.junproject.backend.progress.infra.ProgressStore
+import xyz.junproject.backend.progress.usecase.AccountSessions
 import xyz.junproject.backend.progress.usecase.StudyProgressService
 import xyz.junproject.backend.shared.infra.RequestLog
 import java.time.Clock
@@ -52,9 +53,10 @@ class ProgressConfiguration {
     @Bean
     fun progressStore(studyJdbc: JdbcTemplate) = ProgressStore(studyJdbc)
 
+    /** [accountSessions] 는 로그인 설정(AccountConfiguration)이 정한다 — 로그인이 꺼져 있어도 빈은 있다([AccountSessions.OFF]) */
     @Bean
-    fun studyProgressService(progressStore: ProgressStore, requestLog: RequestLog) =
-        StudyProgressService(progressStore, Clock.systemUTC(), requestLog)
+    fun studyProgressService(progressStore: ProgressStore, requestLog: RequestLog, accountSessions: AccountSessions) =
+        StudyProgressService(progressStore, Clock.systemUTC(), requestLog, accountSessions = accountSessions)
 
     /**
      * 뜬 직후 표를 미리 만든다(최선 노력) — 실패하면 로그만 남기고 첫 사용이 다시 만든다.
