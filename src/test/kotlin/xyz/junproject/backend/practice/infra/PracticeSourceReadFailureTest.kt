@@ -1,5 +1,6 @@
 package xyz.junproject.backend.practice.infra
 
+import com.sun.management.HotSpotDiagnosticMXBean
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Assumptions.assumeTrue
@@ -12,6 +13,7 @@ import xyz.junproject.backend.practice.usecase.PracticeSourcePort
 import xyz.junproject.backend.practice.usecase.TreeEntry
 import xyz.junproject.backend.shared.infra.GitRepository
 import java.io.File
+import java.lang.management.ManagementFactory
 import java.nio.file.Path
 import java.time.Duration
 import java.util.concurrent.TimeUnit
@@ -95,12 +97,12 @@ class PracticeSourceReadFailureTest {
     private val sha = "4444444444444444444444444444444444444444"
 
     /** `case "$*"` 의 [branches] 를 하는 가짜 git — 그 밖은 아무것도 쓰지 않고 0 으로 끝난다 */
-    private fun fakeGitRepository(vararg branches: String): GitRepository {
+    private fun fakeGitRepository(vararg branches: String, requestTimeout: Duration = Duration.ofMillis(500)): GitRepository {
         val repoDir = File(temp.toFile(), "fake-repo").also { File(it, ".git").mkdirs() }
         val script = File(temp.toFile(), "git")
         script.writeText("#!/bin/sh\ncase \"\$*\" in\n" + branches.joinToString("\n") + "\n  \"rev-parse HEAD\") echo $sha;;\nesac\n")
         script.setExecutable(true)
-        return GitRepository(repoDir, script.absolutePath, requestTimeout = Duration.ofMillis(500), syncTimeout = Duration.ofSeconds(2),
+        return GitRepository(repoDir, script.absolutePath, requestTimeout = requestTimeout, syncTimeout = Duration.ofSeconds(2),
             terminationGrace = Duration.ofMillis(200))
     }
 
@@ -125,16 +127,56 @@ class PracticeSourceReadFailureTest {
         assertTrue(tree is IllegalStateException, "ls-tree: $tree")
     }
 
+    /** git 의 표준 출력을 읽다 파이프에서 멈춘 읽기 스레드들의 번호 — 읽기는 가상 스레드라 스레드 덤프로만 보인다 */
+    private fun stalledReaders(): Set<String> {
+        val dump = File(temp.toFile(), "threads-${System.nanoTime()}.txt")
+        ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean::class.java)
+            .dumpThreads(dump.absolutePath, HotSpotDiagnosticMXBean.ThreadDumpFormat.TEXT_PLAIN)
+        return dump.readText().split("\n\n")
+            .filter { stack -> listOf("GitRepository", "InputStream.readAllBytes", "FileInputStream.readBytes").all { it in stack } }
+            .map { it.trim().substringBefore(' ') }.toSet().also { dump.delete() }
+    }
+
+    /**
+     * 자식이 출력을 쥔 채 git 만 끝나는 읽기 [call] — 읽는 쪽이 파이프에서 멈춘 것을 본 뒤에야 git 을 끝낸다. JDK 는 프로세스가 끝나면 그때 파이프에 있는 것만
+     * 남기고 출력을 닫는다: 읽는 쪽이 아직 읽기에 들어가지 않았으면(바쁜 기계) 자식이 쥐고 있어도 읽기가 곧바로 끝나 이 시험이 보려는 처지가 되지 않는다
+     */
+    private fun failureWhileOutputIsHeld(what: String, output: String, call: (GitRepository) -> Any): Throwable? {
+        fun signal(name: String) = File(temp.toFile(), "$what-$name")
+        val (written, mayExit, exiting) = listOf(signal("written"), signal("may-exit"), signal("exiting"))
+        val git = fakeGitRepository(
+            "  *$what*) printf '$output'; (sleep 15) & : > '$written'; while [ ! -e '$mayExit' ]; do sleep 0.02; done; : > '$exiting'; exit 0;;",
+            requestTimeout = Duration.ofSeconds(3),
+        )
+        val stalledBefore = stalledReaders()
+        val watcher = Thread.ofPlatform().daemon().start {
+            try {
+                // 쓴 것을 읽는 중인 순간을 멈춘 것으로 보지 않게 잇달아 세 번 본다
+                var seenInARow = 0
+                while (seenInARow < 3) {
+                    seenInARow = if (written.exists() && (stalledReaders() - stalledBefore).isNotEmpty()) seenInARow + 1 else 0
+                    Thread.sleep(20)
+                }
+                mayExit.createNewFile()
+            } catch (_: InterruptedException) {
+            }
+        }
+        try {
+            val failure = failsWithin(10, what) { call(git) }
+            assertTrue(exiting.exists(), "준비: $what 가 기한 안에 끝나지 않아 읽기의 기한을 보지 못했다")
+            return failure
+        } finally {
+            watcher.interrupt()
+            watcher.join()
+        }
+    }
+
     // 지키는 줄: §21 "출력을 읽는 쪽이 기한 안에 끝나지 않으면 실패다 · 프로세스와 읽기에 같은 마감 하나"
     @Test
     fun `git 은 끝났는데 출력을 쥔 자식이 남아 읽기가 끝나지 않으면 기한 안에 IllegalStateException 이다`() {
-        val git = fakeGitRepository(
-            "  *cat-file*) printf 'partial'; (sleep 15) & exit 0;;",
-            "  *ls-tree*) (sleep 15) & exit 0;;",
-        )
-        val blob = failsWithin(10, "cat-file") { git.readBlob(missingId) }
+        val blob = failureWhileOutputIsHeld("cat-file", "partial") { it.readBlob(missingId) }
         assertTrue(blob is IllegalStateException, "cat-file: $blob")
-        val tree = failsWithin(10, "ls-tree") { git.listTree(sha, good) }
+        val tree = failureWhileOutputIsHeld("ls-tree", "") { it.listTree(sha, good) }
         assertTrue(tree is IllegalStateException, "ls-tree: $tree")
     }
 

@@ -104,7 +104,7 @@ class StudyTopicContractSampleTest {
         answer(3, cookie)
         // Q4 CONFIRM — 제안 실패(manual)
         answer(4, cookie)
-        bed.grader.answer = { EscalateResult.Refused(EscalateRefusal.BUSY) }
+        bed.grader.answer = { EscalateResult.Refused(EscalateRefusal.LIMIT_REACHED) }
         assertEquals(429, bed.suggest(fixed(11, 4), cookie).status, "준비: Q4 제안 실패")
         // Q5 RETRY · Q6 DONE(맞음) · Q7 DONE(포기)
         answer(5, cookie); confirm(5, cookie, listOf(true, false))

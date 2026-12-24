@@ -84,7 +84,7 @@ interface GradingClaimPort {
     /** 장애를 따로 돌려주는 판(고침 3 의 4). 껍데기: 기본은 [tryClaim] 을 받음 · 거절로 옮길 뿐 — 구현 워커가 Redis 판에서 장애를 가른다 */
     fun claim(attemptId: java.util.UUID): GradingAccess = if (tryClaim(attemptId)) GradingAccess.GRANTED else GradingAccess.REFUSED
 
-    /** 쥔 점유를 푼다 — 한도 포트의 장애로 제안을 못 냈을 때(풀리면 다시 부를 수 있게 — 고침 3 의 4). 기본은 아무것도 하지 않는다 */
+    /** 쥔 점유를 푼다 — 한도 포트의 장애나 자리가 참(`busy`)으로 제안을 못 냈을 때(풀리면 다시 부를 수 있게 — 고침 3 의 4). 기본은 아무것도 하지 않는다 */
     fun release(attemptId: java.util.UUID) {}
 
     /**
@@ -108,8 +108,8 @@ interface GradingClaimPort {
 }
 
 /**
- * Redis 의 점유 — `SET NX` `study-grading-claim:<시도 번호>` · 기한 [TIME_TO_LIVE](풀지 않는다 — 제안은 시도마다 한 번이고, 기한 안의 다시 부름은
- * 저장된 제안을 먼저 본다). 저장소의 예외는 던지지 않고 [GradingAccess.UNAVAILABLE](장애 — 503 unavailable · 고침 3 의 4)
+ * Redis 의 점유 — `SET NX` `study-grading-claim:<시도 번호>` · 기한 [TIME_TO_LIVE](제안의 줄을 남겼으면 풀지 않는다 — 기한 안의 다시 부름은
+ * 저장된 제안을 먼저 본다 · 남기지 못하고 끝나면 [release]). 저장소의 예외는 던지지 않고 [GradingAccess.UNAVAILABLE](장애 — 503 unavailable · 고침 3 의 4)
  */
 class RedisGradingClaim(private val redis: StringRedisTemplate) : GradingClaimPort {
     companion object {
