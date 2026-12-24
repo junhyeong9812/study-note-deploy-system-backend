@@ -1142,6 +1142,13 @@ class ProgressStore(
             "AND (s.attempt_id IS NOT NULL OR r.attempt_id IS NOT NULL))", Boolean::class.java, attemptId, visitorId) == true
     }
 
+    /** 표마다 visitor_id 로 시작하는 UNIQUE 가 있다. 대조 · 힌트 · 연결은 예측 뒤에만 생기지만(StudySectionStates) 표 사이의 외래 키가 없어 함께 본다 */
+    override fun hasStudyRecord(visitorId: Long): Boolean =
+        reach { database -> database.queryForObject(
+            "SELECT EXISTS (SELECT 1 FROM study_prediction WHERE visitor_id = ?) OR EXISTS (SELECT 1 FROM study_contrast WHERE visitor_id = ?) " +
+                "OR EXISTS (SELECT 1 FROM study_hint WHERE visitor_id = ?) OR EXISTS (SELECT 1 FROM study_connection WHERE visitor_id = ?)",
+            Boolean::class.java, visitorId, visitorId, visitorId, visitorId) == true }
+
     override fun reviewRecordsOf(visitorId: Long, dayStart: Instant, dayEnd: Instant): ReviewRecords =
         reach { database -> database.execute(ConnectionCallback { connection -> readReviewRecords(connection, visitorId, dayStart, dayEnd) }) }
 

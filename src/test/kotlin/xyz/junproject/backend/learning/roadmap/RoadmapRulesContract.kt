@@ -34,8 +34,13 @@ import xyz.junproject.backend.learning.usecase.LearningPathService
 import xyz.junproject.backend.learning.usecase.RoadmapAgentService
 import xyz.junproject.backend.learning.usecase.RoadmapPrompt
 import xyz.junproject.backend.progress.domain.Grade
+import xyz.junproject.backend.progress.usecase.ContrastVerdict
 import xyz.junproject.backend.progress.usecase.OpinionSource
 import xyz.junproject.backend.progress.usecase.QuizOpinion
+import xyz.junproject.backend.progress.usecase.StudyConnection
+import xyz.junproject.backend.progress.usecase.StudyContrast
+import xyz.junproject.backend.progress.usecase.StudyHint
+import xyz.junproject.backend.progress.usecase.StudyPrediction
 import xyz.junproject.backend.progress.usecase.StudyProgressService
 import xyz.junproject.backend.study.FakeGrader
 import xyz.junproject.backend.study.RetrieveFixture
@@ -468,6 +473,56 @@ abstract class RoadmapRulesContract {
         }
         assertEquals(before, learningRows())
         assertUntouched("모르는 방문자")
+    }
+
+    @Test
+    fun `학습 기록이 하나도 없는 방문자는 모르는 방문자처럼 답하고 부르지도 세지도 않는다`() {
+        val withoutRecords = mapOf("방문자 줄만" to bed.visitor(), "읽음을 표시했다 취소함" to bed.visitor().also { markReading(it, true); markReading(it, false) })
+        val before = learningRows()
+        withoutRecords.forEach { (what, visitor) ->
+            rejected(409, "no_record", ask(visitor), what)
+            val data = client.data(messages(visitor), what)
+            assertEquals(listOf<Any?>(true, "none", emptyList<Any?>()), listOf(data["available"], data["progress"], data["messages"]), what)
+        }
+        assertUntouched("기록 없음")
+        assertEquals(before, learningRows())
+    }
+
+    @Test
+    fun `학습 기록이 한 갈래라도 있으면 부른다`() {
+        val topic = RetrieveFixture.TOPIC
+        val (dayStart, dayEnd) = bed.progress.dayOf(SEEDED)
+        mapOf<String, (Learner) -> Unit>(
+            "예측만" to { bed.stored.recordPrediction(it.id, StudyPrediction(UUID.randomUUID(), topic, "s", "sha", "예측", SEEDED), { true }, dayStart, dayEnd, 1) },
+            "대조만" to { bed.stored.recordContrast(it.id, StudyContrast(UUID.randomUUID(), topic, "s", ContrastVerdict.SAME, null, SEEDED), { true }, dayStart, dayEnd, 1) },
+            "힌트만" to { visitor -> bed.stored.inStudyLock(visitor.id, topic) { it.insertHint(StudyHint(UUID.randomUUID(), topic, 1, 1, "초안", SEEDED)) } },
+            "연결 쓰기만" to { visitor -> bed.stored.inStudyLock(visitor.id, topic) { it.insertConnections(listOf(StudyConnection(UUID.randomUUID(), topic, 1, "연결", SEEDED))) } },
+            "채점 전의 시도만" to { bed.attempt(it, PLAIN, 1, null, SEEDED) },
+            "읽음만" to { markReading(it, true) },
+        ).forEach { (what, seed) ->
+            val visitor = bed.visitor().also(seed)
+            assertEquals("loaded", client.data(messages(visitor), what)["progress"], what)
+            val callsBefore = calls()
+            assertEquals(200, ask(visitor).status, what)
+            assertEquals(callsBefore + 1, calls(), what)
+        }
+    }
+
+    @Test
+    fun `학습 기록이 있는지 읽지 못하면 기록 없음이 아니라 장애로 답한다`() {
+        val visitor = bed.visitor()
+        listOf("countAttempts", "hasStudyRecord", "readingMarksOf").forEach { failing ->
+            bed.probe.failing += failing
+            rejected(503, "storage_unavailable", ask(visitor), failing)
+            assertEquals("unavailable", client.data(messages(visitor), failing)["progress"], failing)
+            bed.probe.failing.clear()
+        }
+        assertUntouched("기록을 읽지 못함")
+    }
+
+    private fun markReading(learner: Learner, read: Boolean) {
+        val (dayStart, dayEnd) = bed.progress.dayOf(SEEDED)
+        bed.stored.recordReadingMark(learner.id, READING, read, SEEDED, dayStart, dayEnd, 10)
     }
 
     @Test

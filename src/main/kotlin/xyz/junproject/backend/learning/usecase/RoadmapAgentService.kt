@@ -28,7 +28,7 @@ import kotlin.math.abs
 /** 로드맵 에이전트가 답하지 못하는 까닭 — 컨트롤러가 응답의 상태와 code(이름의 소문자)로 옮긴다 */
 enum class RoadmapRejection {
     INVALID_REQUEST,
-    /** 아는 방문자가 아님(쿠키 없음 · 모르는 토큰) */
+    /** 아는 방문자가 아님(쿠키 없음 · 모르는 토큰) 또는 학습 기록이 하나도 없음 */
     NO_RECORD,
     /** 재료를 읽는 사이 방문자가 바뀜(로그인 · 기록 지우기) */
     VISITOR_CHANGED,
@@ -114,6 +114,10 @@ class RoadmapAgentService(
             VisitorLookup.Unknown -> RoadmapConversation(runner.available, ProgressLoad.NONE, emptyList())
             VisitorLookup.Unavailable -> RoadmapConversation(runner.available, ProgressLoad.UNAVAILABLE, emptyList())
             is VisitorLookup.Found -> {
+                // 기록이 하나도 없으면 모르는 방문자와 같다 — 화면은 시작 안내만 낸다
+                val hasRecords = progress.hasRecords(requestId, lookup.visitor.id)
+                    ?: return@outcomeOf RoadmapConversation(runner.available, ProgressLoad.UNAVAILABLE, emptyList())
+                if (!hasRecords) return@outcomeOf RoadmapConversation(runner.available, ProgressLoad.NONE, emptyList())
                 val stored = if (sessionId == null) emptyList() else conversationOf(requestId, sessionId, lookup.visitor.id)
                 // 주제 목록은 방문자와 무관하다 — 토큰 없이 읽는다. 대화가 없으면 거를 것도 없다
                 val messages = if (stored.isEmpty()) emptyList() else {
@@ -126,7 +130,7 @@ class RoadmapAgentService(
     }
 
     /**
-     * 질문 하나 — 앞 단계에서 걸리면 뒤로 가지 않는다: 질문의 꼴 → 실행 자리 설정 → 방문자 확정 → 재료 → 같은 방문자인가 → 방문자 한도 +1 → Claude →
+     * 질문 하나 — 앞 단계에서 걸리면 뒤로 가지 않는다: 질문의 꼴 → 실행 자리 설정 → 방문자 확정 → 학습 기록이 있는가 → 재료 → 같은 방문자인가 → 방문자 한도 +1 → Claude →
      * 답 확인 → 같은 방문자인가 → 대화 저장. 센 횟수는 되돌리지 않는다. 답을 받은 뒤의 저장 실패는 답을 버리지 않고 `saved = false`
      */
     fun ask(requestId: String, visitorToken: String?, sessionId: String, questionValue: String?, deadline: Instant): RoadmapOutcome<RoadmapReply> =
@@ -180,9 +184,23 @@ class RoadmapAgentService(
 
     private class VisitorReports(val visitorId: Long, val reports: List<TopicReport>, val incomplete: Boolean)
 
+    /** 학습 기록이 하나도 없으면 멈춘다([StudyProgressService.hasRecords]) — 방문자를 찾은 뒤 지워져 없는 것은 VISITOR_CHANGED 로 가른다 */
+    private fun requireRecords(requestId: String, visitorToken: String?, visitorId: Long) {
+        when (progress.hasRecords(requestId, visitorId)) {
+            true -> return
+            null -> throw Stopped(RoadmapRejection.STORAGE_UNAVAILABLE)
+            false -> throw Stopped(when (isSameVisitor(requestId, visitorToken, visitorId)) {
+                true -> RoadmapRejection.NO_RECORD
+                false -> RoadmapRejection.VISITOR_CHANGED
+                null -> RoadmapRejection.STORAGE_UNAVAILABLE
+            })
+        }
+    }
+
     /** 방문자를 확정하고 그 번호로 보고를 채우고 읽는다 — 뒤의 단계가 모두 이 번호를 기준으로 한다 */
     private fun reportsOf(requestId: String, visitorToken: String?): VisitorReports {
         val read = progress.visitorReports(requestId, visitorToken) { visitorId, visitorLabel ->
+            requireRecords(requestId, visitorToken, visitorId)
             val fill = learningPaths.fillCompletionReports(requestId, visitorId, visitorLabel)
             VisitorReports(visitorId, progress.topicReportsOf(visitorId, REPORTS, 0), fill.check == CompletionCheck.SKIPPED)
         }

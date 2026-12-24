@@ -486,6 +486,8 @@ interface ProgressRecords {
      * 학습 흐름(round 와 상관없이 `study_attempt`) 또는 복습(`review_attempt`)의 시도인가 — 위키 채점의 가드(S4 고침 2 의 6). 기본: 학습 흐름의 시도만
      */
     fun isStudyFlowAttempt(visitorId: Long, attemptId: UUID): Boolean = studyAttemptOf(visitorId, attemptId) != null
+    /** 단계 학습의 기록(예측 · 대조 · 힌트 · 연결 쓰기)이 한 줄이라도 있는가 — 학습의 답은 시도([countAttempts])가 센다 */
+    fun hasStudyRecord(visitorId: Long): Boolean
     /** 이 방문자의 복습 기록(S4 — 잠금 없이 읽는다). 기본(복습의 기록을 두지 않는 저장소): 없음 */
     fun reviewRecordsOf(visitorId: Long, dayStart: Instant, dayEnd: Instant): ReviewRecords = ReviewRecords.EMPTY
     /**

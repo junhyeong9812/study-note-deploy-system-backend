@@ -150,10 +150,10 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 
 | 길 | 성공의 `data` |
 |---|---|
-| `GET /api/learning/roadmap/messages` | `{available, progress: "none" \| "loaded" \| "unavailable", messages: [{role: "user", content} \| {role: "assistant", content, recommendations: [{topic, name}]}]}` — `available` 은 실행 자리가 설정됐나. 모르는 방문자 · 식별 장애면 빈 목록 |
+| `GET /api/learning/roadmap/messages` | `{available, progress: "none" \| "loaded" \| "unavailable", messages: [{role: "user", content} \| {role: "assistant", content, recommendations: [{topic, name}]}]}` — `available` 은 실행 자리가 설정됐나. 모르는 방문자 · 학습 기록이 하나도 없는 방문자는 `none` 과 빈 목록 · 읽기 장애는 `unavailable` 과 빈 목록 |
 | `POST /api/learning/roadmap/questions` 본문 `{"question": "1 ~ 1000자"}` | `{answer, truncated, saved, recommendations: [{topic, name}]}` — `saved: false` 면 답은 주되 대화에 남기지 못했다(기다리는 사이 방문자가 바뀜 · Redis 장애) |
 
-- **거절**: 415 `unsupported_media_type` · 413 `body_too_large`(64KB) · 422 `invalid_request` · 409 `no_record`(아는 방문자가 아님) · `visitor_changed` · 429 `daily_limit` · `claude_limit` · `claude_disabled` · `claude_busy` · 504 `claude_timeout` · 503 `claude_unavailable` · `content_unavailable` · `storage_unavailable`.
+- **거절**: 415 `unsupported_media_type` · 413 `body_too_large`(64KB) · 422 `invalid_request` · 409 `no_record`(아는 방문자가 아니거나 학습 기록이 하나도 없음 — 시도 · 단계 학습의 기록 · 지금 읽음인 주제 가운데 아무것도 없다) · `visitor_changed` · 429 `daily_limit` · `claude_limit` · `claude_disabled` · `claude_busy` · 504 `claude_timeout` · 503 `claude_unavailable` · `content_unavailable` · `storage_unavailable`.
 - **차례**: 몸의 꼴 → 실행 자리 설정 → 방문자 확정 → 재료 → 같은 방문자인가 → 방문자 한도 +1 → Claude → 답 확인 → 같은 방문자인가 → 저장. 한도를 세기 전에 거절된 요청은 횟수를 쓰지 않고, 센 횟수는 되돌리지 않는다. 기한은 요청을 받은 때부터 60초이고, 부르기 직전에 25초보다 적게 남았으면 세지도 부르지도 않고 504 `claude_timeout`(실행 자리는 이쪽의 남은 시간을 모르고 60초를 쥔다).
 - **한 방문자의 재료**: 진행 · 14일 기록 · 복습 수를 읽는 메서드는 저마다 토큰을 다시 푼다. 처음 확정한 방문자 번호를 Claude 를 부르기 직전과 저장하기 직전에 다시 확인한다. 한 토큰이 다른 방문자로 바뀌지 않고, 모르는 방문자가 되면 돌아오지 않는다는 성질에 기댄다 — 세션의 방문자를 바꾸는 코드가 생기면 다시 봐야 한다.
 - **싣는 것**: 경로마다의 수 · 지금 경로의 주제와 상태 · 최근 보고 20 · 최근 14일의 수 · 오늘 복습할 수 · 이전 대화 6항목(항목마다 500자) · 질문. 학습자의 답 · 모델의 의견 · 글의 본문 · 방문자 번호 · 토큰은 싣지 않는다. 24,000자를 넘으면 이전 대화 → 오래된 보고 → 먼 주제(그래도 넘으면 뒤쪽 경로)의 차례로 빼고 뺐다고 적는다. 읽지 못한 기록은 0 이 아니라 "읽지 못함"으로 적는다.
