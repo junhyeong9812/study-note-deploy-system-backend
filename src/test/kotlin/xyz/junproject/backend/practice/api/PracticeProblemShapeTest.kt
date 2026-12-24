@@ -162,8 +162,6 @@ class PracticeProblemShapeTest {
             "65-code-without-solution" to base().apply { remove("solution/sum.py") },
             "66-solution-has-more" to base().apply { put("solution/helper.py", "x = 1\n".toByteArray()) },
             "67-design-with-solution" to base().apply { put("practice.json", meta(kind = "design").toByteArray()) },
-            // "규칙이 없는 다른 언어"의 예는 아직 받지 않는 rust 다(kotlin · go 는 테스트 파일의 규칙이 있다)
-            "68-other-language" to base().apply { put("practice.json", meta(language = "rust").toByteArray()) },
             "69-empty-file" to base().apply { put("starter/empty.py", ByteArray(0)); put("solution/empty.py", ByteArray(0)) },
             "70-json-whitespace" to base().apply { put("practice.json", "\n  {\n\t\"language\" : \"python\" , \"kind\":\"code\",\"title\":\"t\",\"time_limit_seconds\":10 }  \n".toByteArray()) },
         )
@@ -184,15 +182,37 @@ class PracticeProblemShapeTest {
         assertEquals(422, noSolutionResponse.status, noSolutionResponse.contentAsString)
         assertEquals("problem_invalid", bed.errorCode(noSolutionResponse))
 
-        // 예는 아직 받지 않고 테스트 파일의 규칙도 없는 rust 다(이 문제의 tests/ 에는 test_sum.py 뿐이라 규칙이 있는 kotlin · go 면 틀린 꼴이다)
-        val rust = "$MIXED_TOPIC/practice/72-rust"
-        bed.source.putProblem(rust, base().apply { put("practice.json", meta(language = "rust").toByteArray()) })
+        // 시험대의 설정은 python 하나 — 켜지 않은 언어의 온전한 문제
+        val go = "$MIXED_TOPIC/practice/72-go"
+        bed.source.putProblem(go, PracticeFixtures.goProblem())
         @Suppress("UNCHECKED_CAST")
         val listed = (bed.data(bed.problems(MIXED_TOPIC))["problems"] as List<Map<String, Any?>>).associate { it["path"] to it["language"] }
-        assertEquals("rust", listed[rust], "python 이 아닌 문제가 목록에 없다: $listed")
-        val rustResponse = bed.submit(path = rust)
-        assertEquals(422, rustResponse.status, rustResponse.contentAsString)
-        assertEquals("language_not_supported", bed.errorCode(rustResponse))
+        assertEquals("go", listed[go], "python 이 아닌 문제가 목록에 없다: $listed")
+        val goResponse = bed.submit(path = go)
+        assertEquals(422, goResponse.status, goResponse.contentAsString)
+        assertEquals("language_not_supported", bed.errorCode(goResponse))
         assertEquals(0, bed.runner.calls.size)
+    }
+
+    // 언어의 목록은 "모르는 언어"의 까닭에서 읽는다 — 새 언어를 목록에만 더하고 테스트 파일의 규칙을 빠뜨리면 빨강이 된다
+    @Test
+    fun `받아들이는 언어는 모두 테스트 파일의 규칙을 갖는다`() {
+        val unknown = "$MIXED_TOPIC/practice/73-unknown-language"
+        bed.source.putProblem(unknown, base().apply { put("practice.json", meta(language = "cobol").toByteArray()) })
+        val detail = bed.errorDetail(bed.problem(unknown, owner = true)) as String
+        val languages = detail.substringAfter("language 는 ").substringBefore(" 가운데 하나").split(" · ")
+        assertTrue(languages.containsAll(listOf("python", "javascript", "typescript", "java", "kotlin", "go", "rust")), "까닭에서 언어의 목록을 읽지 못했다: $detail")
+
+        languages.forEach { language ->
+            val path = "$MIXED_TOPIC/practice/74-$language"
+            bed.source.putProblem(path, base().apply {
+                keys.removeIf { it.startsWith("tests/") }
+                put("tests/notes.txt", "테스트가 아니다\n".toByteArray())
+                put("practice.json", meta(language = language).toByteArray())
+            })
+            val response = bed.problem(path, owner = true)
+            assertEquals(422, response.status, "$language: 테스트 파일이 없는 문제를 받았다 — ${response.contentAsString}")
+            assertTrue((bed.errorDetail(response) as String).startsWith("$language 문제의 tests/ 아래에 "), "$language: 다른 까닭으로 틀렸다 — ${response.contentAsString}")
+        }
     }
 }

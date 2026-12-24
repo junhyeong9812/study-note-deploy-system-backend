@@ -48,8 +48,9 @@ object ProblemShape {
      * 언어마다 테스트 파일의 이름(마지막 조각) — `tests/` 아래 어느 깊이든 하나 이상(§10 "Python 의 기본" · §22 · §26 backend).
      * python = `test_*.py`(검사기와 같은 눈) · javascript = `*.test.{js,mjs,cjs}` · typescript = `*.test.{ts,mts,cts}`(Node 가 줍는 무늬)
      * · java = `.java` · kotlin = `.kt` 이고 확장자를 뗀 이름이 `Test` 로 시작하거나 `Test` · `Tests` 로 끝나는 것(JUnit 의 런처가 줍는 클래스 이름의 무늬 · 대소문자 그대로)
-     * · go = `*_test.go`(이름만 본다 — `testdata/` 아래처럼 `go test` 가 건너뛰는 자리는 검사기가 잡는다. baseline 은 줍는 테스트가 하나도 없을 때만 드러낸다).
-     * 표에 없는 언어는 이 규칙이 없다.
+     * · go = `*_test.go`(이름만 본다 — `testdata/` 아래처럼 `go test` 가 건너뛰는 자리는 검사기가 잡는다. baseline 은 줍는 테스트가 하나도 없을 때만 드러낸다)
+     * · rust = `*.rs`(이름만 본다 — cargo 가 줍는 자리(`tests/tests/<이름>.rs` · `tests/tests/<이름>/main.rs`)인지는 검사기가 본다. baseline 은 줍는 파일이 하나도 없을 때만 드러낸다).
+     * [LANGUAGES] 의 언어는 모두 여기에 규칙이 있어야 한다 — 빠뜨리면 테스트 파일이 없는 문제가 목록에 보인다.
      */
     private val TEST_FILE_NAMES = mapOf(
         "python" to (Regex("test_[^/]*\\.py") to "test_*.py"),
@@ -58,6 +59,7 @@ object ProblemShape {
         "java" to (Regex("(Test[^/]*|[^/]*Tests?)\\.java") to "Test*.java · *Test.java · *Tests.java"),
         "kotlin" to (Regex("(Test[^/]*|[^/]*Tests?)\\.kt") to "Test*.kt · *Test.kt · *Tests.kt"),
         "go" to (Regex("[^/]+_test\\.go") to "*_test.go"),
+        "rust" to (Regex("[^/]+\\.rs") to "*.rs"),
     )
 
     private fun defect(word: String, detail: String) = ProblemReading.Defective(word, detail)
