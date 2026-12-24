@@ -92,12 +92,15 @@ backend 가 보지 않는 것: `tests/go.mod` 가 있는지, `go test` 가 건�
 | `api/PracticeRustTestFileTest` | 2 | `rust` 는 `tests/` 아래 어느 깊이든 `*.rs` 하나면 맞는 꼴 / 없으면(`Cargo.toml` · `Cargo.lock` 만 · `lru.RS` · `lru.rs.txt` · 이름이 폴더일 뿐 `lru.rs/notes.txt` · `lru_test.go`) 주인 422 `problem_invalid` + 까닭 · 방문자 404 · 제출 422(러너 0회) · 목록에서 빠짐 |
 | `api/PracticeProblemShapeTest` 의 `받아들이는 언어는 모두 테스트 파일의 규칙을 갖는다` | (1 — 더함) | "규칙이 없는 언어"가 없어져 `68-other-language` 를 지우고 대신 둔 시험 — 언어의 목록은 "모르는 언어"의 까닭에서 읽는다 |
 | `api/PracticeLanguagesTest` 의 `RUNNER_LANGUAGES 에 rust 가 들면 …` · `rust 제출의 Cargo toml …` | (2 — 더함) | `python,rust` 에서 `language` 와 문제의 `tests/` 가 그대로 러너에 간다 · 켜지 않으면 422 / 문제에 있는 `Cargo.toml` · `Cargo.lock` · `tests/mathutil.rs` 는 러너에 가지 않고 `overwritten_paths` 에 실리며, 문제에 없는 `tests/mine.rs` 는 그대로 간다(러너가 거절한다). 이 둘은 테스트 파일의 규칙 줄이 없어도 초록인 회귀 시험이다 |
+| `api/PracticeRustAnswerTest` | 4 | 러너의 답이 Rust 문제의 응답 · 기록 · 다시 읽기에 그대로 — 통과 · 실패 · `error` · `build_failed`(컴파일러의 글) · `timeout` · `memory_exceeded` / 422 `rejected` 와 거절된 경로 / 첫 제출이 저장하는 테스트 이름(한글 모듈 포함) / cargo 가 줍지 않는 자리에만 `.rs` 가 있는 문제는 보이되 제출은 502 `problem_broken` + WARN · 저장 0 |
+| `api/PracticeRustDeadlineTest` | 2 | 기다리는 한도 = 상한 + 45초(상한 1 · 30 · 45) > 러너의 상한 + 10초 / 상한 45초의 첫 제출은 baseline 35초까지 이어 채점 · 36초면 504 이고 다음 제출이 채점 |
+| `api/PracticeRustNeighborLanguagesTest` | 3 | 틀린 꼴이 목록에서 빠질 때의 로그 / 여섯 언어의 `tests/` 에 `.rs` 만 있으면 422 / Rust 를 켜든 끄든 여섯 언어의 응답과 러너에 간 몸이 같다 |
 
 자료: `PracticeFixtures.rustProblem()`(`tests/Cargo.toml` · `tests/Cargo.lock` · `tests/tests/mathutil.rs` — `time_limit_seconds` 30).
 
 backend 가 보지 않는 것: cargo 가 줍는 자리(`tests/tests/<이름>.rs` · `tests/tests/<이름>/main.rs`)인지, `tests/Cargo.toml` · `tests/Cargo.lock` 이 있는지, 러너가 거절하는 이름(루트의 `build.rs` · `rust-toolchain*` 등) — 글 저장소의 검사기가 병합 전에 잡는다. 줍는 테스트가 하나도 없거나 두 파일이 없거나 `solution/` 에 거절 이름이 있으면 baseline 이 502 `problem_broken` 으로 드러내지만, 더 깊은 자리의 파일만 조용히 빠지는 문제는 검사기만 막는다.
 
-자료: `src/test/resources/practice/runner-answers/*.json` — 러너가 실제로 준 200 의 몸(Node 26 · 러너의 상한 그대로).
+자료: `src/test/resources/practice/runner-answers/*.json` — 러너가 실제로 준 몸(Node 26 · 러너의 상한 그대로). `rust-*.json` 은 12-24 에 `runner-rust` 이미지로 받았다 — `rust-timeout` 은 상한 1초 · `rust-rejected` 는 422 의 몸.
 
 자료: `src/test/resources/practice/real/**` — 글 저장소 실습 가지의 실제 문제 둘(`cs/algorithm/06-binary-search/practice/01-boundary-search` · `cs/data-structure/10-lru-cache/practice/01-lru-cache`)의 사본(바이트 그대로). 작은 문제들(맞는 꼴 · 틀린 꼴)은 `PracticeTestSupport.kt` 의 `PracticeFixtures` 가 만든다.
 
