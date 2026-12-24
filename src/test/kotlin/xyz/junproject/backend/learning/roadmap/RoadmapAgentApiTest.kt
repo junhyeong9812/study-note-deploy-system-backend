@@ -1,5 +1,6 @@
 package xyz.junproject.backend.learning.roadmap
 
+import io.mockk.every
 import jakarta.servlet.http.Cookie
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -13,6 +14,8 @@ import org.springframework.boot.test.context.TestConfiguration
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Import
 import org.springframework.context.annotation.Primary
+import org.springframework.data.redis.RedisConnectionFailureException
+import org.springframework.data.redis.core.ListOperations
 import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.http.HttpHeaders
 import org.springframework.http.MediaType
@@ -41,6 +44,7 @@ import xyz.junproject.backend.study.FakeGrader
 import xyz.junproject.backend.study.usecase.RedisGradingQuota
 import xyz.junproject.backend.study.usecase.StudyService
 import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 
 /** 로드맵 에이전트의 API(설계 study-note `docs/cross-cutting/plans/2026-12-24/roadmap-agent/design.md`) — 실제 앱의 문맥에 가짜 Claude · 메모리 Redis · 가짜 기록 */
@@ -90,6 +94,7 @@ class RoadmapAgentApiTest {
     fun prepare() {
         world.reset()
         redis.clear()
+        every { redis.redis.opsForList() } returns redis.listOperations
         claude.calls.set(0)
         claude.prompts.clear()
         claude.available = true
@@ -205,5 +210,43 @@ class RoadmapAgentApiTest {
         assertRejected(503, "claude_unavailable", ask(cookie))
         assertEquals(1, world.linesSince(mark).count { it.contains("roadmap run: result=rejected") && it.contains("code=unknown_purpose") })
         assertTrue(redis.lists.isEmpty())
+    }
+
+    @Test
+    fun `남은 시간이 25초보다 적으면 세지도 부르지도 않고 25초면 부른다`() {
+        val (cookie, _) = learner()
+        world.records.afterFoldedRead = { world.clock.advance(Duration.ofMillis(17_501)) }       // 한 요청에서 두 번 읽는다
+        assertRejected(504, "claude_timeout", ask(cookie))
+        assertEquals(0, claude.calls.get())
+        assertTrue(redis.values.isEmpty(), "횟수를 셌다: ${redis.values}")
+        world.records.afterFoldedRead = { world.clock.advance(Duration.ofMillis(17_500)) }
+        assertEquals(200, ask(cookie).status)
+    }
+
+    @Test
+    fun `답이 추천 줄뿐이면 정해진 본문으로 답하고 쓸 추천이 없으면 503 이다`() {
+        val (cookie, _) = learner()
+        claude.answer = { EscalateResult.Answered("[추천: $PLAIN_OTHER]", false) }
+        val reply = client.data(ask(cookie))
+        assertEquals(RoadmapAgentService.RECOMMENDATIONS_ONLY, reply["answer"])
+        assertEquals(listOf<Any?>(PLAIN_OTHER), topicsOf(reply))
+        claude.answer = { EscalateResult.Answered("[추천: cs/os/99-made-up]", false) }
+        assertRejected(503, "claude_unavailable", ask(cookie))
+    }
+
+    @Test
+    fun `대화는 최근 40항목만 남고 자르기가 실패해도 저장된 답은 저장됐다고 답한다`() {
+        val (cookie, visitor) = learner()
+        val key = "chat:$SESSION:roadmap/${visitor.id}"
+        repeat(20) { redis.listOperations.rightPushAll(key, """{"role":"user","content":"옛 질문 $it"}""", """{"role":"assistant","content":"옛 답 $it"}""") }
+        assertEquals(true, client.data(ask(cookie))["saved"])
+        assertEquals(RoadmapAgentService.CONVERSATION_KEPT, redis.lists.getValue(key).size)
+        assertTrue(redis.lists.getValue(key).first().contains("옛 질문 1\""))
+        assertTrue(redis.lists.getValue(key).last().contains(ANSWER_MARK))
+        every { redis.redis.opsForList() } returns object : ListOperations<String, String> by redis.listOperations {
+            override fun trim(key: String, start: Long, end: Long): Unit = throw RedisConnectionFailureException("trim down")
+        }
+        assertEquals(true, client.data(ask(cookie))["saved"])
+        assertEquals(RoadmapAgentService.CONVERSATION_KEPT + 2, redis.lists.getValue(key).size)
     }
 }

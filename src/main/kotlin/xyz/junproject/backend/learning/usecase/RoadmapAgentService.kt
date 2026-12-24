@@ -18,6 +18,7 @@ import xyz.junproject.backend.study.usecase.GradingQuotaPort
 import xyz.junproject.backend.study.usecase.ReviewItemState
 import xyz.junproject.backend.study.usecase.StudyOutcome
 import xyz.junproject.backend.study.usecase.StudyService
+import java.text.Normalizer
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -53,9 +54,11 @@ data class RoadmapConversation(val available: Boolean, val progress: ProgressLoa
 /**
  * 로드맵 에이전트(T6b) — 저장된 보고와 시스템이 계산한 진행을 재료로 Claude 에게 묻고, 답의 추천을 지금 경로에 있는 주제로 거른다.
  * 설계 `docs/cross-cutting/plans/2026-12-24/roadmap-agent/design.md`.
- * - 모델의 답은 대화 저장에만 닿는다 — 학습 기록의 쓰기는 재료를 읽는 코드가 원래 하던 것(보고 채우기 · 마지막 방문일)뿐이고 모두 부르기 전이다.
+ * - 모델의 답은 대화 저장에만 닿는다 — 학습 기록의 쓰기는 재료를 읽는 코드가 원래 하던 것(보고 채우기 · 마지막 방문일 ·
+ *   로그인한 요청의 세션 만료 연장)뿐이다. 마지막 방문일과 세션 만료는 저장 직전의 방문자 확인에서도 고쳐질 수 있다.
  * - 한 요청의 재료는 한 방문자의 것이다 — 처음 확정한 번호를 부르기 직전과 저장 직전에 다시 확인한다.
  *   한 토큰은 정해진 방문자 하나이거나 "모르는 방문자"이고 뒤의 것이 되면 돌아오지 않는다는 성질에 기댄다(3.4).
+ * - 앞선 답은 이전 대화로 다음 프롬프트에 실린다(설계의 뜻 — 그래서 질문과 함께 믿을 수 없는 글로 다룬다).
  * - 질문 · 답의 글자 · 토큰 · 방문자 번호는 로그에 남기지 않는다.
  */
 class RoadmapAgentService(
@@ -76,6 +79,12 @@ class RoadmapAgentService(
         const val ANSWER_CODE_POINTS = 4_000
         /** 요청을 받은 때부터 — 실행 자리의 용도 `roadmap` 의 시간과 같다 */
         val TIMEOUT: Duration = Duration.ofSeconds(60)
+        /** 남은 시간이 이보다 적으면 부르지 않는다 — 실행 자리는 이쪽의 남은 시간을 몰라, 우리가 포기한 뒤에도 하나뿐인 자리를 제 60초까지 쥔다 */
+        val MINIMUM_RUN_TIME: Duration = Duration.ofSeconds(25)
+        /** 저장해 두는 대화의 항목 수 — 대화가 이어지면 7일 만료가 계속 늘어나므로 수로 묶는다 */
+        const val CONVERSATION_KEPT = 40
+        /** 답이 추천 줄뿐일 때의 본문 */
+        const val RECOMMENDATIONS_ONLY = "아래 주제를 추천합니다."
         /** 다음 질문에 싣는 이전 대화의 항목 수 · 한 항목의 상한(코드 포인트) */
         const val CONVERSATION_ITEMS = 6
         const val CONVERSATION_ITEM_CODE_POINTS = 500
@@ -149,8 +158,8 @@ class RoadmapAgentService(
                 false -> throw Stopped(RoadmapRejection.VISITOR_CHANGED)
                 null -> throw Stopped(RoadmapRejection.STORAGE_UNAVAILABLE)
             }
-            // 재료를 읽는 데 기한을 다 썼으면 부를 수 없다 — 횟수를 세기 전에 끝낸다
-            if (!clock.instant().isBefore(deadline)) throw Stopped(RoadmapRejection.CLAUDE_TIMEOUT)
+            // 재료를 읽는 데 기한을 거의 썼으면 부르지 않는다 — 횟수를 세기 전에 끝낸다
+            if (Duration.between(clock.instant(), deadline) < MINIMUM_RUN_TIME) throw Stopped(RoadmapRejection.CLAUDE_TIMEOUT)
             when (quota.use(visitorId)) {
                 GradingAccess.GRANTED -> Unit
                 GradingAccess.REFUSED -> throw Stopped(RoadmapRejection.DAILY_LIMIT)
@@ -265,13 +274,14 @@ class RoadmapAgentService(
                         save: (String) -> Boolean): RoadmapReply {
         val answer = RoadmapAnswer.fromModel(result.text)
         val sizes = "$run question=${question.length}chars answer=${result.text.length}chars"
-        val whole = topics.hideUnknownPaths(answer.body)
+        val recommendations = topics.recommendable(answer.topics.orEmpty())
+        // 추천 줄만 왔어도 쓸 추천이 남았으면 버리지 않는다
+        val whole = topics.hideUnknownPaths(answer.body).ifBlank { if (recommendations.isEmpty()) "" else RECOMMENDATIONS_ONLY }
         if (whole.isBlank()) {
             requestLog.log(requestId, "roadmap run: result=empty_answer $sizes", "warning")
             throw Stopped(RoadmapRejection.CLAUDE_UNAVAILABLE, logged = true)
         }
         val body = topics.cut(whole, ANSWER_CODE_POINTS)
-        val recommendations = topics.recommendable(answer.topics.orEmpty())
         val saved = save(RoadmapAnswer.toStored(body, recommendations.map { it.topic }))
         val truncated = result.truncated || body.length < whole.length
         requestLog.log(requestId, "roadmap run: result=answered $sizes truncated=$truncated saved=$saved " +
@@ -286,14 +296,20 @@ class RoadmapAgentService(
             requestLog.log(requestId, "roadmap conversation not saved: visitor changed or not confirmed", "warning")
             return false
         }
-        return try {
+        try {
             chat.appendExchange(sessionId, conversationPath(visitorId), ChatService.ChatMessage("user", question),
                 ChatService.ChatMessage("assistant", answer, ChatService.CLAUDE_SOURCE))
-            true
         } catch (error: Exception) {
             requestLog.log(requestId, "roadmap conversation not saved: ${error.javaClass.simpleName}", "warning")
-            false
+            return false
         }
+        try {
+            chat.keepRecent(sessionId, conversationPath(visitorId), CONVERSATION_KEPT)
+        } catch (error: Exception) {
+            // 답은 이미 저장됐다 — 다음 저장이 다시 자른다
+            requestLog.log(requestId, "roadmap conversation not trimmed: ${error.javaClass.simpleName}", "warning")
+        }
+        return true
     }
 }
 
@@ -305,7 +321,7 @@ class RoadmapAnswer private constructor(val body: String, val topics: List<Strin
 
         /**
          * 모델의 답을 읽는 한 곳 — 추천을 받는 꼴(지금은 답의 마지막 줄 `[추천: 주제, 주제]`)을 바꾸면 여기와 [RoadmapPrompt] 의 지시만 고친다.
-         * 꼴이 틀리면 본문만(마지막 줄이 `[추천` 으로 시작하면 그 줄은 뺀다)
+         * 줄을 감싼 `*` · 백틱과 끝의 마침표, 주제를 감싼 백틱은 벗기고 읽는다. 그 밖의 꼴은 틀린 것이고 본문만 남긴다(마지막 줄이 `[추천` 으로 시작하면 그 줄은 뺀다)
          */
         fun fromModel(text: String): RoadmapAnswer = splitLastLine(text)
 
@@ -317,10 +333,10 @@ class RoadmapAnswer private constructor(val body: String, val topics: List<Strin
 
         private fun splitLastLine(text: String): RoadmapAnswer {
             val whole = text.trimEnd()
-            val lastLine = whole.substringAfterLast('\n').trim()
+            val lastLine = whole.substringAfterLast('\n').trimStart('*', '`', ' ', '\t').trimEnd('*', '`', '.', ' ', '\t')
             if (!lastLine.startsWith("[추천")) return RoadmapAnswer(whole, null)
             val body = whole.substringBeforeLast('\n', "").trimEnd()
-            val items = RECOMMENDATION_LINE.matchEntire(lastLine)?.groupValues?.get(1)?.split(',')?.map { it.trim() }
+            val items = RECOMMENDATION_LINE.matchEntire(lastLine)?.groupValues?.get(1)?.split(',')?.map { it.trim(' ', '\t', '`') }
             return RoadmapAnswer(body, when {
                 items == null || items.any { it.isEmpty() } -> null
                 items == listOf(NO_RECOMMENDATION) -> emptyList()
@@ -333,35 +349,85 @@ class RoadmapAnswer private constructor(val body: String, val topics: List<Strin
 /** 지금 판의 경로에 있는 주제 — 모델이 적은 경로를 이것으로 확인한다 */
 class RoadmapTopics(groups: List<GroupProgress>) {
     private val byPath: Map<String, TopicProgress> = groups.flatMap { group -> group.paths.flatMap { it.topics } }.associateBy { it.topic }
-    /** 주제와 그 위의 폴더(경로 id `cs/os` · 묶음 폴더) — 본문에 그대로 두는 경로 */
-    private val known: Set<String> = byPath.keys.flatMap { topic ->
+    /** 본문에 그대로 두는 경로(소문자 → 원래 글자) — 주제와 그 위의 폴더(경로 id `cs/os` · 묶음 폴더) */
+    private val known: Map<String, String> = byPath.keys.flatMap { topic ->
         val segments = topic.split('/')
         (2..segments.size).map { segments.take(it).joinToString("/") }
-    }.toSet()
+    }.associateBy { it.lowercase() }
+    private val topicsByLowercase: Map<String, String> = byPath.keys.associateBy { it.lowercase() }
 
     companion object {
         const val RECOMMENDATIONS = 3
         const val UNKNOWN_PATH = "(경로에 없는 주제)"
         /** 글 저장소의 네 뿌리로 시작하는 경로 꼴 — 폴더 이름의 글자는 영숫자 · 한글 음절 · `.` `_` `-` */
-        private val PATH_FORM = Regex("(?<![A-Za-z0-9_-])(?:cs|history|playground|languages)/[A-Za-z0-9\\uAC00-\\uD7A3._/-]+")
+        private val PATH_FORM = Regex("(?<![A-Za-z0-9_-])(?:cs|history|playground|languages)/[A-Za-z0-9\\uAC00-\\uD7A3._/-]+", RegexOption.IGNORE_CASE)
+        /** 펴서 볼 한 조각 — 문자 참조 · 이어진 한글 자모 · 글자 하나와 거기 붙은 결합 문자 */
+        private val PIECE = Regex("(?s)&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|sol);|[\\u1100-\\u11FF]+|\\P{M}\\p{M}*|\\p{M}+")
+        /** 보이지 않는 글자 — 폭 없는 글자 · 방향 표시(Cf)와 모양 고르개 */
+        private val INVISIBLE = Regex("[\\p{Cf}\\u034F\\uFE00-\\uFE0F]")
+
         private fun isHangul(character: Char) = character in '\uAC00'..'\uD7A3'
+
+        /** 화면에 보이는 글자로 — 문자 참조를 풀고 NFKC(전각 빗금 `／` 도 `/` 가 된다) · 보이지 않는 글자를 뺀다 */
+        private fun visible(piece: String): String {
+            val decoded = when {
+                piece.length < 4 || !piece.startsWith("&") || !piece.endsWith(";") -> piece
+                piece == "&sol;" -> "/"
+                else -> {
+                    val number = piece.substring(2, piece.length - 1)
+                    val code = if (number[0] in "xX") number.drop(1).toInt(16) else number.toInt()
+                    if (Character.isValidCodePoint(code)) String(Character.toChars(code)) else piece
+                }
+            }
+            return Normalizer.normalize(decoded, Normalizer.Form.NFKC).replace(INVISIBLE, "")
+        }
     }
 
     /** 링크로 낼 수 있는 추천 — 경로에 있고 퀴즈를 낼 수 없는 주제가 아닌 것, 많아야 [RECOMMENDATIONS] */
     fun recommendable(topics: List<String>): List<TopicProgress> =
         topics.mapNotNull(byPath::get).filter { it.state != TopicState.NO_QUIZ }.take(RECOMMENDATIONS)
 
-    /** 본문의 경로 꼴 가운데 경로에 없는 것을 [UNKNOWN_PATH] 로 바꾼다 */
-    fun hideUnknownPaths(text: String): String = PATH_FORM.replace(text) { match -> if (isKnown(match.value)) match.value else UNKNOWN_PATH }
+    /**
+     * 본문의 경로 꼴 가운데 경로에 없는 것을 [UNKNOWN_PATH] 로 바꾼다. 화면에 보이는 글자([visible])로 찾고 대소문자를 가리지 않는다.
+     * 경로 밖의 글자는 원래 그대로다. 있는 경로는 저장소의 글자로 적는다
+     */
+    fun hideUnknownPaths(text: String): String {
+        val visibleText = StringBuilder()
+        // 보이는 글자마다 그것이 나온 조각의 원래 자리
+        val starts = ArrayList<Int>()
+        val ends = ArrayList<Int>()
+        PIECE.findAll(text).forEach { piece ->
+            visible(piece.value).forEach { character ->
+                visibleText.append(character)
+                starts += piece.range.first
+                ends += piece.range.last + 1
+            }
+        }
+        val shown = StringBuilder()
+        var position = 0
+        PATH_FORM.findAll(visibleText).forEach { match ->
+            // 한 조각이 여러 글자로 풀리면 앞 조각과 자리가 겹칠 수 있다
+            shown.append(text, position, starts[match.range.first].coerceAtLeast(position)).append(knownPathIn(match.value) ?: UNKNOWN_PATH)
+            position = ends[match.range.last]
+        }
+        return shown.append(text, position, text.length).toString()
+    }
 
-    /** 아는 경로인가 — 끝의 `/` · `.` 과 바로 붙은 한글 조사(`cs/os/10-…를`)는 경로의 글자로 보지 않는다 */
-    private fun isKnown(written: String): Boolean {
+    /**
+     * 적힌 경로를 저장소의 글자로 — 모르는 경로면 null. 주제 폴더의 글(`…/3-answer.md`)은 주제의 경로로 줄인다.
+     * 끝의 `/` · `.` 과 바로 붙은 한글(`cs/os/10-…를`)은 경로의 글자로 보지 않고 뒤에 그대로 둔다.
+     * 한계: 있는 주제 뒤에 한글을 바로 붙여 지어낸 이름(`cs/os/10-…심화`)은 조사와 가를 수 없어 그대로 보인다
+     */
+    private fun knownPathIn(written: String): String? {
         var candidate = written.trimEnd('.', '/')
-        while (candidate !in known) {
-            if (candidate.isEmpty() || !(isHangul(candidate.last()) || candidate.last() == '.')) return false
+        while (candidate.isNotEmpty()) {
+            val lowercase = candidate.lowercase()
+            val found = known[lowercase] ?: if (lowercase.endsWith(".md")) topicsByLowercase[lowercase.substringBeforeLast('/')] else null
+            if (found != null) return found + written.substring(candidate.length)
+            if (!isHangul(candidate.last()) && candidate.last() != '.') return null
             candidate = candidate.dropLast(1)
         }
-        return true
+        return null
     }
 
     /** 앞에서 [codePoints] 까지 — 끝이 경로의 가운데면 그 경로 앞에서 자른다(잘린 경로는 없는 경로가 된다) */

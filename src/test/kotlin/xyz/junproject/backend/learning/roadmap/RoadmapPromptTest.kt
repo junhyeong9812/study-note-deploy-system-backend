@@ -68,6 +68,10 @@ class RoadmapPromptTest {
             assertNull(answer.topics, text)
             assertEquals("본문", answer.body, text)
         }
+        listOf("**[추천: cs/os/1, `cs/os/2`]**", "`[추천: cs/os/1, cs/os/2]`.", "[추천: cs/os/1, cs/os/2].").forEach { line ->
+            assertEquals(listOf("cs/os/1", "cs/os/2"), RoadmapAnswer.fromModel("본문\n$line").topics, line)
+        }
+        listOf("추천: cs/os/1", "- [추천: cs/os/1]", "[추천: cs/os/1] 끝").forEach { assertNull(RoadmapAnswer.fromModel("본문\n$it").topics, it) }
         val stored = RoadmapAnswer.fromStored(RoadmapAnswer.toStored("본문", emptyList()))
         assertEquals("본문" to emptyList<String>(), stored.body to stored.topics)
     }
@@ -81,5 +85,23 @@ class RoadmapPromptTest {
         assertEquals("$unknown · /$unknown · docs/os", topics.hideUnknownPaths("history/java/99-그 · /languages/go/01 · docs/os"))
         assertEquals("가나", topics.cut("가나 history/java/99-그-뒤 끝", 12))
         assertEquals(listOf("history/java/99-그-뒤"), topics.recommendable(listOf("history/java/no-quiz", "history/java/99-그-뒤", "history/java")).map { it.topic })
+    }
+
+    @Test
+    fun `없는 경로는 다르게 적어도 가리고 있는 경로는 저장소의 글자로 보이며 주제의 글은 주제로 줄인다`() {
+        val real = "history/java/99-그-뒤"
+        val topics = RoadmapTopics(listOf(GroupProgress("g", "Part", false, "cs", listOf(PathProgress("history/java", "java", listOf(topic(real)))))))
+        val unknown = RoadmapTopics.UNKNOWN_PATH
+        listOf("cs&#47;os/99", "cs&#x2F;os&sol;99", "cs／os／99", "c\u200Bs/\u2060os/99", "CS/OS/99", "ｃｓ/os/99", "history/java/98-가").forEach { written ->
+            assertEquals("앞 & 😀 $unknown 뒤", topics.hideUnknownPaths("앞 & 😀 $written 뒤"), written)
+        }
+        val decomposed = java.text.Normalizer.normalize(real, java.text.Normalizer.Form.NFD)
+        listOf(real, "History/Java/99-그-뒤", "history&#47;java/99-그-뒤", decomposed, "$real/3-answer.md").forEach { written ->
+            assertEquals("$real 를", topics.hideUnknownPaths("$written 를"), written)
+        }
+        assertEquals("${real}를.", topics.hideUnknownPaths("$real/2-summary.md를."))
+        assertEquals("${real}심화", topics.hideUnknownPaths("${real}심화"))      // 조사와 가를 수 없다(받아들인 한계)
+        val untouched = "ＡＢ ① &amp; e\u0301 \u200B 그대로 docs/os &#99999999;"
+        assertEquals(untouched, topics.hideUnknownPaths(untouched))
     }
 }
