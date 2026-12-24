@@ -5,6 +5,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.springframework.mock.web.MockHttpServletResponse
+import xyz.junproject.backend.chat.usecase.EscalateRefusal
 import xyz.junproject.backend.chat.usecase.EscalateResult
 import xyz.junproject.backend.progress.domain.Grade
 import xyz.junproject.backend.progress.usecase.AnswerSubmission
@@ -145,6 +146,25 @@ class ReviewAnswerTest {
 
         assertEquals(200, bed.reviewSuggest(attemptId, cookie).status, "다시 부르면 저장된 결과다")
         assertEquals(1, bed.grader.calls.get(), "같은 시도에 Claude 를 두 번 불렀다")
+    }
+
+    @Test
+    fun `elements 모드의 제안이 busy 로 거절되면 저장하지 않아 다시 부르면 제안을 받는다`() {
+        val cookie = bed.knownVisitor()
+        bed.dueToday(cookie, STAGED_TOPIC, 1)
+        val attemptId = UUID.randomUUID()
+        bed.answerItem(itemOf(cookie, STAGED_TOPIC, "Q1"), cookie, attemptId = attemptId)
+        bed.grader.answer = { EscalateResult.Refused(EscalateRefusal.BUSY) }
+        assertEquals(429, bed.reviewSuggest(attemptId, cookie).status)
+        assertFalse(itemOf(cookie, STAGED_TOPIC, "Q1").containsKey("suggestion"), "busy 가 실패로 저장되었다(표지 줄)")
+
+        bed.grader.answer = { EscalateResult.Answered("1. 없음 | -\n2. 없음 | -\n3. 없음 | -", false) }
+        val again = bed.reviewSuggest(attemptId, cookie)
+        assertEquals(200, again.status, "자리가 난 뒤 다시 부르지 못했다: ${bed.text(again)}")
+        @Suppress("UNCHECKED_CAST")
+        val suggestion = reviewItem(bed.data(again), STAGED_TOPIC, "Q1")["suggestion"] as Map<String, Any?>
+        assertEquals(3, (suggestion["elements"] as? List<*>)?.size, "제안이 요소가 아니다: $suggestion")
+        assertEquals(2, bed.grader.calls.get())
     }
 
     // ── self 모드 ───────────────────────────────────────
