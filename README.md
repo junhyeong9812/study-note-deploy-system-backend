@@ -25,7 +25,7 @@ sync/      {api, usecase}            SyncController · SyncService · SourceCont
 indexing/  {usecase, domain}         IndexingService · ports(DocumentReader·TextEncoder·IndexStore) · Chunker · DocClassifier
 search/    {api, usecase, domain}    SearchController · SearchService · ports(QueryRewrite·QueryEncoder·SearchIndex) · SearchHit
 content/   {api, usecase, domain}    ContentController · TreeService · NoteSourcePort · TreeBuilder
-learning/  {api, usecase, domain}    LearningController · LearningPathService · LearningPlan(learning-paths.json)
+learning/  {api, usecase, domain}    LearningController · LearningPathService · LearningPlan(learning-paths.json) · RoadmapController · RoadmapAgentService(로드맵 에이전트)
 practice/  {api, usecase, domain, infra}  PracticeController · PracticeService · ports(PracticeSourcePort·PracticeRunnerPort·PracticeRecords) · ProblemShape · SubmissionFiles · PracticePath · PracticeRunnerClient · PracticeStore
 
 의존 역전(DIP): 각 usecase가 포트(인터페이스)를 소유하고 shared/infra 구현체가 implements
@@ -143,6 +143,24 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 - **표 `topic_report`**(덧붙이기만 — 고치거나 지우는 SQL 이 없다 · T6a): `report_id UUID PRIMARY KEY` · `visitor_id BIGINT NOT NULL REFERENCES study_visitor(id) ON DELETE CASCADE` · `topic_path TEXT NOT NULL` · `kind TEXT NOT NULL CHECK (study_done|path_completed)` · `version TEXT NOT NULL` · `content_sha TEXT NOT NULL` · `metrics JSONB NOT NULL` · `created_at TIMESTAMPTZ NOT NULL`, `UNIQUE (visitor_id, topic_path, kind, version)`(방문자의 조회도 이 앞 칸으로 찾는다). 넣기는 `ON CONFLICT (visitor_id, topic_path, kind, version) DO NOTHING` — 같은 방문자 · 주제 · 종류 · 판은 한 줄이고 처음 줄이 그대로 남는다. 다른 표와 같은 길로 처음 닿을 때 만든다(`IF NOT EXISTS`). **지우기**: 내 기록 지우기 · 1년 보관 삭제는 방문자 줄을 지우고 보고는 CASCADE 로 함께 지워진다. **두 종류**: `study_done` — 단계 학습의 통합이 DONE 이 되는 쓰기(마지막 질문의 확정 · 포기, 판이 바뀐 뒤 DONE 을 되살리는 대조)와 같은 잠금 · 같은 트랜잭션 안에서 savepoint 로 넣는다(쓰기 전에 이미 DONE 이면 넣지 않는다 · 판 `version` = 학습 채팅의 판 8자 · `content_sha` = 판정한 head). `path_completed` — 단계 학습 콘텐츠가 없는 경로의 퀴즈 주제가 끝나 있는 것을 `GET /api/learning/reports` 가 처음 본 때 넣는다(조회가 목록 앞에 채운다 · 후보는 학습 경로의 접은 기록으로 고르고, 넣을지는 그 주제의 시도를 한 번 읽어 그 한 벌에서 학습 경로와 같은 규칙으로 다시 판정한다 — 끝냄 · 끝낸 시각 · 수치가 모두 그 한 벌의 것 · 채점의 쓰기 경로에는 아무것도 없다 · 판 = 질문 집합의 sha256 64자 · `content_sha` = 트리의 판). `metrics` 에는 수 · 시각 · 식별자만 싣는다(학습자의 글도 글 저장소의 글도 없다 · 모델을 부르지 않는다). **받아들인 한계**: `study_done` 의 넣기가 실패하면 그 보고는 **영구히 없다**(학습 쓰기는 그대로 커밋되고 응답도 같다 — ERROR 한 줄 `study report failed … stage=compute|insert` 에 메우는 데 필요한 주제 · 판 · `content_sha` · 방문자 표지가 있다. savepoint 를 만들거나 되돌리지 못하면 그 쓰기 묶음 전체가 실패해 503) · `path_completed` 의 실패는 `completion_check: "skipped"` 로 알리고 다음 조회가 다시 채운다(`skipped` = 끝나 있는데 이번에 넣지 못한 주제가 남음 · `done` = 후보를 고른 읽기의 시점에 끝나 있던 주제 가운데 이번에 넣지 못한 것이 없음 — 후보였으나 다시 읽은 한 벌에서 끝나 있지 않아 넣지 않은 주제는 빠진 보고로 치지 않는다 · 그 시점 뒤에 끝난 주제는 `done` 이어도 이번 응답에 없을 수 있고 다음 조회가 채운다) · 실제 DB 에서는 `metrics` 의 키 차례가 저장 뒤 달라질 수 있다(JSONB — 값은 같다).
 - **입력**: `id` 가 없음 · 빈 글자 · 256자 초과 · 제어 문자 · `..` · `.` · 빈 마디 · `/` 로 시작 · `.git` 이면 422 `invalid_request`(`PathGuard` 의 검증). 꼴이 맞아도 지금의 경로가 아니면(설정에 없음 · 트리에 없는 영역 · 주제의 경로) 404 `not_found`. 거절한 `id` 는 로그에 원문으로 남기지 않는다 — 422 는 길이만, 404 는 앞 100자와 길이.
 - **한계**: 기록의 줄 수 상한은 시도의 수가 아니라 푼 질문(주제 · 번호 · 해시)의 수에 걸린다 — 접은 줄이 50,000을 넘으면(글 저장소의 질문은 약 6,600개라 닿지 않는 안전선) 틀린 진행을 보이지 않으려고 진행을 숨기고(`unavailable`) WARN 한 줄(`learning paths question attempts over limit`). 그 방문자의 시도를 모두 훑어 접는다(색인 `(visitor_id, topic_path)` 로 방문자의 줄을 찾는다 — 하루 시도 상한 1,000 · 보관 1년). 판이 바뀐 뒤의 첫 조회는 `quiz` 주제마다 질문 · 정답 글 둘을 읽는다(`git cat-file --batch` 하나 — 2026-12-23 개발 PC · 글 저장소 `86a70de7` · 다른 작업이 함께 도는 load 10 ~ 26 에서 잰 첫 조회: 주제 1,092개 1.1 ~ 1.3초, 언어까지 넣은 1,809개 2.2 ~ 2.8초. `git show` 를 4개씩 함께 띄우던 때는 5.1 ~ 5.4초 · 8.6 ~ 9.0초였다. 운영 서버에서는 재지 않았다). **받아들인 한계(읽음 표시)**: 폴더 이름이 바뀌면 옛 경로의 표시는 이어지지 않는다(표시에 판을 적지 않는다) · 쿠키를 버리고 되풀이하는 새 방문자는 퀴즈의 첫 답과 같은 정도(분당 30 — 앱 하나의 메모리라 두 자리가 함께 받으면 그 2배)로만 막힌다 · 하루 건수 · 지금 읽음의 조회가 방문자의 모든 표시를 훑는다(하루 300 을 1년 채운 방문자에서 쓰기 약 28ms · 읽기 약 75ms — 그때 색인 `(visitor_id, marked_at)` 을 더한다) · 잠금 직전에 방문자가 지워지면 503(퀴즈와 같은 수준) · 지우기의 `reading_marks` 는 지우기 직전에 따로 센다 · `Origin` 검사는 두지 않았다(`Content-Type: application/json` 만 받아 다른 사이트의 요청은 CORS 의 사전 확인에 걸린다).
+
+## 로드맵 에이전트
+
+`/api/learning/roadmap/…`(T6b) — 저장된 보고와 위의 "학습 경로"가 계산한 진행을 재료로 Claude(실행 자리의 용도 `roadmap`)에게 묻고, 답의 추천을 **지금 판의 경로에 있는 주제로 걸러** 돌려준다. 로컬 모델은 쓰지 않는다. 모든 응답에 `Cache-Control: no-store` · 방문자를 만들지 않는다. 새 표도 새 설정도 없다(`CLAUDE_RUNNER_URL` · `CLAUDE_RUNNER_SECRET` 를 함께 쓴다).
+
+| 길 | 성공의 `data` |
+|---|---|
+| `GET /api/learning/roadmap/messages` | `{available, progress: "none" \| "loaded" \| "unavailable", messages: [{role: "user", content} \| {role: "assistant", content, recommendations: [{topic, name}]}]}` — `available` 은 실행 자리가 설정됐나. 모르는 방문자 · 식별 장애면 빈 목록 |
+| `POST /api/learning/roadmap/questions` 본문 `{"question": "1 ~ 1000자"}` | `{answer, truncated, saved, recommendations: [{topic, name}]}` — `saved: false` 면 답은 주되 대화에 남기지 못했다(기다리는 사이 방문자가 바뀜 · Redis 장애) |
+
+- **거절**: 415 `unsupported_media_type` · 413 `body_too_large`(64KB) · 422 `invalid_request` · 409 `no_record`(아는 방문자가 아님) · `visitor_changed` · 429 `daily_limit` · `claude_limit` · `claude_disabled` · `claude_busy` · 504 `claude_timeout` · 503 `claude_unavailable` · `content_unavailable` · `storage_unavailable`.
+- **차례**: 몸의 꼴 → 실행 자리 설정 → 방문자 확정 → 재료 → 같은 방문자인가 → 방문자 한도 +1 → Claude → 답 확인 → 같은 방문자인가 → 저장. 한도를 세기 전에 거절된 요청은 횟수를 쓰지 않고, 센 횟수는 되돌리지 않는다. 기한은 요청을 받은 때부터 60초.
+- **한 방문자의 재료**: 진행 · 14일 기록 · 복습 수를 읽는 메서드는 저마다 토큰을 다시 푼다. 처음 확정한 방문자 번호를 Claude 를 부르기 직전과 저장하기 직전에 다시 확인한다. 한 토큰이 다른 방문자로 바뀌지 않고, 모르는 방문자가 되면 돌아오지 않는다는 성질에 기댄다 — 세션의 방문자를 바꾸는 코드가 생기면 다시 봐야 한다.
+- **싣는 것**: 경로마다의 수 · 지금 경로의 주제와 상태 · 최근 보고 20 · 최근 14일의 수 · 오늘 복습할 수 · 이전 대화 6항목(항목마다 500자) · 질문. 학습자의 답 · 모델의 의견 · 글의 본문 · 방문자 번호 · 토큰은 싣지 않는다. 24,000자를 넘으면 이전 대화 → 오래된 보고 → 먼 주제(그래도 넘으면 뒤쪽 경로)의 차례로 빼고 뺐다고 적는다. 읽지 못한 기록은 0 이 아니라 "읽지 못함"으로 적는다.
+- **답 확인**: 추천은 답의 마지막 줄 `[추천: 주제, 주제]` 에서 읽는다(읽는 곳은 `RoadmapAnswer.fromModel` 하나). 경로에 없는 주제 · `no_quiz` 주제는 뺀다. 본문에 적힌 경로 꼴도 경로의 주제나 그 위의 폴더가 아니면 `(경로에 없는 주제)` 로 바꾼다. 대화를 다시 읽을 때도 그때의 판으로 다시 거르고, 글 저장소를 읽지 못하면 거르지 않은 글을 내지 않고 503.
+- **저장**: Redis `chat:{chat_session}:roadmap/<방문자 번호>`(채팅 이력과 같은 꼴 · 7일 · "내 기록 지우기"가 함께 지운다). `chat_session` 이 없으면 아는 방문자의 `GET /messages` 와 답을 저장한 `POST /questions` 가 발급한다.
+- **방문자 한도**: 한국 날짜 하루 20번 — Redis `study-roadmap:<날짜>:<방문자 번호>`(이틀). 채점 제안 · 채팅 넘김과 따로 센다. 하루 전체의 상한은 실행 자리의 장부가 갖는다.
+- **로그**: 부른 요청마다 `roadmap run: result=<갈래> duration_ms= prompt= …` 한 줄(답이면 `saved=` · `recommendation=ok|malformed` · `recommendations=` · `dropped=`). 질문 · 답의 글자 · 토큰 · 방문자 번호는 남기지 않는다. 실행 자리가 용도를 모르면 ERROR `result=rejected … code=unknown_purpose`.
 
 ## 단계 학습
 
