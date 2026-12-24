@@ -98,7 +98,7 @@
 
 ## 고침 4(구현 리뷰 루프 3 의 판정)
 - 점유는 주인만 푼다: `GradingClaimPort.acquire(attemptId): GradingClaim(access, token)`(GRANTED 면 이 요청의 토큰) · `release(attemptId, token)`(값이 같을 때만 지운다 — Redis 스크립트). 껍데기: 두 함수의 기본은 옛 `claim` · `release(attemptId)` 를 옮길 뿐이다 — 구현이 Redis 판을 쓰고 서비스가 이 판을 부른다. 테스트의 가짜는 옛 `release(attemptId)` 를 값을 보지 않는 지움으로 흉내 내므로, 옛 판으로 풀면 빨강이다.
-- 점유 뒤 일찍 끝나는 길(재확인의 저장소 장애 · 한도 거절 뒤 표지 줄의 쓰기 실패 · 한도 장애)은 점유를 풀어 바로 다시 부를 수 있다.
+- 점유 뒤 일찍 끝나는 길(재확인의 저장소 장애 · 한도 거절 뒤 표지 줄의 쓰기 실패 · 한도 장애 · Claude 의 자리가 참 `busy`)은 점유를 풀어 바로 다시 부를 수 있다.
 - `RedisGradingQuota.use`: INCR 이 성공하면 EXPIRE 가 실패해도 센 값으로 GRANTED · REFUSED(장애가 아니다) · INCR 이 실패하면 UNAVAILABLE.
 
 ## 계약에서 정해지지 않아 테스트가 정한 것
