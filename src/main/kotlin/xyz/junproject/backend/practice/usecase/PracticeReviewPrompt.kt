@@ -24,7 +24,8 @@ internal object PracticeReviewPrompt {
 
     private const val FAILED_TESTS_SHOWN = 8
     private const val TEST_NAME_CODE_POINTS = 150
-    private const val TEST_MESSAGE_CODE_POINTS = 600
+    private const val TEST_MESSAGE_HEAD_CODE_POINTS = 200
+    private const val TEST_MESSAGE_TAIL_CODE_POINTS = 400
     private const val REASON_CODE_POINTS = 200
     private const val OUTPUT_CODE_POINTS = 4_000
 
@@ -91,6 +92,16 @@ internal object PracticeReviewPrompt {
         return if (left > 0) "$head\n(뒤의 ${left}자를 뺐다)" else head
     }
 
+    /** 테스트의 메시지 — 길면 가운데를 뺀다. 무엇을 기대했는지는 앞에, 문법 오류와 예외의 이름은 호출 자취의 뒤에 있다 */
+    private fun quotedEnds(message: String): String {
+        val visible = ReviewText.visibleLines(message).joinToString("\n")
+        val left = ReviewText.codePointsOf(visible) - TEST_MESSAGE_HEAD_CODE_POINTS - TEST_MESSAGE_TAIL_CODE_POINTS
+        if (left <= 0) return quoted(visible.split("\n"))
+        val head = quoted(ChatService.takeCodePoints(visible, TEST_MESSAGE_HEAD_CODE_POINTS).split("\n"))
+        val tail = quoted(ChatService.takeLastCodePoints(visible, TEST_MESSAGE_TAIL_CODE_POINTS).split("\n"))
+        return "$head\n(가운데 ${left}자를 뺐다)\n$tail"
+    }
+
     private fun verdict(submission: PracticeSubmission): String {
         val counts = "상태 ${submission.status.wire} · 통과한 테스트 ${submission.tests.count { it.outcome == RunStatus.PASSED.wire }}개 · 결과가 있는 테스트 ${submission.tests.size}개"
         return submission.reason?.takeIf { it.isNotBlank() }?.let { "$counts\n까닭:\n" + quotedHead(it, REASON_CODE_POINTS) } ?: counts
@@ -98,7 +109,7 @@ internal object PracticeReviewPrompt {
 
     private fun failedTestsText(failedTests: List<TestOutcome>): String {
         val shown = failedTests.take(FAILED_TESTS_SHOWN).mapIndexed { index, test ->
-            val message = test.message?.takeIf { it.isNotBlank() }?.let { quotedHead(it, TEST_MESSAGE_CODE_POINTS) } ?: "(메시지 없음)"
+            val message = test.message?.takeIf { it.isNotBlank() }?.let(::quotedEnds) ?: "(메시지 없음)"
             "(${index + 1})\n" + quotedHead("${test.outcome} ${test.name}", TEST_NAME_CODE_POINTS) + "\n" + message
         }
         val left = failedTests.size - shown.size

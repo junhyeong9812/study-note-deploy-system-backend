@@ -185,10 +185,13 @@ class ReviewPromptRuleTest {
     }
 
     @Test
-    fun `테스트의 메시지는 앞의 600자를 싣는다`() {
-        val prompt = prompt(submission(tests = listOf(failedTest(message = "가".repeat(600) + "나"))))
-        assertTrue("가".repeat(600) in prompt)
-        assertFalse("가나" in prompt)
+    fun `600자를 넘는 테스트의 메시지는 앞의 200자와 끝의 400자를 싣는다`() {
+        val whole = "가".repeat(200) + "나".repeat(400)
+        assertTrue(whole in prompt(submission(tests = listOf(failedTest(message = whole)))))
+
+        val prompt = prompt(submission(tests = listOf(failedTest(message = "가".repeat(200) + "다" + "나".repeat(400)))))
+        assertTrue("가".repeat(200) in prompt && "나".repeat(400) in prompt)
+        assertFalse("다나" in prompt || "가다" in prompt)
     }
 
     // ── R7 크기 ──
