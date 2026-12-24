@@ -1,0 +1,7 @@
+{
+ "rejected_paths": [
+  "build.rs",
+  "tests/mine.rs"
+ ],
+ "status": "rejected"
+}

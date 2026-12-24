@@ -1,0 +1,24 @@
+{
+ "duration_seconds": 0.97081929,
+ "notice": "통과는 결과 파일의 테스트 이름이 기대 목록과 정확히 같고, 테스트마다 종료 코드 0 과 테스트 도구의 완료 줄이 있으며, 테스트 도구가 실패 없이 끝났을 때만이다. 러너는 정직한 풀이와 실수(스택 넘침 · abort · exit(0) 포함)를 가르고, 도구가 저절로 줍는 파일(tests/ · build.rs · rust-toolchain · 문제의 것이 아닌 Cargo.toml · Cargo.lock)과 실행 중에 테스트 파일을 고치는 길을 막는다. 테스트와 풀이가 한 프로세스에서 도는 한, 완료 줄을 표준 출력에 직접 지어 찍고 exit(0) 하거나 결과 파일 · 뒤 테스트의 바이너리를 고치는 코드는 막지 못한다.",
+ "output": "   Compiling mathutil v0.0.0 (/work/src)\n    Finished `test` profile [optimized] target(s) in 0.38s\n  Executable tests/mathutil.rs (/work/tmp/target/debug/build/mathutil/d1093527ac71bd8d/out/mathutil-d1093527ac71bd8d)\n    Finished `test` profile [optimized] target(s) in 0.01s\n     Running tests/mathutil.rs (/work/tmp/target/debug/build/mathutil/d1093527ac71bd8d/out/mathutil-d1093527ac71bd8d)\nmathutil::clamp_low exit=0\nmathutil::경계::위로_넘으면 exit=0\n",
+ "output_truncated": false,
+ "overwritten_paths": [],
+ "reason": "",
+ "runtime": "runc",
+ "status": "failed",
+ "tests": [
+  {
+   "duration_seconds": 0.005,
+   "message": "",
+   "name": "mathutil::clamp_low",
+   "outcome": "passed"
+  },
+  {
+   "duration_seconds": 0.005,
+   "message": "runner: 테스트가 끝나기 전에 프로세스가 끝났다(종료 코드 0 인데 완료 줄이 없다 — exit(0) 등)\n\nrunning 1 test\ntest 경계::위로_넘으면 ... ",
+   "name": "mathutil::경계::위로_넘으면",
+   "outcome": "error"
+  }
+ ]
+}
