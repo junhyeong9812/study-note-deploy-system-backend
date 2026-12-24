@@ -169,12 +169,15 @@ class ChatService(
         redis.opsForList().range(key(sessionId, docPath), 0, -1).orEmpty()
             .map { objectMapper.readValue(it, ChatMessage::class.java) }
 
-    /** 질문 · 답 두 줄을 한 명령(RPUSH 에 두 값)으로 — 질문만 남는 일이 없게(명세 §21-8) */
-    private fun appendExchange(sessionId: String, docPath: String, question: ChatMessage, answer: ChatMessage) {
+    /** 질문 · 답 두 줄을 한 명령(RPUSH 에 두 값)으로 — 질문만 남는 일이 없게(명세 §21-8). 로드맵 에이전트의 대화도 이것으로 남긴다([docPath] = 그 기록 자리) */
+    fun appendExchange(sessionId: String, docPath: String, question: ChatMessage, answer: ChatMessage) {
         val redisKey = key(sessionId, docPath)
         redis.opsForList().rightPushAll(redisKey, objectMapper.writeValueAsString(question), objectMapper.writeValueAsString(answer))
         redis.expire(redisKey, TTL)           // 대화가 이어지는 동안 수명 연장
     }
+
+    /** 그 기록에서 최근 [items] 항목만 남긴다 — 로드맵 에이전트의 대화에만 쓴다(글의 채팅은 자르지 않는다) */
+    fun keepRecent(sessionId: String, docPath: String, items: Int) = redis.opsForList().trim(key(sessionId, docPath), -items.toLong(), -1)
 
     /** 함께 보는 글 — 읽지 못하면 warning 한 줄을 남기고 null(빼고 주 글만으로 답한다) */
     private fun readCompanion(requestId: String, companionDocPath: String): String? = try {

@@ -57,6 +57,59 @@ class FakeProgressRecords : ProgressRecords {
 
     override fun findVisitor(tokenHash: String): Visitor? { call("findVisitor"); return visitorsByHash[tokenHash] }
 
+    // ── 계정의 세션 ──────────────────────────────────────────
+
+    /** 토큰 해시마다의 세션 */
+    val sessions = linkedMapOf<String, SessionVisitor>()
+    /** 받은 합치기 — 넣은 차례 */
+    val logins = mutableListOf<AccountLogin>()
+    val deletedAccounts = mutableListOf<Long>()
+
+    override fun findSessionVisitor(tokenHash: String, now: Instant): SessionVisitor? {
+        call("findSessionVisitor")
+        return sessions[tokenHash]?.takeIf { it.expiresAt.isAfter(now) }
+    }
+
+    override fun extendSession(tokenHash: String, expiresAt: Instant, onlyIfBefore: Instant): Int {
+        call("extendSession")
+        val session = sessions[tokenHash]?.takeIf { it.expiresAt.isBefore(onlyIfBefore) } ?: return 0
+        sessions[tokenHash] = session.copy(expiresAt = expiresAt)
+        return 1
+    }
+
+    override fun deleteSession(tokenHash: String): Boolean { call("deleteSession"); return sessions.remove(tokenHash) != null }
+
+    override fun deleteExpiredSessions(now: Instant): Int {
+        call("deleteExpiredSessions")
+        val expired = sessions.filterValues { it.expiresAt.isBefore(now) }.keys
+        expired.forEach { sessions.remove(it) }
+        return expired.size
+    }
+
+    /** 입양(계정의 첫 로그인)과 다시 로그인만 흉내 낸다 — 두 기록을 합치는 뜻은 실제 PostgreSQL 의 엔진 테스트에서만 믿는다 */
+    override fun mergeIntoAccount(login: AccountLogin): AccountMergeResult {
+        call("mergeIntoAccount")
+        val accountHash = "account:${login.githubId}"
+        val source = login.anonymousTokenHash?.let { visitorsByHash[it] }
+        val target = visitorsByHash[accountHash]
+        if (source != null && target != null) throw UnsupportedOperationException("두 기록을 합치는 일은 엔진 테스트에서 본다")
+        logins += login
+        login.anonymousTokenHash?.let { visitorsByHash.remove(it) }
+        val owner = (target ?: source ?: Visitor(nextVisitorId++, login.today)).copy(lastVisitOn = login.today)
+        visitorsByHash[accountHash] = owner
+        login.previousSessionHash?.let { sessions.remove(it) }
+        sessions[login.sessionHash] = SessionVisitor(owner, login.githubId, login.githubId, login.githubLogin, login.sessionExpiresAt)
+        return AccountMergeResult(owner.id, adopted = source != null, emptyMap(), emptyMap())
+    }
+
+    override fun deleteAccountRecords(accountId: Long): Int {
+        call("deleteAccountRecords")
+        deletedAccounts += accountId
+        val owner = visitorsByHash["account:$accountId"] ?: return 0
+        sessions.entries.removeIf { it.value.accountId == accountId }
+        return removeVisitor(owner.id)
+    }
+
     override fun createVisitor(tokenHash: String, today: LocalDate, now: Instant): Visitor {
         call("createVisitor")
         return Visitor(nextVisitorId++, today).also { visitorsByHash[tokenHash] = it }
@@ -188,8 +241,22 @@ class FakeProgressRecords : ProgressRecords {
 
     override fun countAttempts(visitorId: Long): Int { call("countAttempts"); return ownedBy(visitorId).size }
 
+    override fun hasStudyRecord(visitorId: Long): Boolean {
+        call("hasStudyRecord")
+        return synchronized(studyPredictions) {
+            listOf(studyPredictions, studyContrasts, studyHints, studyConnections).any { rows -> rows.any { it.first == visitorId } }
+        }
+    }
+
     override fun deleteVisitor(visitorId: Long): Int {
         call("deleteVisitor")
+        if (visitorsByHash.none { (hash, visitor) -> visitor.id == visitorId && !hash.startsWith("account:") }) {
+            throw DataAccessResourceFailureException("visitor gone (fake)")
+        }
+        return removeVisitor(visitorId)
+    }
+
+    private fun removeVisitor(visitorId: Long): Int {
         val owned = ownedBy(visitorId)
         owned.forEach { attempts.remove(it.attemptId); attemptOwners.remove(it.attemptId); opinions.remove(it.attemptId) }
         synchronized(readingMarks) { readingMarks.removeIf { it.visitorId == visitorId } }
@@ -216,7 +283,7 @@ class FakeProgressRecords : ProgressRecords {
         purgeCutoffs += cutoff
         purgeLimits += limit
         if (purgeFailAtBatch == purgeLimits.size) throw DataAccessResourceFailureException("connection lost mid purge (fake)")
-        val expired = visitorsByHash.values.filter { it.lastVisitOn.isBefore(cutoff) }.take(limit)
+        val expired = inactiveVisitors(cutoff).take(limit)
         expired.forEach { visitor ->
             ownedBy(visitor.id).forEach { attempts.remove(it.attemptId); attemptOwners.remove(it.attemptId); opinions.remove(it.attemptId) }
             synchronized(readingMarks) { readingMarks.removeIf { it.visitorId == visitor.id } }
@@ -228,8 +295,12 @@ class FakeProgressRecords : ProgressRecords {
 
     override fun countVisitorsLastVisitedBefore(cutoff: LocalDate): Int {
         call("countVisitorsLastVisitedBefore")
-        return visitorsByHash.values.count { it.lastVisitOn.isBefore(cutoff) }
+        return inactiveVisitors(cutoff).size
     }
+
+    /** 계정의 기록 주인은 들지 않는다 */
+    private fun inactiveVisitors(cutoff: LocalDate) =
+        visitorsByHash.filterKeys { !it.startsWith("account:") }.values.filter { it.lastVisitOn.isBefore(cutoff) }
 
     /** 잠금(DB 의 방문자 줄 잠금 대신 이 목록 하나) 아래에서 가장 나중의 상태 → 그날의 건수 → 넣기 */
     override fun recordReadingMark(

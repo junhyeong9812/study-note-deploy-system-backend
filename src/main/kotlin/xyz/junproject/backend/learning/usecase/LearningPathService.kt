@@ -140,7 +140,7 @@ data class ReadingResult(val topic: String, val read: Boolean, val markedAt: Ins
 /**
  * 학습 경로와 진행(⑩ S4 조각 1 · 1b · 2) — `GET /api/learning/paths` · `GET /api/learning/path?id=` · `GET /api/learning/history?days=` ·
  * `POST /api/learning/reading`.
- * 경로 = 설정([LearningPlan])의 묶음마다 뿌리 폴더(cs · history · playground) 아래 영역 가운데 지금 판의 트리에 있는 것(id `<뿌리>/<영역>`),
+ * 경로 = 설정([LearningPlan])의 묶음마다 뿌리 폴더(cs · languages · history · playground) 아래 영역 가운데 지금 판의 트리에 있는 것(id `<뿌리>/<영역>`),
  * 주제 = 영역 아래의 주제 폴더 — 묶음 폴더(아래에 폴더가 있는 폴더)는 끝까지 펼쳐 그 안의 주제를 넣는다. 차례는 설정의 차례(`orders` ·
  * `bundles` · `bundle_orders`) 다음에 이름순.
  * 조회는 저장하지 않고 시도 · 채점 · 읽음 표시에서 계산한다(방문자도 만들지 않는다). 기록은 [StudyProgressService] 로만 — 쓰는 것은 읽음 표시뿐.
@@ -170,7 +170,7 @@ class LearningPathService(
     companion object {
         /** 글을 하나씩 읽을 때 한 계산이 함께 띄우는 git 읽기의 수 */
         const val CONCURRENT_READS = 4
-        /** 접은 줄은 푼 질문(주제 · 번호 · 해시)의 수라 글 저장소의 질문 수(약 6,600)에 묶인다 — 이것은 안전선이다 */
+        /** 접은 줄은 푼 질문(주제 · 번호 · 해시)의 수라 글 저장소의 질문 수(약 18,800)에 묶인다 — 이것은 안전선이다 */
         const val QUESTION_READ_LIMIT = 50_000
         /** 거절한 id 를 로그에 남기는 길이 */
         const val LOGGED_ID_CHARS = 100
@@ -239,7 +239,7 @@ class LearningPathService(
     /** 트리에 없는 영역 · 끼울 자리가 없는 묶음 · 트리에 없는 차례의 이름의 WARN 을 남긴 판 — 판마다 한 번 */
     @Volatile private var warnedSha: String? = null
 
-    /** 지금 판의 경로 — 묶음과 그 안의 (경로 id, 영역 이름, 주제들). 경로가 하나도 남지 않은 묶음은 뺀다 */
+    /** 지금 판의 경로 — 묶음과 그 안의 (경로 id, 경로 이름, 주제들). 경로가 하나도 남지 않은 묶음은 뺀다 */
     private class Layout(val sha: String, val groups: List<Pair<PlanGroup, List<AreaTopics>>>) {
         val topics: List<AreaTopic> get() = groups.flatMap { (_, areas) -> areas.flatMap { area -> area.topics } }
         /** 질문을 읽어 셀 주제 — quiz 주제만(reading 주제는 git 으로 읽지 않는다) */
@@ -343,15 +343,13 @@ class LearningPathService(
         val unordered = mutableListOf<String>()
         val outsideTopicPath = mutableListOf<String>()
         val groups = plan.groups.map { group ->
-            val root = cached.tree.children.firstOrNull { it.name == group.root }
-            group to group.areas.mapNotNull { area ->
-                val pathId = group.pathIdOf(area)
-                val node = root?.children?.firstOrNull { it.name == area }
+            group to group.paths.mapNotNull { path ->
+                val node = cached.tree.children.firstOrNull { it.name == path.root }?.children?.firstOrNull { it.name == path.area }
                 if (node == null) {
-                    missing += pathId
+                    missing += path.id
                     null
                 } else {
-                    AreaTopics(pathId, area, areaTopics(pathId, node, cached.studyFiles, misplaced, unordered, outsideTopicPath))
+                    AreaTopics(path.id, path.title ?: path.area, areaTopics(path.id, node, cached.studyFiles, misplaced, unordered, outsideTopicPath))
                 }
             }
         }.filter { (_, areas) -> areas.isNotEmpty() }

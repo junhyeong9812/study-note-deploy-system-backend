@@ -557,7 +557,7 @@ class LearningHistoryApiTest {
         val data = okData(history(cookie))
         assertEquals("loaded", data["progress"])
         // 조각 2: playground/java 는 이제 경로라 그 시도의 경로가 current_path 다
-        assertEquals(mapOf("id" to "playground/java", "name" to "java", "topics_total" to 1, "topics_completed" to 0), data["current_path"], data.toString())
+        assertEquals(mapOf("id" to "playground/java", "name" to "Java 훈련", "topics_total" to 1, "topics_completed" to 0), data["current_path"], data.toString())
         assertEquals(1, daysOf(data).size, "경로 밖의 시도도 days 에는 실린다")
     }
 

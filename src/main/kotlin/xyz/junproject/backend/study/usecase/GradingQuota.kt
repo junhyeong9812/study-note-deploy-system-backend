@@ -34,11 +34,13 @@ interface GradingQuotaPort {
 /**
  * Redis 의 계수(채팅 넘김의 방문자 한도와 같은 꼴) — 키 `study-grading:<서울의 날짜>:<방문자 번호>` 를 INCR 하고 EXPIRE 이틀.
  * 한도를 넘친 증가는 되돌리지 않는다(거절로 끝난다). 저장소의 예외는 던지지 않고 [GradingAccess.UNAVAILABLE](장애 — 한도 초과가 아니다 · 고침 3 의 4)
+ * [keyPrefix] 가 다르면 따로 센다 — 기본은 채점 제안의 것(로드맵 에이전트가 제 앞부분을 준다)
  */
 class RedisGradingQuota(
     private val redis: StringRedisTemplate,
     private val clock: Clock,
     private val dailyLimit: Int = DAILY_LIMIT,
+    private val keyPrefix: String = KEY_PREFIX,
 ) : GradingQuotaPort {
     companion object {
         const val DAILY_LIMIT = 60
@@ -53,7 +55,7 @@ class RedisGradingQuota(
         if (dailyLimit <= 0) return GradingAccess.REFUSED
         return try {
             val date = clock.instant().atZone(xyz.junproject.backend.progress.domain.ReviewSchedule.ZONE).toLocalDate().toString()
-            val key = "$KEY_PREFIX$date:$visitorId"
+            val key = "$keyPrefix$date:$visitorId"
             val count = redis.opsForValue().increment(key) ?: return GradingAccess.UNAVAILABLE
             // 만료 설정의 실패는 장애가 아니다 — 센 값으로 판정하고 기록만(고침 4 의 4 · 키에 날짜가 있어 계수에는 영향이 없다)
             try {

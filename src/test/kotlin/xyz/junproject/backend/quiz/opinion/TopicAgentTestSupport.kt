@@ -57,7 +57,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * 받는 명령(구현은 이것만 쓴다 — 스크립트 · 파이프라인 · 트랜잭션 · `delete(key, DeleteSpec)` 은 받지 않는다):
  * - 값: `get` · `set`(만료 있음 · 없음) · `setIfAbsent`(만료 있음 · 없음 · [Expiration]) · `increment` · `decrement`(1 · 수) · `getAndDelete`
  * - 키: `delete`(하나 · 여럿) · `unlink` · `hasKey` · `expire`(Duration · 수+단위) · `getExpire` · `keys`(`*` 무늬)
- * - 목록(채팅의 대화 이력): `range` · `rightPush` · `rightPushAll` · `size`
+ * - 목록(채팅의 대화 이력): `range` · `rightPush` · `rightPushAll` · `size` · `trim`(뒤의 n 개만 남기기)
  * 만료는 적어 두기만 하고 지우지 않는다(시계를 보지 않는다). 값 · 키에 쓴 명령은 [commands] 에 (명령, 키)로 남는다 — 목록 명령은 남기지 않는다.
  */
 class InMemoryRedis {
@@ -134,6 +134,11 @@ class InMemoryRedis {
         override fun rightPushAll(key: String, vararg values: String): Long { val list = listOf(key); list.addAll(values); return list.size.toLong() }
         override fun rightPushAll(key: String, values: MutableCollection<String>): Long { val list = listOf(key); list.addAll(values); return list.size.toLong() }
         override fun size(key: String): Long = (lists[key]?.size ?: 0).toLong()
+        /** 뒤에서 [start] 개만 남기는 꼴(`-n, -1`)만 받는다 */
+        override fun trim(key: String, start: Long, end: Long) {
+            require(start < 0 && end == -1L) { "trim $start $end" }
+            lists[key]?.let { items -> while (items.size > -start) items.removeAt(0) }
+        }
     }
 
     val redis: StringRedisTemplate = mockk<StringRedisTemplate>(relaxed = true).also { template ->
