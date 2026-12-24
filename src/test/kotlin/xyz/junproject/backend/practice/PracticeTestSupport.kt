@@ -385,6 +385,7 @@ class FakeRunnerServer : AutoCloseable {
          * 러너가 실제로 준 200 의 몸(`src/test/resources/practice/runner-answers/<이름>.json` — P7-1 리뷰 2차의 실측 · Node 26 · 러너의 상한 그대로):
          * `javascript-passed` · `typescript-passed`(이름 = [PracticeFixtures.JAVASCRIPT_TESTS] · [PracticeFixtures.TYPESCRIPT_TESTS]) ·
          * `typescript-build-failed`(`incomplete` · `build_failed` · 출력에 `TS2322`) · `javascript-tool-failed`(`incomplete` · `tool_failed`)
+         * `rust-passed` · `rust-failed` · `rust-error` · `rust-build-failed` · `rust-timeout`(상한 1초) · `rust-rejected`(422 의 몸)
          */
         fun recordedAnswer(name: String): String =
             String(requireNotNull(FakeRunnerServer::class.java.getResourceAsStream("/practice/runner-answers/$name.json")) { "자료 runner-answers/$name.json 이 없다" }.readAllBytes(), Charsets.UTF_8)

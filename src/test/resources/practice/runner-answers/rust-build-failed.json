@@ -1,0 +1,11 @@
+{
+ "duration_seconds": 0.828755257,
+ "notice": "통과는 결과 파일의 테스트 이름이 기대 목록과 정확히 같고, 테스트마다 종료 코드 0 과 테스트 도구의 완료 줄이 있으며, 테스트 도구가 실패 없이 끝났을 때만이다. 러너는 정직한 풀이와 실수(스택 넘침 · abort · exit(0) 포함)를 가르고, 도구가 저절로 줍는 파일(tests/ · build.rs · rust-toolchain · 문제의 것이 아닌 Cargo.toml · Cargo.lock)과 실행 중에 테스트 파일을 고치는 길을 막는다. 테스트와 풀이가 한 프로세스에서 도는 한, 완료 줄을 표준 출력에 직접 지어 찍고 exit(0) 하거나 결과 파일 · 뒤 테스트의 바이너리를 고치는 코드는 막지 못한다.",
+ "output": "   Compiling mathutil v0.0.0 (/work/src)\nerror[E0308]: mismatched types\n --> src/lib.rs:1:58\n  |\n1 | pub fn clamp(value: i32, _low: i32, _high: i32) -> i32 { \"글\" }\n  |                                                    ---   ^^^^ expected `i32`, found `&str`\n  |                                                    |\n  |                                                    expected `i32` because of return type\n\nFor more information about this error, try `rustc --explain E0308`.\nerror: could not compile `mathutil` (lib) due to 1 previous error\nrunner: 빌드가 종료 코드 101 로 끝났다 — 테스트를 돌리지 않는다\n",
+ "output_truncated": false,
+ "overwritten_paths": [],
+ "reason": "build_failed",
+ "runtime": "runc",
+ "status": "incomplete",
+ "tests": []
+}
