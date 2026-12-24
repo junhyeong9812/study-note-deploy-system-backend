@@ -3,6 +3,7 @@ package xyz.junproject.backend.practice
 import com.sun.net.httpserver.HttpServer
 import jakarta.servlet.http.Cookie
 import org.springframework.dao.DataAccessResourceFailureException
+import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.http.MediaType
 import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.test.web.servlet.MockMvc
@@ -21,6 +22,7 @@ import xyz.junproject.backend.practice.usecase.PracticeService
 import xyz.junproject.backend.practice.usecase.PracticeSourcePort
 import xyz.junproject.backend.practice.usecase.PracticeSubmission
 import xyz.junproject.backend.practice.usecase.PracticeSubmissionSummary
+import xyz.junproject.backend.practice.usecase.StoredReview
 import xyz.junproject.backend.practice.usecase.TreeEntry
 import xyz.junproject.backend.practice.usecase.TreeEntryKind
 import xyz.junproject.backend.progress.LogCapture
@@ -266,6 +268,7 @@ class FakePracticeSource : PracticeSourcePort {
 class FakePracticeRecords : PracticeRecords {
     val baselines: MutableMap<Triple<String, String, String>, List<String>> = Collections.synchronizedMap(linkedMapOf())
     val submissions: MutableList<PracticeSubmission> = Collections.synchronizedList(mutableListOf())
+    val reviews: MutableMap<UUID, StoredReview> = Collections.synchronizedMap(linkedMapOf())
     val calls: MutableList<String> = Collections.synchronizedList(mutableListOf())
     val failing: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
     val exploding: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
@@ -296,6 +299,14 @@ class FakePracticeRecords : PracticeRecords {
     override fun findSubmission(submissionId: UUID): PracticeSubmission? { call("findSubmission"); return submissions.firstOrNull { it.submissionId == submissionId } }
 
     override fun hasSubmission(problemPath: String): Boolean { call("hasSubmission"); return submissions.any { it.problemPath == problemPath } }
+
+    override fun findReview(submissionId: UUID): StoredReview? { call("findReview"); return reviews[submissionId] }
+
+    override fun saveReview(submissionId: UUID, review: StoredReview): StoredReview {
+        call("saveReview")
+        if (submissions.none { it.submissionId == submissionId }) throw DataIntegrityViolationException("no submission (fake)")
+        return reviews.putIfAbsent(submissionId, review) ?: review
+    }
 }
 
 /**

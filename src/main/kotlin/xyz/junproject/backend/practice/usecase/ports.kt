@@ -107,6 +107,9 @@ data class PracticeSubmission(
     val submittedAt: Instant,
 )
 
+/** 제출 하나에 하나인 의견(`practice_review`) — 제출이 지워지면 함께 지워진다 */
+data class StoredReview(val review: PracticeReview, val createdAt: Instant)
+
 /** 목록의 한 줄 — 파일 내용 없이. [passedCount] = outcome 이 `passed` 인 테스트 수 · [totalCount] = 테스트 수 */
 data class PracticeSubmissionSummary(
     val submissionId: UUID,
@@ -135,4 +138,10 @@ interface PracticeRecords {
     fun findSubmission(submissionId: UUID): PracticeSubmission?
 
     fun hasSubmission(problemPath: String): Boolean
+
+    /** 그 제출의 의견 — 없으면 null */
+    fun findReview(submissionId: UUID): StoredReview?
+
+    /** 의견을 저장하고 저장된 것을 돌려준다 — 먼저 저장된 것이 있으면 그것(바꾸지 않는다). 제출이 지워졌으면 DataAccessException */
+    fun saveReview(submissionId: UUID, review: StoredReview): StoredReview
 }

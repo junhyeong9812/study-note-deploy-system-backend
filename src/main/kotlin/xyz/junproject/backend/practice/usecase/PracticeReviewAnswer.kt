@@ -20,7 +20,19 @@ data class ReviewIssue(val look: String, val why: String, val direction: String,
  * 확인을 마친 의견 — 글은 모두 제어 문자가 없는 한 줄이다. [dropped] 는 확인되지 않아 뺀 수.
  * [summary] · [next] 가 null 이면 비어 왔거나, 너무 길거나 떨어진 제출에 코드를 적어 뺀 것이다(뒤의 둘은 [dropped] 에 든다)
  */
-data class PracticeReview(val summary: String?, val good: List<ReviewPraise>, val issues: List<ReviewIssue>, val next: String?, val dropped: Int)
+data class PracticeReview(val summary: String?, val good: List<ReviewPraise>, val issues: List<ReviewIssue>, val next: String?, val dropped: Int) {
+    /** 저장과 응답이 함께 쓰는 칸 — 위치가 없으면 `file` · `line` · `quote` 가 모두 null 이다 */
+    fun fields(): Map<String, Any?> = linkedMapOf(
+        "summary" to summary,
+        "good" to good.map { linkedMapOf("text" to it.text) + locationFields(it.location) },
+        "issues" to issues.map { linkedMapOf("look" to it.look, "why" to it.why, "direction" to it.direction) + locationFields(it.location) },
+        "next" to next,
+        "dropped" to dropped,
+    )
+
+    private fun locationFields(location: ReviewLocation?): Map<String, Any?> =
+        linkedMapOf("file" to location?.file, "line" to location?.line, "quote" to location?.quote)
+}
 
 sealed interface ReviewReading {
     data class Accepted(val review: PracticeReview) : ReviewReading
