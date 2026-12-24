@@ -75,7 +75,7 @@ internal object PracticeReviewPrompt {
             "$PROBLEM\n" + quoted(ReviewText.visibleLines(materials.problem.problemMarkdown)),
             "$VERDICT\n" + verdict(submission),
             failedTests.takeIf { it.isNotEmpty() }?.let { "$FAILED_TESTS\n" + failedTestsText(it) },
-            submission.output.takeIf { submission.tests.isEmpty() && it.isNotBlank() }?.let { "$OUTPUT\n" + outputText(submission) },
+            submission.output.takeIf { (submission.status == RunStatus.INCOMPLETE || submission.tests.isEmpty()) && it.isNotBlank() }?.let { "$OUTPUT\n" + outputText(submission) },
             solutionPaths.takeIf { it.isNotEmpty() }?.let { "$SOLUTION_PATHS\n" + quoted(it) },
             "$FILES\n" + filesText(materials),
             "$ANSWER\n$ANSWER_SHAPE",
@@ -116,7 +116,7 @@ internal object PracticeReviewPrompt {
         return (shown + listOfNotNull("(이 밖에 ${left}개를 적지 않았다)".takeIf { left > 0 })).joinToString("\n")
     }
 
-    /** 끝의 [OUTPUT_CODE_POINTS] 자 — 빌드의 오류는 대개 끝에 있다 */
+    /** 끝의 [OUTPUT_CODE_POINTS] 자 — 빌드의 오류는 대개 끝에 있다. 채점이 끝까지 가지 못하면 테스트의 메시지에 까닭이 없을 수 있다(JavaScript 의 문법 오류는 `test failed` 뿐이다) */
     private fun outputText(submission: PracticeSubmission): String {
         val visible = ReviewText.visibleLines(submission.output).joinToString("\n")
         val left = ReviewText.codePointsOf(visible) - OUTPUT_CODE_POINTS
