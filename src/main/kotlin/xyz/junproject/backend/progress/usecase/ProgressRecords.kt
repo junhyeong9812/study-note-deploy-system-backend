@@ -8,6 +8,35 @@ import java.util.UUID
 
 data class Visitor(val id: Long, val lastVisitOn: LocalDate)
 
+// ── 계정(GitHub 로그인)의 기록 주인과 세션 ──────────────────────
+
+/** 세션 토큰으로 찾은 것 — [visitor] 는 그 계정의 기록 주인. [githubLogin] 은 표시용(없으면 null) */
+data class SessionVisitor(val visitor: Visitor, val accountId: Long, val githubId: Long, val githubLogin: String?, val expiresAt: Instant)
+
+/**
+ * 로그인 한 번의 합치기에 드는 것. [anonymousTokenHash] = 브라우저가 내민 익명 토큰의 해시(합치기의 원천 — 없으면 null) ·
+ * [previousSessionHash] = 내민 세션 토큰의 해시(그 세션을 지운다 — 없으면 null) · [sessionHash] = 새로 만든 세션 토큰의 해시
+ */
+data class AccountLogin(
+    val githubId: Long,
+    val githubLogin: String?,
+    val anonymousTokenHash: String?,
+    val previousSessionHash: String?,
+    val sessionHash: String,
+    val sessionExpiresAt: Instant,
+    val now: Instant,
+    val today: LocalDate,
+)
+
+/** 겹친 단계 학습 단위 가운데 지운 수 — 브라우저의 기록 쪽([source]) · 계정의 기록 쪽([target]) */
+data class DroppedUnits(val source: Int, val target: Int)
+
+/**
+ * 합치기의 결과 — [adopted] = 브라우저의 방문자 줄이 그대로 계정의 기록 주인이 됨(줄을 옮기지 않는다) ·
+ * [moved] = 표마다 옮긴 줄의 수 · [dropped] = 단위의 갈래마다 지운 수
+ */
+data class AccountMergeResult(val visitorId: Long, val adopted: Boolean, val moved: Map<String, Int>, val dropped: Map<String, DroppedUnits>)
+
 /** 브라우저가 낸 답 — attemptId 는 브라우저가 시도마다 만든 고유 번호(같은 번호의 제출은 한 줄) */
 data class AnswerSubmission(
     val attemptId: UUID,
@@ -366,7 +395,8 @@ sealed interface StudyWrite {
 
 /**
  * 방문자 · 시도 · 채점 · 읽음 표시의 저장소. DB 오류는 예외(스프링의 DataAccessException)로 던진다 — "없음"과 "확인 불가"를 가른다.
- * 시도와 채점 · 읽음 표시는 덧붙이기만 한다(어느 줄도 고치지 않는다 — 지워지는 것은 방문자의 삭제에 딸려서뿐).
+ * 시도와 채점 · 읽음 표시는 덧붙이기만 한다(어느 줄도 고치지 않는다 — 지워지는 것은 방문자의 삭제에 딸려서뿐). 예외는 로그인의 합치기([mergeIntoAccount]) 하나다:
+ * 기록 줄의 주인만 바꾸고, 두 쪽에 다 있는 단계 학습 단위의 오래된 쪽을 지운다.
  * 학습 흐름의 확정 전 시도(`study_attempt` 에 있고 채점이 없는 시도 — S3b 고침 1 의 3)와 채점 없는 복습 시도(`review_attempt` 에 있고 채점이 없는 시도 — S4 고침 1 의 3)는
  * 시도를 읽는 모든 길(상태 · 복습 · 다시 보기 · 끝냄 · 히스토리)에서 빠진다.
  * 세는 길(하루 상한 · 지울 수)과 시도 하나의 조회([findAttempt] · [recordGrade])는 그대로 본다. 학습 흐름(`round = 'learn'`)의 시도는 [AttemptSummary.assisted] 를 싣는다.
@@ -374,7 +404,23 @@ sealed interface StudyWrite {
 interface ProgressRecords {
     /** 표 만들기 — 여러 번 · 두 자리가 동시에 돌아도 안전하다 */
     fun createSchema()
+    /** 익명 토큰의 방문자 — 계정의 기록 주인은 어떤 토큰으로도 찾아지지 않는다 */
     fun findVisitor(tokenHash: String): Visitor?
+    /** [now] 에 만료되지 않은 세션과 그 계정의 기록 주인 — 세션과 기록 주인의 계정이 다르면 null */
+    fun findSessionVisitor(tokenHash: String, now: Instant): SessionVisitor?
+    /** 세션의 만료를 [expiresAt] 으로 늘린다 — 지금 만료가 [onlyIfBefore] 보다 앞일 때만(함께 온 요청 가운데 하나만 쓴다). 늘린 줄의 수 */
+    fun extendSession(tokenHash: String, expiresAt: Instant, onlyIfBefore: Instant): Int
+    /** 세션 하나를 지운다(로그아웃) — 지웠으면 참 */
+    fun deleteSession(tokenHash: String): Boolean
+    /** [now] 전에 만료된 세션들을 지운다 — 지운 수 */
+    fun deleteExpiredSessions(now: Instant): Int
+    /**
+     * 로그인 — 한 트랜잭션에서 계정을 만들거나 고치고, 브라우저의 익명 기록을 계정의 기록 주인 하나로 합치고, 세션을 넣는다.
+     * 두 쪽에 다 있는 단계 학습 단위는 더 최근에 쓴 쪽만 남는다(같으면 계정 쪽). 실패하면 아무것도 바뀌지 않고 예외
+     */
+    fun mergeIntoAccount(login: AccountLogin): AccountMergeResult
+    /** 그 계정의 기록 주인을 지운다 — 기록과 그 계정의 세션 모두가 함께 지워지고 계정 줄은 남는다. 지운 시도의 수 */
+    fun deleteAccountRecords(accountId: Long): Int
     /**
      * 방문자 줄만 만든다 — 서비스는 부르지 않는다(첫 답은 [recordFirstAttempt] 가 방문자와 시도를 한 묶음으로 넣는다).
      * 방문자 줄만 따로 만들면 "첫 답에서만 발급 · 첫 답은 한 묶음"을 벗어난다. 테스트의 준비 단계가 쓴다.
@@ -419,16 +465,19 @@ interface ProgressRecords {
     /** [from, until) 사이에 낸 시도의 수 */
     fun countAttemptsBetween(visitorId: Long, from: Instant, until: Instant): Int
     fun countAttempts(visitorId: Long): Int
-    /** 방문자 줄과 그 시도 · 채점을 지운다 — 지운 시도의 수 */
+    /**
+     * 익명 방문자의 줄과 그 시도 · 채점을 지운다 — 지운 시도의 수. 지울 줄이 없으면(그 사이 지워졌거나 로그인이 계정의 기록으로 옮김) DataAccessException —
+     * 지우지 못한 것을 0건 지움으로 답하지 않는다
+     */
     fun deleteVisitor(visitorId: Long): Int
     /**
      * 첫 답(쿠키 없음 · 모르는 토큰) — 방문자 줄과 시도를 한 트랜잭션으로 넣는다(명세 15). 시도 번호가 이미 다른 방문자의 것이면
      * 아무것도 남기지 않고 null. DB 오류면 아무것도 남기지 않고 DataAccessException.
      */
     fun recordFirstAttempt(tokenHash: String, today: LocalDate, submission: AnswerSubmission, submittedAt: Instant): StoredAttempt?
-    /** 마지막 방문이 cutoff 보다 앞선(cutoff 당일은 남는다) 방문자를 [limit] 명까지 그 기록과 함께 지운다 — 지운 방문자의 수(명세 15: 묶음) */
+    /** 마지막 방문이 cutoff 보다 앞선(cutoff 당일은 남는다) 익명 방문자를 [limit] 명까지 그 기록과 함께 지운다 — 지운 방문자의 수(명세 15: 묶음). 계정의 기록 주인은 지우지 않는다 */
     fun deleteVisitorsLastVisitedBefore(cutoff: LocalDate, limit: Int): Int
-    /** 마지막 방문이 cutoff 보다 앞선 방문자의 수 — 보관 삭제가 총량 상한에서 멈췄을 때 남은 수 */
+    /** 마지막 방문이 cutoff 보다 앞선 익명 방문자의 수 — 보관 삭제가 총량 상한에서 멈췄을 때 남은 수 */
     fun countVisitorsLastVisitedBefore(cutoff: LocalDate): Int
     /**
      * 읽음 표시를 덧붙인다 — 한 트랜잭션 안에서 방문자 줄을 잠그고(같은 방문자의 쓰기가 한 줄로 선다) 그 주제의 가장 나중의 상태(표시 번호의 차례)가

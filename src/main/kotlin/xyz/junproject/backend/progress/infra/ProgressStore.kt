@@ -7,9 +7,12 @@ import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.RowMapper
 import xyz.junproject.backend.progress.domain.Grade
+import xyz.junproject.backend.progress.usecase.AccountLogin
+import xyz.junproject.backend.progress.usecase.AccountMergeResult
 import xyz.junproject.backend.progress.usecase.AnswerSubmission
 import xyz.junproject.backend.progress.usecase.AttemptSummary
 import xyz.junproject.backend.progress.usecase.ContrastVerdict
+import xyz.junproject.backend.progress.usecase.DroppedUnits
 import xyz.junproject.backend.progress.usecase.GradedQuestionAttempts
 import xyz.junproject.backend.progress.usecase.OpinionSource
 import xyz.junproject.backend.progress.usecase.ProgressRecords
@@ -21,6 +24,7 @@ import xyz.junproject.backend.progress.usecase.NewReviewAttempt
 import xyz.junproject.backend.progress.usecase.ReviewAttemptRecord
 import xyz.junproject.backend.progress.usecase.ReviewQuestionKey
 import xyz.junproject.backend.progress.usecase.ReviewRecords
+import xyz.junproject.backend.progress.usecase.SessionVisitor
 import xyz.junproject.backend.progress.usecase.StoredAttempt
 import xyz.junproject.backend.progress.usecase.ElementCheckSource
 import xyz.junproject.backend.progress.usecase.NewStudyAttempt
@@ -51,12 +55,17 @@ import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.UUID
 
+/** 계정의 트랜잭션(합치기 · 기록 지우기)이 지나는 자리 — 테스트가 그 자리에서 멈추거나 실패시킨다(기록 지우기는 [AFTER_FIRST_LOCK] 만 지난다) */
+enum class AccountTransactionStage { AFTER_FIRST_LOCK, AFTER_VISITORS_LOCKED, AFTER_ATTEMPTS_LOCKED, BEFORE_COMMIT }
+
 /**
- * PostgreSQL 저장소 — 표 study_visitor · quiz_attempt · quiz_grade · reading_mark · quiz_opinion · study_prediction · study_contrast · 인출(S3b)의 표 · review_attempt · topic_report(실습의 표 practice_submission · practice_baseline 도 여기서 만든다 — 쓰는 쪽은 PracticeStore).
+ * PostgreSQL 저장소 — 표 study_visitor · quiz_attempt · quiz_grade · reading_mark · quiz_opinion · study_prediction · study_contrast · 인출(S3b)의 표 · review_attempt · topic_report · 계정의 account · account_session(실습의 표 practice_submission · practice_baseline 도 여기서 만든다 — 쓰는 쪽은 PracticeStore).
  * 표는 처음 닿을 때 만든다(만들기에 성공하기 전까지는 호출마다 다시 시도한다) — 뜬 직후의 미리 만들기는 설정이 부른다.
  * DB 에 닿지 못하면([couldNotConnect]) [unavailablePause] 동안은 DB 에 닿아 보지 않고 곧바로 실패한다(명세 15 · 16) — 요청마다 풀 대기(2초)를 치르지 않게.
  * 풀이 바닥나 기다리다 넘은 것 · SQL 오류는 그 요청만 실패한다(쉼을 걸지 않는다). 쉼은 흐른 시간([nanoTime])으로 잰다.
  * 시도 · 채점은 덧붙이기만 한다: 같은 번호는 `ON CONFLICT DO NOTHING` 뒤 다시 읽는다(고치지 않는다). 읽음 표시도 덧붙이기만 한다.
+ * 예외는 로그인의 합치기([mergeIntoAccount])다 — 기록 줄의 주인(visitor_id)을 바꾸고 겹친 단계 학습 단위의 오래된 쪽을 지운다.
+ * 계정 줄과 방문자 줄을 함께 잠그는 트랜잭션(합치기 · [deleteAccountRecords])은 계정 줄 → 방문자 줄(번호 차례) → 시도 줄(번호 차례)로 잠근다(교착 방지).
  */
 class ProgressStore(
     private val jdbc: JdbcTemplate,
@@ -64,8 +73,10 @@ class ProgressStore(
     private val unavailablePause: Duration = Duration.ofSeconds(5),
     /** 쉼을 재는 흐른 시간(나노초, System.nanoTime 꼴 — 명세 16). 벽시계가 뒤로 가도 쉼이 길어지지 않는다 */
     private val nanoTime: () -> Long = System::nanoTime,
+    private val mergeHook: (AccountTransactionStage) -> Unit = {},
+    private val deleteHook: (AccountTransactionStage) -> Unit = {},
 ) : ProgressRecords {
-    private companion object {
+    internal companion object {
         /** 표 만들기를 줄 세우는 잠금 번호 — 두 자리가 동시에 `CREATE ... IF NOT EXISTS` 를 돌리면 카탈로그 키 충돌로 한쪽이 깨진다(실측) */
         const val SCHEMA_LOCK = 7_310_250_001L
         /** 보관 삭제를 줄 세우는 잠금 번호 — 두 자리가 같은 줄들을 지우며 서로 기다리다 교착하지 않게 */
@@ -81,7 +92,7 @@ class ProgressStore(
                 created_at    TIMESTAMPTZ NOT NULL
             )
             """,
-            "COMMENT ON COLUMN study_visitor.account_id IS '로그인 계정의 자리 — 지금은 늘 비어 있다'",
+            "COMMENT ON COLUMN study_visitor.account_id IS '계정의 기록 주인 — token_hash 는 account:<계정 id> 이고 토큰으로 찾지 않는다'",
             "CREATE INDEX IF NOT EXISTS study_visitor_last_visit_on ON study_visitor (last_visit_on)",
             """
             CREATE TABLE IF NOT EXISTS quiz_attempt (
@@ -262,7 +273,139 @@ class ProgressStore(
                 UNIQUE (visitor_id, topic_path, kind, version)
             )
             """,
+            // 계정 — GitHub 의 숫자 id 가 열쇠(login 은 바뀐다 — 표시용이고 꼴이 틀리면 NULL)
+            """
+            CREATE TABLE IF NOT EXISTS account (
+                id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                github_id     BIGINT NOT NULL UNIQUE,
+                github_login  TEXT,
+                created_at    TIMESTAMPTZ NOT NULL,
+                last_login_at TIMESTAMPTZ NOT NULL
+            )
+            """,
+            // 세션 — 토큰의 해시만 둔다. visitor_id = 그 계정의 기록 주인 — 지워지면(내 기록 지우기) 세션도 함께 지워져 모든 기기에서 로그아웃된다
+            """
+            CREATE TABLE IF NOT EXISTS account_session (
+                token_hash TEXT PRIMARY KEY,
+                account_id BIGINT NOT NULL REFERENCES account (id) ON DELETE CASCADE,
+                visitor_id BIGINT NOT NULL REFERENCES study_visitor (id) ON DELETE CASCADE,
+                created_at TIMESTAMPTZ NOT NULL,
+                expires_at TIMESTAMPTZ NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS account_session_visitor ON account_session (visitor_id)",
+            "CREATE INDEX IF NOT EXISTS account_session_expires ON account_session (expires_at)",
         )
+
+        /**
+         * 합치기가 옮기는 기록 표 — [SCHEMA] 에서 `visitor_id … REFERENCES study_visitor` 를 가진 표 가운데 account_session 을 뺀 전부.
+         * 방문자에 매인 표를 더하면 여기에도 더한다: 빠진 표의 줄은 합치기가 브라우저의 방문자 줄을 지울 때 함께 사라진다
+         */
+        val RECORD_TABLES = listOf("quiz_attempt", "reading_mark", "study_prediction", "study_contrast", "study_hint", "study_connection", "topic_report")
+
+        /** 계정의 기록 주인의 token_hash — `:` 가 들어 있어 어떤 토큰의 해시(16진수)와도 같지 않다 · UNIQUE 가 계정마다 하나로 지킨다 */
+        fun accountTokenHash(accountId: Long): String = "account:$accountId"
+
+        /**
+         * 두 기록을 합칠 때 한쪽만 남기는 단계 학습의 단위. [rows] = 단위에 든 줄(visitor_id · 열쇠 칸 · 쓴 시각 written_at) · [keyColumns] = 열쇠 칸과 그 형 ·
+         * [deletions] = 진 쪽의 줄을 지우는 자리(`DELETE FROM` 뒤 — 방문자와 열쇠의 조건이 이어 붙는다).
+         * 단위의 열쇠는 그 표의 UNIQUE 를 덮는다 — 그래서 남은 줄을 옮길 때 키가 겹치지 않는다
+         */
+        enum class StudyUnit(val word: String, val keyColumns: List<Pair<String, String>>, val rows: String, val deletions: List<String>) {
+            SECTION("section", listOf("topic_path" to "text", "section_id" to "text"),
+                "SELECT visitor_id, topic_path, section_id, submitted_at AS written_at FROM study_prediction " +
+                    "UNION ALL SELECT visitor_id, topic_path, section_id, submitted_at FROM study_contrast",
+                listOf("study_prediction WHERE", "study_contrast WHERE")),
+            /**
+             * 힌트와 학습 흐름의 시도 — 시도를 지우면 그 채점 · 의견 · 요소 확인도 딸려 지워진다. 위키 · 복습의 시도는 들지 않는다.
+             * RETRY 에서의 포기는 새 시도 없이 학습자의 0번 요소 확인 한 줄로만 남으므로 그 줄의 시각도 쓴 시각이다(Claude 의 제안은 학습자의 행동이 아니라 들지 않는다)
+             */
+            QUESTION("question", listOf("topic_path" to "text", "question_number" to "int4"),
+                "SELECT visitor_id, topic_path, question_number, opened_at AS written_at FROM study_hint " +
+                    "UNION ALL SELECT a.visitor_id, a.topic_path, a.question_number, GREATEST(a.submitted_at, g.graded_at) FROM quiz_attempt a " +
+                    "JOIN study_attempt s ON s.attempt_id = a.attempt_id AND s.round = 'learn' LEFT JOIN quiz_grade g ON g.attempt_id = a.attempt_id " +
+                    "UNION ALL SELECT a.visitor_id, a.topic_path, a.question_number, c.created_at FROM study_element_check c " +
+                    "JOIN study_attempt s ON s.attempt_id = c.attempt_id AND s.round = 'learn' JOIN quiz_attempt a ON a.attempt_id = c.attempt_id " +
+                    "WHERE c.source = 'learner' AND c.element_no = 0",
+                listOf("study_hint WHERE",
+                    "quiz_attempt WHERE EXISTS (SELECT 1 FROM study_attempt s WHERE s.attempt_id = quiz_attempt.attempt_id AND s.round = 'learn') AND")),
+            CONNECTION("connection", listOf("topic_path" to "text"),
+                "SELECT visitor_id, topic_path, submitted_at AS written_at FROM study_connection", listOf("study_connection WHERE")),
+            REPORT("report", listOf("topic_path" to "text", "kind" to "text", "version" to "text"),
+                "SELECT visitor_id, topic_path, kind, version, created_at AS written_at FROM topic_report", listOf("topic_report WHERE")),
+        }
+
+        /**
+         * 지워질 수 있는 학습 흐름의 시도를 번호의 차례로 잠근다 — 두 쪽에 다 학습 흐름의 줄이 있는 주제의 것. 채점 · 의견은 방문자 줄을 잠그지 않고 시도에만 매여
+         * 들어오므로, 쓴 시각을 읽기 **전에** 잠가야 "성공이라고 답한 뒤 지워지는" 줄이 없다(먼저 커밋한 것은 판정에 들고, 뒤에 온 것은 합치기의 끝을 기다린다)
+         */
+        fun lockOverlappingAttempts(connection: Connection, source: Long, target: Long) {
+            connection.prepareStatement(
+                "SELECT a.attempt_id FROM quiz_attempt a JOIN study_attempt s ON s.attempt_id = a.attempt_id AND s.round = 'learn' " +
+                    "WHERE a.visitor_id IN (?, ?) AND a.topic_path IN (SELECT topic_path FROM (${StudyUnit.QUESTION.rows}) unit_row " +
+                    "WHERE visitor_id IN (?, ?) GROUP BY topic_path HAVING count(DISTINCT visitor_id) = 2) ORDER BY a.attempt_id FOR UPDATE OF a",
+            ).use { statement ->
+                listOf(source, target, source, target).forEachIndexed { index, visitorId -> statement.setLong(index + 1, visitorId) }
+                statement.executeQuery().close()
+            }
+        }
+
+        /** 두 쪽에 다 있는 [unit] 마다 더 최근에 쓴 쪽만 남긴다(같으면 [target]) — 진 쪽의 줄을 지우고 지운 단위의 수를 돌려준다 */
+        fun dropOlderUnits(connection: Connection, unit: StudyUnit, source: Long, target: Long): DroppedUnits {
+            val keys = unit.keyColumns.joinToString(", ") { (column, _) -> column }
+            val (sourceWins, targetWins) = connection.prepareStatement(
+                "SELECT $keys, max(written_at) FILTER (WHERE visitor_id = ?) > max(written_at) FILTER (WHERE visitor_id = ?) AS source_wins " +
+                    "FROM (${unit.rows}) unit_row WHERE visitor_id IN (?, ?) GROUP BY $keys HAVING count(DISTINCT visitor_id) = 2",
+            ).use { statement ->
+                listOf(source, target, source, target).forEachIndexed { index, visitorId -> statement.setLong(index + 1, visitorId) }
+                statement.executeQuery().use { result ->
+                    buildList {
+                        while (result.next()) add(unit.keyColumns.indices.map { result.getObject(it + 1) } to result.getBoolean("source_wins"))
+                    }
+                }
+            }.partition { (_, wins) -> wins }
+            deleteUnits(connection, unit, target, sourceWins.map { it.first })
+            deleteUnits(connection, unit, source, targetWins.map { it.first })
+            return DroppedUnits(source = targetWins.size, target = sourceWins.size)
+        }
+
+        private fun deleteUnits(connection: Connection, unit: StudyUnit, visitorId: Long, unitKeys: List<List<Any>>) {
+            if (unitKeys.isEmpty()) return
+            val columns = unit.keyColumns.joinToString(", ") { (column, _) -> column }
+            val arrays = unit.keyColumns.joinToString(", ") { (_, type) -> "?::$type[]" }
+            unit.deletions.forEach { deletion ->
+                connection.prepareStatement("DELETE FROM $deletion visitor_id = ? AND ($columns) IN (SELECT * FROM unnest($arrays))").use { statement ->
+                    statement.setLong(1, visitorId)
+                    unit.keyColumns.forEachIndexed { index, (_, type) ->
+                        statement.setArray(index + 2, connection.createArrayOf(type, unitKeys.map { it[index] }.toTypedArray()))
+                    }
+                    statement.executeUpdate()
+                }
+            }
+        }
+
+        /** 계정 줄을 만들거나 login · 마지막 로그인을 새로 적는다 — 이 문장이 계정 줄을 잠근다(같은 계정의 로그인은 여기서 한 줄로 선다) */
+        fun upsertAccount(connection: Connection, login: AccountLogin): Long =
+            connection.prepareStatement(
+                "INSERT INTO account (github_id, github_login, created_at, last_login_at) VALUES (?, ?, ?, ?) ON CONFLICT (github_id) DO UPDATE " +
+                    "SET github_login = EXCLUDED.github_login, last_login_at = EXCLUDED.last_login_at RETURNING id",
+            ).use { statement ->
+                statement.setLong(1, login.githubId)
+                statement.setString(2, login.githubLogin)
+                statement.setObject(3, timestamp(login.now))
+                statement.setObject(4, timestamp(login.now))
+                statement.executeQuery().use { result -> result.next(); result.getLong(1) }
+            }
+
+        /** 계정의 기록 주인과 (있으면) 익명 토큰의 방문자를 번호의 차례로 잠근다 — token_hash 마다의 번호. 기다리는 사이 지워졌거나 계정으로 간 줄은 빠진다 */
+        fun lockAccountVisitors(connection: Connection, accountHash: String, anonymousHash: String?): Map<String, Long> =
+            connection.prepareStatement(
+                "SELECT id, token_hash FROM study_visitor WHERE token_hash = ? OR (token_hash = ? AND account_id IS NULL) ORDER BY id FOR UPDATE",
+            ).use { statement ->
+                statement.setString(1, accountHash)
+                statement.setString(2, anonymousHash)
+                statement.executeQuery().use { result -> buildMap { while (result.next()) put(result.getString("token_hash"), result.getLong("id")) } }
+            }
 
         /** 보고 한 줄 — 같은 키가 있으면 아무것도 하지 않는다(처음 줄이 그대로). 넣은 줄의 수 */
         fun insertReport(connection: Connection, visitorId: Long, report: TopicReport): Int =
@@ -537,7 +680,10 @@ class ProgressStore(
         )
 
         /** 넣기 하나(한 줄) — 자리 값을 차례로 */
-        fun insert(connection: Connection, sql: String, vararg values: Any?): Int =
+        fun insert(connection: Connection, sql: String, vararg values: Any?): Int = write(connection, sql, *values)
+
+        /** 쓰는 문장 하나 — 자리 값을 차례로. 닿은 줄의 수 */
+        fun write(connection: Connection, sql: String, vararg values: Any?): Int =
             connection.prepareStatement(sql).use { statement ->
                 values.forEachIndexed { index, value -> statement.setObject(index + 1, if (value is Instant) timestamp(value) else value) }
                 statement.executeUpdate()
@@ -623,6 +769,14 @@ class ProgressStore(
                 statement.setObject(4, timestamp(markedAt))
                 statement.executeQuery().use { result -> result.next(); result.getObject(1, OffsetDateTime::class.java).toInstant() }
             }
+
+        /**
+         * 방문자 줄을 지우고 그 시도의 수를 낸다 — 자리: 번호 · 계정의 기록 주인인가. 지운 줄이 없으면 결과도 없다(시도가 0 인 방문자를 지운 것과 가른다).
+         * 기다리는 사이 로그인이 그 줄을 계정의 기록 주인으로 바꿨으면 둘째 자리가 맞지 않아 지우지 않는다
+         */
+        const val DELETE_VISITOR = """
+            WITH removed AS (DELETE FROM study_visitor WHERE id = ? AND (account_id IS NOT NULL) = ? RETURNING id)
+            SELECT (SELECT count(*) FROM quiz_attempt WHERE visitor_id = removed.id) FROM removed"""
 
         const val INSERT_VISITOR = "INSERT INTO study_visitor (token_hash, last_visit_on, created_at) VALUES (?, ?, ?) RETURNING id"
 
@@ -838,7 +992,98 @@ class ProgressStore(
     override fun createSchema() = guarded { createTables() }
 
     override fun findVisitor(tokenHash: String): Visitor? =
-        reach { database -> database.query("SELECT id, last_visit_on FROM study_visitor WHERE token_hash = ?", visitorRow, tokenHash).singleOrNull() }
+        reach { database -> database.query("SELECT id, last_visit_on FROM study_visitor WHERE token_hash = ? AND account_id IS NULL", visitorRow, tokenHash).singleOrNull() }
+
+    /** 세션과 기록 주인의 계정이 같은지 SQL 이 함께 본다 */
+    override fun findSessionVisitor(tokenHash: String, now: Instant): SessionVisitor? =
+        reach { database -> database.query(
+            """
+            SELECT v.id, v.last_visit_on, a.id AS account_id, a.github_id, a.github_login, s.expires_at
+            FROM account_session s
+            JOIN account a       ON a.id = s.account_id
+            JOIN study_visitor v ON v.id = s.visitor_id AND v.account_id = s.account_id
+            WHERE s.token_hash = ? AND s.expires_at > ?
+            """.trimIndent(),
+            { row, number -> SessionVisitor(visitorRow.mapRow(row, number), row.getLong("account_id"), row.getLong("github_id"), row.getString("github_login"),
+                row.getObject("expires_at", OffsetDateTime::class.java).toInstant()) },
+            tokenHash, timestamp(now)).singleOrNull() }
+
+    override fun extendSession(tokenHash: String, expiresAt: Instant, onlyIfBefore: Instant): Int =
+        reach { database -> database.update("UPDATE account_session SET expires_at = ? WHERE token_hash = ? AND expires_at < ?",
+            timestamp(expiresAt), tokenHash, timestamp(onlyIfBefore)) }
+
+    override fun deleteSession(tokenHash: String): Boolean =
+        reach { database -> database.update("DELETE FROM account_session WHERE token_hash = ?", tokenHash) > 0 }
+
+    override fun deleteExpiredSessions(now: Instant): Int =
+        reach { database -> database.update("DELETE FROM account_session WHERE expires_at < ?", timestamp(now)) }
+
+    /**
+     * 잠금의 차례: 계정 줄 → 방문자 줄(번호 차례) → 겹친 주제의 학습 시도 줄(번호 차례). 기다림은 3초 · 문장은 5초에서 끊는다 — 부르는 쪽의 기한을 넘기지 않게.
+     * 계정의 기록 주인이 없으면 브라우저의 방문자 줄이 그대로 기록 주인이 되고(옛 익명 토큰은 더는 닿지 않는다), 있으면 줄을 옮긴 뒤 브라우저의 방문자 줄을 지운다
+     */
+    override fun mergeIntoAccount(login: AccountLogin): AccountMergeResult =
+        reach { database ->
+            inTransaction(database) { connection ->
+                connection.createStatement().use { statement ->
+                    statement.execute("SET LOCAL lock_timeout = '3s'")
+                    statement.execute("SET LOCAL statement_timeout = '5s'")
+                }
+                val accountId = upsertAccount(connection, login)
+                mergeHook(AccountTransactionStage.AFTER_FIRST_LOCK)
+                val accountHash = accountTokenHash(accountId)
+                val locked = lockAccountVisitors(connection, accountHash, login.anonymousTokenHash)
+                mergeHook(AccountTransactionStage.AFTER_VISITORS_LOCKED)
+                val source = login.anonymousTokenHash?.let(locked::get)
+                val target = locked[accountHash]
+                val result = when {
+                    target != null && source != null -> moveRecords(connection, source, target)
+                    target != null -> AccountMergeResult(target, adopted = false, emptyMap(), emptyMap())
+                    source != null -> {
+                        write(connection, "UPDATE study_visitor SET account_id = ?, token_hash = ? WHERE id = ?", accountId, accountHash, source)
+                        AccountMergeResult(source, adopted = true, emptyMap(), emptyMap())
+                    }
+                    else -> {
+                        val created = insertVisitor(connection, accountHash, login.today, login.now)
+                        write(connection, "UPDATE study_visitor SET account_id = ? WHERE id = ?", accountId, created)
+                        AccountMergeResult(created, adopted = false, emptyMap(), emptyMap())
+                    }
+                }
+                write(connection, "UPDATE study_visitor SET last_visit_on = ? WHERE id = ?", login.today, result.visitorId)
+                login.previousSessionHash?.let { write(connection, "DELETE FROM account_session WHERE token_hash = ?", it) }
+                insert(connection, "INSERT INTO account_session (token_hash, account_id, visitor_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+                    login.sessionHash, accountId, result.visitorId, login.now, login.sessionExpiresAt)
+                mergeHook(AccountTransactionStage.BEFORE_COMMIT)
+                result
+            }
+        }
+
+    /** 두 쪽이 다 있을 때 — 겹친 단위의 오래된 쪽을 지우고, 남은 줄의 주인을 [target] 으로 바꾸고, 빈 [source] 를 지운다 */
+    private fun moveRecords(connection: Connection, source: Long, target: Long): AccountMergeResult {
+        lockOverlappingAttempts(connection, source, target)
+        mergeHook(AccountTransactionStage.AFTER_ATTEMPTS_LOCKED)
+        val dropped = StudyUnit.entries.associate { unit -> unit.word to dropOlderUnits(connection, unit, source, target) }
+        val moved = RECORD_TABLES.associateWith { table -> write(connection, "UPDATE $table SET visitor_id = ? WHERE visitor_id = ?", target, source) }
+        write(connection, "DELETE FROM study_visitor WHERE id = ?", source)
+        return AccountMergeResult(target, adopted = false, moved, dropped)
+    }
+
+    override fun deleteAccountRecords(accountId: Long): Int =
+        reach { database ->
+            inTransaction(database) { connection ->
+                connection.prepareStatement("SELECT id FROM account WHERE id = ? FOR UPDATE").use { statement ->
+                    statement.setLong(1, accountId)
+                    statement.executeQuery().close()
+                }
+                deleteHook(AccountTransactionStage.AFTER_FIRST_LOCK)
+                val visitorId = lockAccountVisitors(connection, accountTokenHash(accountId), null).values.singleOrNull() ?: return@inTransaction 0
+                connection.prepareStatement(DELETE_VISITOR.trimIndent()).use { statement ->
+                    statement.setLong(1, visitorId)
+                    statement.setBoolean(2, true)
+                    statement.executeQuery().use { result -> result.next(); result.getInt(1) }
+                }
+            }
+        }
 
     override fun createVisitor(tokenHash: String, today: LocalDate, now: Instant): Visitor =
         reach { database -> database.queryForObject(
@@ -946,14 +1191,9 @@ class ProgressStore(
     override fun countAttempts(visitorId: Long): Int =
         reach { database -> database.queryForObject("SELECT count(*) FROM quiz_attempt WHERE visitor_id = ?", Int::class.java, visitorId)!! }
 
-    /** 한 문장 — 바깥 SELECT 는 지우기 전의 스냅숏을 보므로 지운 방문자의 시도 수가 나온다(시도 · 채점 · 읽음 표시 · 예측 · 대조 · 보고는 ON DELETE CASCADE) */
+    /** 한 문장 — 바깥 SELECT 는 지우기 전의 스냅숏을 보므로 지운 방문자의 시도 수가 나온다(시도 · 채점 · 읽음 표시 · 예측 · 대조 · 보고는 ON DELETE CASCADE). 지운 줄이 없으면 queryForObject 가 던진다 */
     override fun deleteVisitor(visitorId: Long): Int =
-        reach { database -> database.queryForObject(
-            """
-            WITH removed AS (DELETE FROM study_visitor WHERE id = ? RETURNING id)
-            SELECT count(*) FROM quiz_attempt WHERE visitor_id IN (SELECT id FROM removed)
-            """.trimIndent(),
-            Int::class.java, visitorId)!! }
+        reach { database -> database.queryForObject(DELETE_VISITOR.trimIndent(), Int::class.java, visitorId, false)!! }
 
     /**
      * 첫 답 — 방문자 줄과 시도를 한 트랜잭션으로(명세 15). 시도 번호가 남의 것이면(동시에 넣는 중인 남의 줄은 그 끝을 기다린다)
@@ -971,14 +1211,18 @@ class ProgressStore(
         }
 
     override fun countVisitorsLastVisitedBefore(cutoff: LocalDate): Int =
-        reach { database -> database.queryForObject("SELECT count(*) FROM study_visitor WHERE last_visit_on < ?", Int::class.java, cutoff)!! }
+        reach { database -> database.queryForObject("SELECT count(*) FROM study_visitor WHERE last_visit_on < ? AND account_id IS NULL", Int::class.java, cutoff)!! }
 
-    /** 한 묶음([limit] 명)만 지운다. 두 자리가 함께 돌려도 잠금으로 한 줄로 선다 — 뒤에 선 쪽은 남은 것만 지우므로 결과가 같다 */
+    /**
+     * 한 묶음([limit] 명)만 지운다. 두 자리가 함께 돌려도 잠금으로 한 줄로 선다 — 뒤에 선 쪽은 남은 것만 지우므로 결과가 같다.
+     * account_id 조건은 바깥 문장에도 건다 — 고른 뒤 로그인이 그 줄을 계정의 기록 주인으로 바꾸면 안쪽 조건은 다시 보지 않고 바깥 조건만 새 줄로 다시 본다
+     */
     override fun deleteVisitorsLastVisitedBefore(cutoff: LocalDate, limit: Int): Int =
         reach { database ->
             underLock(database, PURGE_LOCK) { connection ->
                 connection.prepareStatement(
-                    "DELETE FROM study_visitor WHERE id IN (SELECT id FROM study_visitor WHERE last_visit_on < ? ORDER BY id LIMIT ?)",
+                    "DELETE FROM study_visitor WHERE id IN (SELECT id FROM study_visitor WHERE last_visit_on < ? AND account_id IS NULL ORDER BY id LIMIT ?) " +
+                        "AND account_id IS NULL",
                 ).use { statement ->
                     statement.setObject(1, cutoff)
                     statement.setInt(2, limit)
