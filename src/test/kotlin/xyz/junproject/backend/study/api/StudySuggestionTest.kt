@@ -26,7 +26,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * 채점 제안 `POST /api/study/suggestions {attempt_id}` — 명세 "조각 3b 의 계약" backend 2 · 4 와 "고침 1"의 5 · 11 · 12 · 13 · 18.
- * - CONFIRM 에서만 · 시도마다 Claude 를 한 번(실패도 저장 — 다시 부르면 저장된 결과 `manual: true`) · 진행 중이면 409 `in_progress` ·
+ * - CONFIRM 에서만 · 시도마다 Claude 를 한 번(실패도 저장 — 다시 부르면 저장된 결과 `manual: true` · 자리가 찬 `busy` 만 저장하지 않는다) · 진행 중이면 409 `in_progress` ·
  *   확정 뒤에 도착한 제안은 저장하되 응답 · 화면에 쓰지 않는다 · 제안만으로는 채점하지 않는다.
  * - Claude 의 출력 꼴(측정 판 B): 요소마다 한 줄 `<번호>. 있음 | "<구절>"` 또는 `<번호>. 없음 | -`.
  * - 근거 구절: 학습자 답의 원문과 유니코드 공백을 모두 지우고 NFC 로 맞춘 부분 문자열(대소문자 구별) · 공백을 뺀 2 ~ 40 코드 포인트 ·
@@ -87,7 +87,8 @@ class StudySuggestionTest {
 
     @Test
     fun `Claude 가 실패하면 manual 이고 실패도 저장되어 다시 불러도 Claude 를 부르지 않는다`() {
-        listOf(EscalateRefusal.BUSY to 429, EscalateRefusal.LIMIT_REACHED to 429, EscalateRefusal.TIMEOUT to 503, EscalateRefusal.UNAVAILABLE to 503)
+        listOf(EscalateRefusal.LIMIT_REACHED to 429, EscalateRefusal.DISABLED to 503, EscalateRefusal.TIMEOUT to 503, EscalateRefusal.UNAVAILABLE to 503,
+            EscalateRefusal.REJECTED to 503)
             .forEach { (refusal, status) ->
                 val (cookie, attemptId) = answered()
                 val before = bed.grader.calls.get()
@@ -103,6 +104,24 @@ class StudySuggestionTest {
                 assertEquals("CORRECT", bed.questionOf(bed.data(bed.confirm(attemptId, listOf(true, true, true), cookie)), ALPHA.order, "Q1")["grade"],
                     "($refusal) 실패 뒤에 학습자가 직접 확정하지 못했다")
             }
+    }
+
+    @Test
+    fun `Claude 의 자리가 차 busy 면 표지 줄 없는 429 manual 이고 다시 부르면 Claude 를 다시 불러 제안을 받는다`() {
+        val (cookie, attemptId) = answered()
+        bed.grader.answer = { EscalateResult.Refused(EscalateRefusal.BUSY) }
+        val busy = bed.suggest(attemptId, cookie)
+        assertEquals(429, busy.status, bed.text(busy))
+        assertEquals("busy", bed.errorCode(busy))
+        assertEquals(true, errorManual(busy))
+        assertFalse(bed.questionOf(bed.data(bed.retrieveTopic(cookie)), ALPHA.order, "Q1").containsKey("suggestion"), "busy 가 실패로 저장되었다(표지 줄)")
+        assertEquals(listOf(attemptId), bed.gradingClaim.released, "busy 뒤 점유를 풀지 않았다")
+
+        claudeSays("1. 있음 | \"둘로 나눠 지키고\"", "2. 없음 | -", "3. 없음 | -")
+        val again = bed.suggest(attemptId, cookie)
+        assertEquals(200, again.status, "자리가 난 뒤 다시 부르지 못했다: ${bed.text(again)}")
+        assertEquals(listOf(true to "둘로 나눠 지키고", false to null, false to null), suggested(again))
+        assertEquals(2, bed.grader.calls.get())
     }
 
     @Test

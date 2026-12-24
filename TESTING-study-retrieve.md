@@ -49,7 +49,7 @@
   - RETRY 에서 → DONE(새 줄 없음).
   - CONFIRM 에서 → 409 `not_current`.
 - `POST /api/study/suggestions {attempt_id}` — CONFIRM 의 자기 시도만 받는다. 아니면 Claude 를 부르지 않고 409(없는 시도 · 남의 시도 포함 · 남의 시도는 404 도 받는다). 진행 중이면 409 `in_progress`. 다시 부르면 저장된 결과를 200 으로 돌려준다(실패였으면 `suggestion.manual = true`). 실패하면:
-  - 상태: 429(방문자 한도 · busy · 러너 한도) 또는 503(시간 초과 · 못 씀 · 거절 · 꼴 실패).
+  - 상태: 429(방문자 한도 · busy · 러너 한도) 또는 503(시간 초과 · 못 씀 · 거절 · 꼴 실패). busy 는 저장하지 않고 점유를 푼다(다시 부르면 Claude 를 다시 부른다).
   - 몸: `error.code`(구현이 정한다) · `error.manual: true`.
   - 꼴 실패(요소 수 · 줄의 꼴)는 200 + `suggestion.manual` 이어도 받는다.
 - `POST /api/study/confirmations {attempt_id, elements: [bool…]}` — 요소 수가 다르면 422 · CONFIRM 이 아니면 409 `not_current` · 같은 시도의 두 번째 확정은 처음 채점에 `already: true` 를 붙인다. 판: 그 시도의 `study_sha` 판의 요소를 쓴다. 그 판을 못 읽으면 지금 판의 요소 수가 같을 때만 쓰고, 아니면 409 `content_changed`. 채점 = 모두 있음 → CORRECT · 하나 이상 → PARTIAL · 없음 → WRONG. 첫 시도가 CORRECT 가 아니면 RETRY, 둘째 시도면 DONE.

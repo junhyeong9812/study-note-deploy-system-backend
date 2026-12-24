@@ -1021,7 +1021,7 @@ class StudyService(
      * 채점 제안(고침 1 의 11 · 13 · 고침 3 의 3 · 4) — 차례: 잠금 아래에서 계산한 상태가 그 시도의 CONFIRM 일 때만(아니면 Claude · 한도를 쓰지 않고 409) →
      * 저장된 제안이 있으면 그것(실패였으면 manual · 부르지 않는다) → 러너가 설정되어 있을 때만(아니면 한도를 쓰지 않고 503 manual) →
      * 점유(`GradingClaimPort` — 남이 쥐면 409 in_progress · 장애면 503 unavailable) → 점유 뒤 잠금 아래에서 다시(이미 확정 · 저장이면 한도 · Claude 없이) →
-     * 방문자 한도(점유를 쥔 쪽만 — 걸리면 실패로 저장하고 429 · 장애면 저장 없이 503) → Claude(잠금 없이 · 기한 60초) → 저장.
+     * 방문자 한도(점유를 쥔 쪽만 — 걸리면 실패로 저장하고 429 · 장애면 저장 없이 503) → Claude(잠금 없이 · 기한 60초) → 저장(자리가 찬 `busy` 는 저장 없이 429).
      * 표지 줄은 요소 줄이 이미 있으면 넣지 않는다. 확정 뒤에 도착한 제안은 저장만 한다(화면의 상태가 CONFIRM 이 아니어서 싣지 않는다)
      */
     fun suggest(requestId: String, presentedToken: String?, attemptIdValue: String?): StudyOutcome<StudyTopicState> {
@@ -1094,7 +1094,7 @@ class StudyService(
     /**
      * 채점 제안의 뒤쪽 — 학습 흐름의 제안과 복습의 제안(S4)이 함께 쓴다. 차례: 러너가 설정됨(아니면 한도를 쓰지 않고 503 manual) → 점유(남이 쥐면 409 in_progress ·
      * 장애면 503 unavailable) → 점유 뒤 잠금 아래에서 다시([recheck] — null 이 아니면 그 결과로 끝) → 방문자 한도(걸리면 실패로 저장하고 429 · 장애면 저장 없이 503) →
-     * Claude([prompt] · 잠금 없이 · 기한 60초) → [store](요소 줄 또는 표지 줄) → [respond]. 점유 뒤 제안 줄을 남기지 못하고 끝나는 길은 점유를 푼다(고침 4 의 3)
+     * Claude([prompt] · 잠금 없이 · 기한 60초 · 자리가 찬 `busy` 는 저장 없이 429 — 다시 부를 수 있다) → [store](요소 줄 또는 표지 줄) → [respond]. 점유 뒤 제안 줄을 남기지 못하고 끝나는 길은 점유를 푼다(고침 4 의 3)
      */
     private fun <R, T> suggestionTail(requestId: String, action: String, subject: String, visitorId: Long, attemptId: UUID, learnerAnswer: String,
                                       count: Int, prompt: String, recheck: () -> StudyOutcome<T>?, store: (List<StudyElementCheck>) -> R,
@@ -1162,9 +1162,15 @@ class StudyService(
             }
             is EscalateResult.Refused -> {
                 val tooMany = result.reason == EscalateRefusal.BUSY || result.reason == EscalateRefusal.LIMIT_REACHED
-                failure = StudyOutcome.Manual(result.reason.name.lowercase(), tooMany)
-                rows = marker()
+                val refused = StudyOutcome.Manual(result.reason.name.lowercase(), tooMany)
                 requestLog.log(requestId, "study $action refused(${result.reason.name.lowercase()}) $subject", "warning")
+                // 실행 자리를 다른 물음이 쓰는 중 — 곧 풀린다. 저장하면 그 시도는 제안을 영영 받지 못하므로 점유만 푼다(쓴 방문자 한도는 되돌리지 않는다)
+                if (result.reason == EscalateRefusal.BUSY) {
+                    releaseClaim()
+                    return refused
+                }
+                failure = refused
+                rows = marker()
             }
         }
         val stored = try {
