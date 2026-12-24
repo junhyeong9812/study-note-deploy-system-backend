@@ -339,7 +339,7 @@ class RoadmapAnswer private constructor(val body: String, val topics: List<Strin
 
         /**
          * 모델의 답을 읽는 한 곳 — 추천을 받는 꼴(지금은 답의 마지막 줄 `[추천: 주제, 주제]`)을 바꾸면 여기와 [RoadmapPrompt] 의 지시만 고친다.
-         * 줄을 감싼 `*` · 백틱과 끝의 마침표, 주제를 감싼 백틱은 벗기고 읽는다. 그 밖의 꼴은 틀린 것이고 본문만 남긴다(마지막 줄이 `[추천` 으로 시작하면 그 줄은 뺀다)
+         * 줄을 감싼 `*` · 백틱과 끝의 마침표, 주제를 감싼 백틱은 벗기고 읽는다. 그 밖의 꼴은 틀린 것이고 본문만 남긴다(마지막 줄이 `[추천:` 으로 시작하면 도중에 잘린 추천 줄로 보고 뺀다 — `[추천 이유] …` 같은 문단은 본문이다)
          */
         fun fromModel(text: String): RoadmapAnswer = splitLastLine(text)
 
@@ -352,7 +352,7 @@ class RoadmapAnswer private constructor(val body: String, val topics: List<Strin
         private fun splitLastLine(text: String): RoadmapAnswer {
             val whole = text.trimEnd()
             val lastLine = whole.substringAfterLast('\n').trimStart('*', '`', ' ', '\t').trimEnd('*', '`', '.', ' ', '\t')
-            if (!lastLine.startsWith("[추천")) return RoadmapAnswer(whole, null)
+            if (!lastLine.startsWith("[추천:")) return RoadmapAnswer(whole, null)
             val body = whole.substringBeforeLast('\n', "").trimEnd()
             val items = RECOMMENDATION_LINE.matchEntire(lastLine)?.groupValues?.get(1)?.split(',')?.map { it.trim(' ', '\t', '`') }
             return RoadmapAnswer(body, when {
@@ -377,8 +377,14 @@ class RoadmapTopics(groups: List<GroupProgress>) {
     companion object {
         const val RECOMMENDATIONS = 3
         const val UNKNOWN_PATH = "(경로에 없는 주제)"
-        /** 글 저장소의 네 뿌리로 시작하는 경로 꼴 — 폴더 이름의 글자는 영숫자 · 한글 음절 · `.` `_` `-` */
-        private val PATH_FORM = Regex("(?<![A-Za-z0-9_-])(?:cs|history|playground|languages)/[A-Za-z0-9\\uAC00-\\uD7A3._/-]+", RegexOption.IGNORE_CASE)
+        private const val ROOTS = "cs|history|playground|languages"
+        /** 문자 묶음의 안쪽 — 끝이 `-` 라 다른 글자는 앞에 붙인다 */
+        private const val NAME = "A-Za-z0-9\\uAC00-\\uD7A3._-"
+        /**
+         * 글 저장소의 네 뿌리로 시작하는 경로 꼴 — 폴더 이름의 글자는 영숫자 · 한글 음절 · `.` `_` `-`.
+         * 뿌리의 대소문자는 빗금이 둘 이상일 때만 가리지 않는다 — 하나뿐이면 `CS/네트워크 기초` 같은 평범한 글이다
+         */
+        private val PATH_FORM = Regex("(?<![A-Za-z0-9_-])(?:(?:$ROOTS)/[/$NAME]+|(?i:$ROOTS)/[$NAME]*/[/$NAME]+)")
         /** 펴서 볼 한 조각 — 문자 참조 · 이어진 한글 자모 · 글자 하나와 거기 붙은 결합 문자 */
         private val PIECE = Regex("(?s)&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|sol);|[\\u1100-\\u11FF]+|\\P{M}\\p{M}*|\\p{M}+")
         /** 보이지 않는 글자 — 폭 없는 글자 · 방향 표시(Cf)와 모양 고르개 */
@@ -406,7 +412,7 @@ class RoadmapTopics(groups: List<GroupProgress>) {
         topics.mapNotNull(byPath::get).filter { it.state != TopicState.NO_QUIZ }.take(RECOMMENDATIONS)
 
     /**
-     * 본문의 경로 꼴 가운데 경로에 없는 것을 [UNKNOWN_PATH] 로 바꾼다. 화면에 보이는 글자([visible])로 찾고 대소문자를 가리지 않는다.
+     * 본문의 경로 꼴 가운데 경로에 없는 것을 [UNKNOWN_PATH] 로 바꾼다. 화면에 보이는 글자([visible])로 찾고 대소문자를 가리지 않는다(빗금이 하나뿐이면 소문자 뿌리만 — [PATH_FORM]).
      * 경로 밖의 글자는 원래 그대로다. 있는 경로는 저장소의 글자로 적는다
      */
     fun hideUnknownPaths(text: String): String {

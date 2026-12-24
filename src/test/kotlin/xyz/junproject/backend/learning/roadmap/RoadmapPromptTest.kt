@@ -72,6 +72,12 @@ class RoadmapPromptTest {
             assertEquals(listOf("cs/os/1", "cs/os/2"), RoadmapAnswer.fromModel("본문\n$line").topics, line)
         }
         listOf("추천: cs/os/1", "- [추천: cs/os/1]", "[추천: cs/os/1] 끝").forEach { assertNull(RoadmapAnswer.fromModel("본문\n$it").topics, it) }
+        listOf("**[추천 이유]** 틀린 질문이 많다.", "**[추천]** cs/os/1 부터 보세요.").forEach { paragraph ->
+            listOf("본문\n$paragraph", paragraph).forEach { text ->
+                val answer = RoadmapAnswer.fromModel(text)
+                assertEquals(text to null, answer.body to answer.topics)
+            }
+        }
         val stored = RoadmapAnswer.fromStored(RoadmapAnswer.toStored("본문", emptyList()))
         assertEquals("본문" to emptyList<String>(), stored.body to stored.topics)
     }
@@ -92,7 +98,7 @@ class RoadmapPromptTest {
         val real = "history/java/99-그-뒤"
         val topics = RoadmapTopics(listOf(GroupProgress("g", "Part", false, "cs", listOf(PathProgress("history/java", "java", listOf(topic(real)))))))
         val unknown = RoadmapTopics.UNKNOWN_PATH
-        listOf("cs&#47;os/99", "cs&#x2F;os&sol;99", "cs／os／99", "c\u200Bs/\u2060os/99", "CS/OS/99", "ｃｓ/os/99", "history/java/98-가").forEach { written ->
+        listOf("cs&#47;os/99", "cs&#x2F;os&sol;99", "cs／os／99", "c\u200Bs/\u2060os/99", "CS/OS/99", "CS/os/99-made-up", "ＣＳ／os／99", "C\u200BS&#47;os/99", "cs/없는-폴더", "ｃｓ/os/99", "history/java/98-가").forEach { written ->
             assertEquals("앞 & 😀 $unknown 뒤", topics.hideUnknownPaths("앞 & 😀 $written 뒤"), written)
         }
         val decomposed = java.text.Normalizer.normalize(real, java.text.Normalizer.Form.NFD)
@@ -101,6 +107,9 @@ class RoadmapPromptTest {
         }
         assertEquals("${real}를.", topics.hideUnknownPaths("$real/2-summary.md를."))
         assertEquals("${real}심화", topics.hideUnknownPaths("${real}심화"))      // 조사와 가를 수 없다(받아들인 한계)
+        listOf("CS/네트워크 기초", "CS/알고리즘 지식", "History/Archive", "Languages/", "History/Archive/ 폴더").forEach { plain ->
+            assertEquals("앞 $plain 뒤", topics.hideUnknownPaths("앞 $plain 뒤"))
+        }
         val untouched = "ＡＢ ① &amp; e\u0301 \u200B 그대로 docs/os &#99999999;"
         assertEquals(untouched, topics.hideUnknownPaths(untouched))
     }
