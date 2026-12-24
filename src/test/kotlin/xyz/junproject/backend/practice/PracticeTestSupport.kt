@@ -156,6 +156,21 @@ object PracticeFixtures {
             "class MathUtilTest {  // $TESTS_MARK\n    @Test fun clampInside() = assertEquals(5, clamp(5, 0, 10))\n    @Test fun clampLow() = assertEquals(0, clamp(-1, 0, 10))\n}\n").toByteArray(),
         "solution/MathUtil.kt" to "fun clamp(value: Int, low: Int, high: Int): Int = value.coerceIn(low, high)  // $SOLUTION_MARK\n".toByteArray(),
     )
+
+    // ── Go 의 문제(P7-5a — 표준 testing · 러너가 `go test ./...` 로 줍는다) ──
+
+    const val GO = "$LANGUAGES_TOPIC/practice/05-mathutil-go"
+
+    /** 맞는 꼴의 go 문제 — `tests/go.mod`(모듈 설정은 문제의 것) · `tests/mathutil_test.go` */
+    fun goProblem(): MutableMap<String, ByteArray> = linkedMapOf(
+        "problem.md" to "# 수 다루기(Go)\n$PROBLEM_MARK Clamp 를 만든다.\n".toByteArray(),
+        "practice.json" to meta(language = "go", title = "수 다루기(Go)", timeLimit = 30).toByteArray(),
+        "starter/mathutil.go" to "package mathutil\n\nfunc Clamp(value, low, high int) int { panic(\"TODO\") } // $STARTER_MARK\n".toByteArray(),
+        "tests/go.mod" to "module mathutil\n\ngo 1.27\n".toByteArray(),
+        "tests/mathutil_test.go" to ("package mathutil_test\n\nimport (\n\t\"testing\"\n\n\t\"mathutil\"\n)\n\n" +
+            "func TestClampLow(t *testing.T) { // $TESTS_MARK\n\tif got := mathutil.Clamp(-1, 0, 10); got != 0 {\n\t\tt.Fatalf(\"Clamp(-1, 0, 10) = %d\", got)\n\t}\n}\n").toByteArray(),
+        "solution/mathutil.go" to "package mathutil\n\nfunc Clamp(value, low, high int) int { return min(max(value, low), high) } // $SOLUTION_MARK\n".toByteArray(),
+    )
 }
 
 /**
