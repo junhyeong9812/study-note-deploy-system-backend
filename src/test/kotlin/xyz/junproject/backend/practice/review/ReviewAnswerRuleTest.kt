@@ -21,12 +21,20 @@ import xyz.junproject.backend.practice.usecase.RunStatus
 import xyz.junproject.backend.practice.usecase.SubmittedFile
 import java.time.Duration
 
-/** 답의 꼴과 위치 — 틀린 꼴은 고쳐 쓰지 않고 버리고, 보이는 위치는 제출에 실제로 있다 */
+/** 답의 꼴과 위치 — 바깥의 꼴이 틀리면 고쳐 쓰지 않고 버리고, 항목 하나가 틀리면 그 항목만 빼고, 보이는 위치는 제출에 실제로 있다 */
 class ReviewAnswerRuleTest {
 
     private fun assertMalformed(answer: String, described: String = answer.take(200)) {
         val reading = read(answer)
         assertEquals(ReviewReading.Reason.MALFORMED, (reading as? ReviewReading.Unusable)?.reason, described)
+    }
+
+    /** 항목 하나만 빠지고 나머지는 남는다 */
+    private fun assertOnlyItemDropped(good: List<Any?> = emptyList(), issues: List<Any?> = emptyList(), described: String = "$good $issues") {
+        val review = accepted(answer(good = good + praise(text = "남는 말"), issues = issues + issue(why = "남는 까닭")))
+        assertEquals(listOf("남는 말"), review.good.map { it.text }, described)
+        assertEquals(listOf("남는 까닭"), review.issues.map { it.why }, described)
+        assertEquals(good.size + issues.size, review.dropped, described)
     }
 
     // ── 꼴 ──
@@ -75,10 +83,10 @@ class ReviewAnswerRuleTest {
     }
 
     @Test
-    fun `모르는 칸이 있는 답은 틀린 꼴이다`() {
+    fun `모르는 칸이 바깥에 있으면 틀린 꼴이고 항목 안에 있으면 그 항목만 뺀다`() {
         assertMalformed(toJson(answerFields() + ("score" to 3)))
-        assertMalformed(answer(good = listOf(praise() + ("score" to 3))))
-        assertMalformed(answer(issues = listOf(issue() + ("code" to "x = 1"))))
+        assertOnlyItemDropped(good = listOf(praise() + ("score" to 3)))
+        assertOnlyItemDropped(issues = listOf(issue() + ("code" to "x = 1")))
     }
 
     @Test
@@ -90,58 +98,75 @@ class ReviewAnswerRuleTest {
     }
 
     @Test
-    fun `칸이 빠진 답은 틀린 꼴이다`() {
+    fun `칸이 바깥에서 빠지면 틀린 꼴이고 항목 안에서 빠지면 그 항목만 뺀다`() {
         for (field in listOf("summary", "good", "issues", "next")) assertMalformed(toJson(answerFields() - field), field)
-        for (field in listOf("look", "why", "direction", "file", "line", "quote")) assertMalformed(answer(issues = listOf(issue() - field)), field)
-        for (field in listOf("text", "file", "line", "quote")) assertMalformed(answer(good = listOf(praise() - field)), field)
+        for (field in listOf("look", "why", "direction", "file", "line", "quote")) assertOnlyItemDropped(issues = listOf(issue() - field), described = field)
+        for (field in listOf("text", "file", "line", "quote")) assertOnlyItemDropped(good = listOf(praise() - field), described = field)
     }
 
     @Test
-    fun `칸의 종류가 다른 답은 틀린 꼴이다`() {
+    fun `위치의 세 칸을 모두 생략한 의견은 위치 없이 남는다`() {
+        val location = setOf("file", "line", "quote")
+        val review = accepted(answer(good = listOf(praise() - location), issues = listOf(issue() - location)))
+        assertNull(review.good.single().location)
+        assertNull(review.issues.single().location)
+        assertEquals(0, review.dropped)
+    }
+
+    @Test
+    fun `요약과 다음 할 일이 비면 그 칸만 없고 길면 뺀 수에도 넣는다`() {
+        for (empty in listOf(null, "", " \n ")) {
+            val review = accepted(answer(summary = empty, good = listOf(praise()), next = empty))
+            assertEquals(listOf(null, null, 0), listOf(review.summary, review.next, review.dropped))
+        }
+        val long = accepted(answer(summary = "가".repeat(301), good = listOf(praise()), next = "가".repeat(301)))
+        assertEquals(listOf(null, null, 2, 1), listOf(long.summary, long.next, long.dropped, long.good.size))
+        assertMalformed(answer(summary = null, next = ""), "글이 하나도 없는 답")
+    }
+
+    @Test
+    fun `칸의 종류가 바깥에서 다르면 틀린 꼴이고 항목 안에서 다르면 그 항목만 뺀다`() {
         val quote = "self.values[name] = 1"
-        for (line in listOf("6", 6.5, true, listOf(6))) assertMalformed(answer(issues = listOf(issue(file = FILE, line = line, quote = quote))), "line=$line")
+        for (line in listOf("6", 6.5, true, listOf(6))) assertOnlyItemDropped(issues = listOf(issue(file = FILE, line = line, quote = quote)), described = "line=$line")
         assertMalformed(toJson(answerFields(summary = 3)))
         assertMalformed(toJson(answerFields(next = listOf("a"))))
         assertMalformed(toJson(answerFields() + ("good" to praise())))
         assertMalformed(toJson(answerFields() + ("issues" to "없음")))
-        assertMalformed(answer(issues = listOf("그냥 글")))
-        assertMalformed(answer(issues = listOf(null)))
-        assertMalformed(answer(issues = listOf(issue() + ("why" to null))))
-        assertMalformed(answer(good = listOf(praise() + ("text" to 1))))
+        assertOnlyItemDropped(issues = listOf("그냥 글"))
+        assertOnlyItemDropped(issues = listOf(null))
+        assertOnlyItemDropped(issues = listOf(issue() + ("why" to null)))
+        assertOnlyItemDropped(good = listOf(praise() + ("text" to 1)))
     }
 
     @Test
     fun `글은 300자까지이고 인용은 120자까지다`() {
         assertEquals(300, accepted(answer(good = listOf(praise(text = "가".repeat(300))))).good.single().text.length)
-        for (long in listOf(
-            answer(summary = "가".repeat(301)), answer(next = "가".repeat(301)), answer(good = listOf(praise(text = "가".repeat(301)))),
-            answer(issues = listOf(issue(look = "가".repeat(301)))), answer(issues = listOf(issue(why = "가".repeat(301)))),
-            answer(issues = listOf(issue(direction = "가".repeat(301)))),
-        )) assertMalformed(long)
+        assertOnlyItemDropped(good = listOf(praise(text = "가".repeat(301))))
+        for (long in listOf(issue(look = "가".repeat(301)), issue(why = "가".repeat(301)), issue(direction = "가".repeat(301)))) assertOnlyItemDropped(issues = listOf(long))
 
         val longLine = submission(files = listOf(SubmittedFile(FILE, "x".repeat(200))))
         assertEquals(1, accepted(answer(good = listOf(praise(file = FILE, line = 1, quote = "x".repeat(120)))), longLine).good.size)
-        val reading = read(answer(good = listOf(praise(file = FILE, line = 1, quote = "x".repeat(121)))), longLine)
-        assertEquals(ReviewReading.Reason.MALFORMED, assertInstanceOf(ReviewReading.Unusable::class.java, reading).reason)
+        val review = accepted(answer(good = listOf(praise(), praise(file = FILE, line = 1, quote = "x".repeat(121)))), longLine)
+        assertEquals(1 to 1, review.good.size to review.dropped)
     }
 
     @Test
-    fun `좋은 점과 막힌 곳은 셋까지만 보인다`() {
+    fun `좋은 점과 막힌 곳은 앞의 셋만 보이고 나머지는 뺀 수에 넣는다`() {
         accepted(answer(good = List(3) { praise() }, issues = List(3) { issue() })).let { assertEquals(3 to 3, it.good.size to it.issues.size) }
-        for (many in listOf(answer(good = List(4) { praise() }), answer(issues = List(4) { issue() }))) {
-            val reading = read(many)
-            if (reading is ReviewReading.Accepted) assertTrue(reading.review.good.size <= 3 && reading.review.issues.size <= 3)
-        }
+        val review = accepted(answer(good = List(4) { praise(text = "좋은 점 $it") }, issues = List(5) { issue(why = "까닭 $it") }))
+        assertEquals(listOf("좋은 점 0", "좋은 점 1", "좋은 점 2"), review.good.map { it.text })
+        assertEquals(listOf("까닭 0", "까닭 1", "까닭 2"), review.issues.map { it.why })
+        assertEquals(3, review.dropped)
     }
 
     @Test
-    fun `중첩이 깊은 답과 아주 큰 수는 예외 없이 틀린 꼴이다`() {
+    fun `중첩이 깊은 답은 예외 없이 틀린 꼴이고 아주 큰 줄 번호는 그 항목만 뺀다`() {
         val depth = 200_000
         assertTimeoutPreemptively(Duration.ofSeconds(20)) {
             assertMalformed("[".repeat(depth))
             assertMalformed("{\"summary\":".repeat(depth))
             assertMalformed(answer().replace("\"good\":[]", "\"good\":" + "[".repeat(depth) + "]".repeat(depth)))
-            assertMalformed(answer(issues = listOf(issue(file = FILE, line = 6, quote = "x"))).replace("\"line\":6", "\"line\":1e999999999"))
+            assertDropped(located(6, "x").replace("\"line\":6", "\"line\":1e999999999"))
         }
     }
 
@@ -200,6 +225,24 @@ class ReviewAnswerRuleTest {
     }
 
     @Test
+    fun `두 줄 안에 같은 줄이 둘이면 가까운 쪽으로 맞춘다`() {
+        val submission = submission(files = listOf(SubmittedFile(FILE, "a = 1\nsame = 1\nb = 1\nc = 1\nsame = 1\n")))
+        for ((claimed, actual) in listOf(3 to 2, 4 to 5)) {
+            val review = accepted(answer(issues = listOf(issue(file = FILE, line = claimed, quote = "same = 1"))), submission)
+            assertEquals(actual, review.issues.single().location?.line, "line=$claimed")
+        }
+    }
+
+    @Test
+    fun `인용은 줄 전체가 같은 곳을 먼저 찾고 없을 때만 줄의 일부로 찾는다`() {
+        val submission = submission(files = listOf(SubmittedFile(FILE, "x = 10\ny\nx = 1\nz = 25\n")))
+        fun lineOf(claimed: Int, quote: String) = accepted(answer(issues = listOf(issue(file = FILE, line = claimed, quote = quote))), submission).issues.single().location?.line
+        assertEquals(3, lineOf(1, "x = 1"))
+        assertEquals(1, lineOf(1, "x = 10"))
+        assertEquals(4, lineOf(4, "z = 2"))
+    }
+
+    @Test
     fun `인용은 공백을 지우고 견주며 줄의 일부여도 된다`() {
         assertEquals(6, shownLine(6, "        self.values[name]=1  "))
         assertEquals(5, shownLine(5, "increase(self, name)"))
@@ -220,12 +263,9 @@ class ReviewAnswerRuleTest {
     }
 
     @Test
-    fun `위치의 칸이 일부만 있는 의견은 보이지 않는다`() {
+    fun `위치의 칸이 일부만 있는 의견은 그것만 뺀다`() {
         val partial = listOf(issue(file = FILE), issue(line = 6), issue(quote = "self.values[name] = 1"), issue(file = FILE, line = 6), issue(file = FILE, quote = "class Counter:"))
-        for (each in partial) {
-            val reading = read(answer(good = listOf(praise()), issues = listOf(each)))
-            if (reading is ReviewReading.Accepted) assertTrue(reading.review.issues.isEmpty(), "$each")
-        }
+        for (each in partial) assertOnlyItemDropped(issues = listOf(each))
     }
 
     @Test

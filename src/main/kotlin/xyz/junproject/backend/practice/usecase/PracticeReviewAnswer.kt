@@ -18,7 +18,7 @@ data class ReviewIssue(val look: String, val why: String, val direction: String,
 
 /**
  * 확인을 마친 의견 — 글은 모두 제어 문자가 없는 한 줄이다. [dropped] 는 확인되지 않아 뺀 수.
- * [summary] · [next] 가 null 이면 떨어진 제출에 코드를 적어 그 글을 뺀 것이다([dropped] 에 든다)
+ * [summary] · [next] 가 null 이면 비어 왔거나, 너무 길거나 떨어진 제출에 코드를 적어 뺀 것이다(뒤의 둘은 [dropped] 에 든다)
  */
 data class PracticeReview(val summary: String?, val good: List<ReviewPraise>, val issues: List<ReviewIssue>, val next: String?, val dropped: Int)
 
@@ -38,7 +38,7 @@ sealed interface ReviewReading {
 }
 
 /**
- * Claude 의 답을 읽는다 — 꼴이 틀리면 고쳐 쓰지 않고 버리고, 꼴이 맞으면 제출에서 확인되지 않는 의견을 뺀다.
+ * Claude 의 답을 읽는다 — 바깥의 꼴이 틀리면 고쳐 쓰지 않고 답 전체를 버리고, 항목 하나의 꼴이 틀리거나 제출에서 확인되지 않으면 그 항목만 뺀다.
  * 위치와 인용은 프롬프트에 보인 줄([ReviewMaterials.gradedFiles])과 견준다. 떨어진 제출에서는 코드 덩어리와 모범 답안의 줄이 든 글도 뺀다.
  * 한계: 말로 풀어 쓴 정답과, 맞는 줄을 가리키는 틀린 까닭은 가려내지 못한다.
  */
@@ -54,15 +54,21 @@ internal class PracticeReviewAnswer(private val materials: ReviewMaterials) {
 
         val ANSWER_FIELDS = setOf("summary", "good", "issues", "next")
         val LOCATION_FIELDS = setOf("file", "line", "quote")
-        val PRAISE_FIELDS = LOCATION_FIELDS + "text"
-        val ISSUE_FIELDS = LOCATION_FIELDS + setOf("look", "why", "direction")
+        val PRAISE_FIELDS = setOf("text")
+        val ISSUE_FIELDS = setOf("look", "why", "direction")
 
         /** 답을 바깥에서 한 겹 싼 코드 울타리 — 앞뒤에 다른 글이 있으면 맞지 않는다 */
         val OUTER_CODE_FENCE = Regex("```(?:json)?\\s(.*)```", RegexOption.DOT_MATCHES_ALL)
-        const val CODE_FENCE = "```"
+        val CODE_FENCES = listOf("```", "~~~")
         val LINE_BREAK = Regex("\\R")
         /** 지울 글자 — 줄바꿈과 탭은 빈칸으로 바꾸므로 남긴다 */
         val REMOVED = Regex("[\\p{Cc}\\p{Cf}\\p{Cs}&&[^\\t\\n\\u000B\\f\\r\\u0085]]")
+
+        /** 줄 끝의 주석이 시작하는 곳 — 글자열 안의 같은 글자도 맞지만, 그때는 견줄 꼴이 하나 느는 것뿐이다 */
+        val PYTHON_COMMENT = Regex("\\s#")
+        val SLASH_COMMENT = Regex("\\s(//|/\\*)")
+        /** 말로 옮기며 떼기 쉬운 줄 끝의 부호 */
+        val LINE_END_MARKS = charArrayOf(';', '{', ':', ',')
 
         val strictJson: JsonMapper = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
@@ -70,11 +76,8 @@ internal class PracticeReviewAnswer(private val materials: ReviewMaterials) {
             .build()
     }
 
-    /** 정한 꼴이 아님 — 이 클래스 안에서만 던지고 [read] 가 결과로 옮긴다 */
+    /** 바깥의 꼴이 정한 것이 아님 — 이 클래스 안에서만 던지고 [read] 가 결과로 옮긴다 */
     private class Malformed : RuntimeException(null, null, false, false)
-
-    /** 꼴은 맞지만 아직 제출과 견주지 않은 위치 */
-    private class ClaimedLocation(val file: String, val line: Int, val quote: String)
 
     fun read(answer: String, truncated: Boolean): ReviewReading {
         if (truncated) return ReviewReading.Unusable(ReviewReading.Reason.TRUNCATED)
@@ -83,9 +86,15 @@ internal class PracticeReviewAnswer(private val materials: ReviewMaterials) {
         } catch (_: Malformed) {
             return ReviewReading.Unusable(ReviewReading.Reason.MALFORMED)
         }
-        if (review.good.isEmpty() && review.issues.isEmpty() && review.dropped > 0) return ReviewReading.Unusable(ReviewReading.Reason.ALL_DROPPED)
+        if (review.good.isEmpty() && review.issues.isEmpty()) {
+            if (review.dropped > 0) return ReviewReading.Unusable(ReviewReading.Reason.ALL_DROPPED)
+            // 글이 하나도 없는 답은 보일 것이 없다
+            if (review.summary == null && review.next == null) return ReviewReading.Unusable(ReviewReading.Reason.MALFORMED)
+        }
         return ReviewReading.Accepted(review)
     }
+
+    // ── 바깥의 꼴 ─────────────────────────────────────────
 
     private fun objectOf(answer: String): JsonNode {
         val whole = answer.trim()
@@ -98,80 +107,91 @@ internal class PracticeReviewAnswer(private val materials: ReviewMaterials) {
     }
 
     private fun reviewOf(root: JsonNode): PracticeReview {
-        requireFields(root, ANSWER_FIELDS)
-        val summary = textOf(root, "summary")
-        val next = textOf(root, "next")
-        val good = itemsOf(root, "good").map { item ->
-            requireFields(item, PRAISE_FIELDS)
-            textOf(item, "text") to claimedLocationOf(item)
-        }
-        val issues = itemsOf(root, "issues").map { item ->
-            requireFields(item, ISSUE_FIELDS)
-            Triple(textOf(item, "look"), textOf(item, "why"), textOf(item, "direction")) to claimedLocationOf(item)
-        }
-        // 여기까지 꼴 — 하나라도 틀리면 답 전체를 버렸다. 아래부터는 하나씩 뺀다
-        val shownSummary = summary.takeUnless(::givesAnswerAway)
-        val shownNext = next.takeUnless(::givesAnswerAway)
-        val shownGood = good.mapNotNull { (text, claimed) ->
-            if (givesAnswerAway(text)) return@mapNotNull null
-            ReviewPraise(oneLine(text), claimed?.let { confirmed(it) ?: return@mapNotNull null })
-        }
-        val shownIssues = issues.mapNotNull { (steps, claimed) ->
-            if (steps.toList().any(::givesAnswerAway)) return@mapNotNull null
-            ReviewIssue(oneLine(steps.first), oneLine(steps.second), oneLine(steps.third), claimed?.let { confirmed(it) ?: return@mapNotNull null })
-        }
-        val dropped = good.size - shownGood.size + issues.size - shownIssues.size + listOf(shownSummary, shownNext).count { it == null }
-        return PracticeReview(shownSummary?.let(::oneLine), shownGood, shownIssues, shownNext?.let(::oneLine), dropped)
+        if (!root.isObject || root.propertyNames().toSet() != ANSWER_FIELDS) throw Malformed()
+        val summary = outerTextOf(root, "summary")
+        val next = outerTextOf(root, "next")
+        val goodItems = itemsOf(root, "good")
+        val issueItems = itemsOf(root, "issues")
+        val shownSummary = summary?.let(::shownText)
+        val shownNext = next?.let(::shownText)
+        val good = goodItems.take(MAX_ITEMS).mapNotNull(::praiseOf)
+        val issues = issueItems.take(MAX_ITEMS).mapNotNull(::issueOf)
+        val droppedTexts = listOf(summary to shownSummary, next to shownNext).count { (written, shown) -> written != null && shown == null }
+        return PracticeReview(shownSummary, good, issues, shownNext, goodItems.size - good.size + issueItems.size - issues.size + droppedTexts)
     }
 
-    // ── 꼴 ───────────────────────────────────────────────
+    private fun itemsOf(root: JsonNode, field: String): List<JsonNode> =
+        root.get(field).takeIf { it.isArray }?.values()?.toList() ?: throw Malformed()
 
-    private fun requireFields(node: JsonNode, fields: Set<String>) {
-        if (!node.isObject || node.propertyNames().toSet() != fields) throw Malformed()
-    }
-
-    private fun itemsOf(root: JsonNode, field: String): List<JsonNode> {
+    /** 요약과 다음 할 일의 글 — `null` 이거나 비었으면 null */
+    private fun outerTextOf(root: JsonNode, field: String): String? {
         val node = root.get(field)
-        if (!node.isArray || node.size() > MAX_ITEMS) throw Malformed()
-        return node.values().toList()
+        if (node.isNull) return null
+        if (!node.isString) throw Malformed()
+        return withoutHidden(node.stringValue()).ifEmpty { null }
     }
+
+    // ── 항목 하나 — 꼴이 틀리거나 확인되지 않으면 null ────
+
+    private fun praiseOf(item: JsonNode): ReviewPraise? {
+        if (!hasFields(item, PRAISE_FIELDS)) return null
+        val text = itemTextOf(item, "text") ?: return null
+        return if (hasNoLocation(item)) ReviewPraise(text, null) else ReviewPraise(text, locationOf(item) ?: return null)
+    }
+
+    private fun issueOf(item: JsonNode): ReviewIssue? {
+        if (!hasFields(item, ISSUE_FIELDS)) return null
+        val look = itemTextOf(item, "look") ?: return null
+        val why = itemTextOf(item, "why") ?: return null
+        val direction = itemTextOf(item, "direction") ?: return null
+        return if (hasNoLocation(item)) ReviewIssue(look, why, direction, null) else ReviewIssue(look, why, direction, locationOf(item) ?: return null)
+    }
+
+    /** [texts] 와, 위치의 세 칸이 모두 있거나 모두 없다 */
+    private fun hasFields(item: JsonNode, texts: Set<String>): Boolean {
+        val fields = if (item.isObject) item.propertyNames().toSet() else return false
+        return fields == texts || fields == texts + LOCATION_FIELDS
+    }
+
+    private fun itemTextOf(item: JsonNode, field: String): String? =
+        item.get(field).takeIf { it.isString }?.let { withoutHidden(it.stringValue()) }?.takeIf { it.isNotEmpty() }?.let(::shownText)
+
+    private fun hasNoLocation(item: JsonNode): Boolean = LOCATION_FIELDS.all { field -> item.get(field)?.isNull ?: true }
 
     /** 보이지 않는 글자를 지운 글 — 줄바꿈은 아직 남긴다([givesAnswerAway] 가 본다) */
-    private fun textOf(node: JsonNode, field: String): String {
-        val value = node.get(field).takeIf { it.isString } ?: throw Malformed()
-        val text = REMOVED.replace(value.stringValue(), "").trim()
-        if (text.isEmpty() || ReviewText.codePointsOf(text) > TEXT_CODE_POINTS) throw Malformed()
-        return text
-    }
+    private fun withoutHidden(text: String): String = REMOVED.replace(text, "").trim()
 
-    private fun claimedLocationOf(item: JsonNode): ClaimedLocation? {
+    /** 화면에 낼 한 줄 — 너무 길거나 답을 주는 글이면 null */
+    private fun shownText(text: String): String? =
+        if (ReviewText.codePointsOf(text) > TEXT_CODE_POINTS || givesAnswerAway(text)) null else oneLine(text)
+
+    /** 제출에 실제로 있는 위치 — 줄 번호는 인용이 있는 줄로 맞춘다 */
+    private fun locationOf(item: JsonNode): ReviewLocation? {
         val (file, line, quote) = listOf("file", "line", "quote").map(item::get)
-        if (file.isNull && line.isNull && quote.isNull) return null
-        if (!file.isString || !line.isIntegralNumber || !quote.isString) throw Malformed()
+        if (!file.isString || !line.isIntegralNumber || !line.canConvertToInt() || !quote.isString) return null
         val quoted = quote.stringValue().trim()
-        if (quoted.isEmpty() || ReviewText.codePointsOf(quoted) > QUOTE_CODE_POINTS) throw Malformed()
-        // 정수의 범위를 넘는 줄은 어느 파일에도 없는 줄이다
-        return ClaimedLocation(file.stringValue(), if (line.canConvertToInt()) line.intValue() else 0, quoted)
+        if (quoted.isEmpty() || ReviewText.codePointsOf(quoted) > QUOTE_CODE_POINTS) return null
+        val lines = materials.gradedFiles[file.stringValue()] ?: return null
+        if (line.intValue() !in 1..lines.size) return null
+        val visibleQuote = ReviewText.visible(quoted)
+        val found = linesQuoted(lines, ReviewText.compact(visibleQuote))
+        val nearest = found.minByOrNull { abs(it - line.intValue()) }?.takeIf { abs(it - line.intValue()) <= LINE_TOLERANCE }
+        return ReviewLocation(file.stringValue(), nearest ?: found.singleOrNull() ?: return null, oneLine(visibleQuote))
     }
 
-    // ── 확인 ─────────────────────────────────────────────
-
-    /** 제출에 실제로 있는 위치 — 줄 번호는 인용이 있는 줄로 맞춘다. 확인되지 않으면 null */
-    private fun confirmed(claimed: ClaimedLocation): ReviewLocation? {
-        val lines = materials.gradedFiles[claimed.file] ?: return null
-        if (claimed.line !in 1..lines.size) return null
-        val quote = ReviewText.visible(claimed.quote)
-        val compactQuote = ReviewText.compact(quote)
-        val found = lines.indices.filter { compactQuote in ReviewText.compact(lines[it]) }.map { it + 1 }
-        val line = found.filter { abs(it - claimed.line) <= LINE_TOLERANCE }.minByOrNull { abs(it - claimed.line) }
-            ?: found.singleOrNull() ?: return null
-        return ReviewLocation(claimed.file, line, oneLine(quote))
+    /** 인용이 있는 줄 번호들 — 줄 전체가 같은 것이 있으면 그것만(`x = 1` 이 `x = 10` 에 붙지 않게), 없으면 줄의 일부가 같은 것 */
+    private fun linesQuoted(lines: List<String>, compactQuote: String): List<Int> {
+        val compactLines = lines.map(ReviewText::compact)
+        val whole = compactLines.indices.filter { compactLines[it] == compactQuote }
+        return whole.ifEmpty { compactLines.indices.filter { compactQuote in compactLines[it] } }.map { it + 1 }
     }
+
+    // ── 답을 주는 글 ──────────────────────────────────────
 
     /** 떨어진 제출에 고친 코드를 주는 글인가 — 코드 울타리 · 여러 줄 · 모범 답안의 줄 */
     private fun givesAnswerAway(text: String): Boolean {
         if (materials.passed) return false
-        if (CODE_FENCE in text || LINE_BREAK.containsMatchIn(text)) return true
+        if (CODE_FENCES.any { it in text } || LINE_BREAK.containsMatchIn(text)) return true
         val compactText = ReviewText.compact(text)
         return solutionLines.any { it in compactText }
     }
@@ -180,8 +200,20 @@ internal class PracticeReviewAnswer(private val materials: ReviewMaterials) {
     private val solutionLines: List<String> by lazy {
         val problem = materials.problem
         val known = (materials.submission.files.map { it.content } + (problem.starter + problem.tests).map { it.text } + problem.problemMarkdown).map(ReviewText::compact)
-        problem.solution.flatMap { file -> file.text.lines() }.map(ReviewText::compact).distinct()
-            .filter { line -> ReviewText.codePointsOf(line) > SOLUTION_LINE_CODE_POINTS && known.none { line in it } }
+        problem.solution.flatMap { file -> file.text.lines() }.flatMap(::formsOf).distinct()
+            .filter { line -> known.none { line in it } }
+    }
+
+    /**
+     * 모범 답안의 한 줄이 글에 옮겨지는 꼴 — 그대로, 줄 끝의 주석을 뗀 것, 저마다 끝의 부호까지 뗀 것.
+     * 짧은지는 부호를 떼기 전에 잰다(`:` 하나로 21자인 줄이 부호를 떼면 풀리지 않게). 주석을 떼어 짧아진 코드는 짧은 줄이다
+     */
+    private fun formsOf(line: String): List<String> {
+        val comment = if (materials.problem.meta.language == "python") PYTHON_COMMENT else SLASH_COMMENT
+        val withoutComment = comment.findAll(line).map { line.substring(0, it.range.first) }
+        return (sequenceOf(line) + withoutComment).map(ReviewText::compact)
+            .filter { ReviewText.codePointsOf(it) > SOLUTION_LINE_CODE_POINTS }
+            .flatMap { sequenceOf(it, it.trimEnd(*LINE_END_MARKS)) }.filter { it.isNotEmpty() }.toList()
     }
 
     private fun oneLine(text: String): String = text.replace(LINE_BREAK, " ").replace('\t', ' ')

@@ -23,7 +23,7 @@ import xyz.junproject.backend.practice.usecase.RunStatus
 class ReviewHiddenAnswerRuleTest {
     private val fence = "`".repeat(3)
     private val codeBlocks = listOf(
-        "이렇게 고친다 ${fence}python x = 1 $fence", "$fence x = 1", "첫 줄\n둘째 줄", "첫 줄\r\n둘째 줄", "첫 줄\r둘째 줄",
+        "이렇게 고친다 ${fence}python x = 1 $fence", "$fence x = 1", "첫 줄\n둘째 줄", "첫 줄\r\n둘째 줄", "첫 줄\r둘째 줄", "~~~ x = 1 ~~~",
     )
 
     /** 글 칸 넷(칭찬 하나 · 막힌 곳 셋)에 하나씩 넣은 답 — 빠지지 않을 의견 하나가 늘 함께 있다 */

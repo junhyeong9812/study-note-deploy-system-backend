@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
+import xyz.junproject.backend.practice.PracticeFixtures
 import xyz.junproject.backend.practice.usecase.PracticeReviewFixtures.SOLUTION_LINE
 import xyz.junproject.backend.practice.usecase.PracticeReviewFixtures.answer
 import xyz.junproject.backend.practice.usecase.PracticeReviewFixtures.issue
@@ -33,11 +34,8 @@ class PracticeReviewAnswerTest {
         val good = answer()
         listOf(
             "", "의견입니다.", "null", "[$good]", good.dropLast(1), "답: $good", "$good $good", "```json\n$good", "```\n```json\n$good\n```\n```",
-            good.replaceFirst("{", "{\"extra\":1,"), good.replaceFirst("{", "{\"next\":\"둘\","), good.replace("\"why\"", "\"reason\""),
-            answer(summary = null), answer(summary = " \u200B"), answer(next = 3), answer(summary = "가".repeat(301)), answer(issues = List(4) { plain }),
-            answer(issues = listOf("글")), answer(issues = listOf(issue(file = "sum.py"))), answer(issues = listOf(issue(file = "sum.py", line = 1))),
-            answer(issues = listOf(issue(file = "sum.py", line = "1", quote = "def"))), answer(issues = listOf(issue(file = "sum.py", line = 1.0, quote = "def"))),
-            answer(issues = listOf(issue(file = "sum.py", line = 1, quote = " "))), answer(issues = listOf(issue(file = "sum.py", line = 1, quote = "d".repeat(121)))),
+            good.replaceFirst("{", "{\"extra\":1,"), good.replaceFirst("{", "{\"next\":\"둘\","), good.replace("\"next\"", "\"after\""),
+            answer(next = 3), answer(summary = null, issues = emptyList(), next = " \u200B"),
         ).forEach { assertUnusable(ReviewReading.Reason.MALFORMED, it) }
         assertUnusable(ReviewReading.Reason.TRUNCATED, good, truncated = true)
         accepted(answer(summary = "가".repeat(300), issues = List(3) { plain }))
@@ -83,6 +81,32 @@ class PracticeReviewAnswerTest {
         }
         assertUnusable(ReviewReading.Reason.ALL_DROPPED, answer(issues = listOf(issue(direction = leaks[0]))))
         assertEquals(0, accepted(answer(issues = emptyList())).dropped, "처음부터 없으면 실패가 아니다")
+    }
+
+    @Test
+    fun `모범 답안의 줄은 끝의 부호와 주석을 떼어 옮겨도 뺀다`() {
+        fun droppedOf(solutionLine: String, text: String, language: String, name: String): Int {
+            val files = PracticeReviewFixtures.problemFiles().apply {
+                put("practice.json", PracticeFixtures.meta(language = language).toByteArray())
+                if (language == "java") put("tests/SumTest.java", "class SumTest {}\n".toByteArray())
+                put("solution/$name", "$solutionLine\n".toByteArray())
+            }
+            return accepted(answer(issues = listOf(plain, issue(direction = "`$text` 로 쓴다"))), request(source = PracticeReviewFixtures.source(files))).dropped
+        }
+        val java = listOf(
+            "        nodes.put(key, node.value()); // 넣는다" to listOf("nodes.put(key, node.value())", "nodes.put(key, node.value());"),
+            "        while (head.next() != tail) { /* 돈다 */" to listOf("while (head.next() != tail)", "while (head.next() != tail) {"),
+            "        nodes.put(firstKey, secondValue);" to listOf("nodes.put(firstKey, secondValue)"),
+            "123456789012345678901;" to listOf("123456789012345678901"),
+            // 부호까지 21자 — 부호를 떼어 20자가 되어도 빠진다
+            "12345678901234567890;" to listOf("12345678901234567890"),
+        )
+        for ((line, texts) in java) for (text in texts) assertEquals(1, droppedOf(line, text, "java", "Sum.java"), text)
+        val python = listOf("    for key, node in self.nodes.items():  # 차례로" to "for key, node in self.nodes.items()", "    first_value, second_value,  # 둘" to "first_value, second_value")
+        for ((line, text) in python) assertEquals(1, droppedOf(line, text, "python", "extra.py"), text)
+        // 주석을 떼면 짧은 코드와, 다른 언어의 주석 글자는 거르지 않는다
+        assertEquals(0, droppedOf("    index += 1  # 다음 자리로 한 칸 넘어간다", "index += 1", "python", "extra.py"))
+        assertEquals(0, droppedOf("    middle_position = (lowest + highest) // 2", "middle_position = (lowest + highest)", "python", "extra.py"))
     }
 
     @Test
