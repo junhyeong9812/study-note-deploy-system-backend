@@ -41,32 +41,36 @@ class PracticeController(
         const val MAX_SUBMISSION_BODY_BYTES = 4 * 1024 * 1024
         private val BODY_FIELDS = setOf("path", "files")
         private val FILE_FIELDS = setOf("path", "content")
-        private val UUID_FORM = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+        /** 제출 번호의 꼴 — `UUID.fromString` 은 줄인 꼴도 받는다 */
+        internal val UUID_FORM = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
         /** 같은 칸 두 번 · 값 뒤의 글자는 틀린 JSON */
         private val bodyJson: JsonMapper = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build()
+
+        /** 실습의 길이 함께 쓰는 까닭마다의 상태 */
+        internal fun statusOf(reason: PracticeRejection): HttpStatus = when (reason) {
+            PracticeRejection.OWNER_ONLY -> HttpStatus.FORBIDDEN
+            PracticeRejection.INVALID_BODY -> HttpStatus.BAD_REQUEST
+            PracticeRejection.BODY_TOO_LARGE -> HttpStatus.CONTENT_TOO_LARGE
+            PracticeRejection.INVALID_SUBMISSION, PracticeRejection.INVALID_PATH, PracticeRejection.INVALID_SUBMISSION_ID,
+            PracticeRejection.PROBLEM_INVALID, PracticeRejection.LANGUAGE_NOT_SUPPORTED, PracticeRejection.TOO_LARGE_FOR_REVIEW -> HttpStatus.UNPROCESSABLE_ENTITY
+            PracticeRejection.PROBLEM_NOT_FOUND, PracticeRejection.SUBMISSION_NOT_FOUND -> HttpStatus.NOT_FOUND
+            PracticeRejection.NO_SUBMISSION, PracticeRejection.NOT_REVIEWABLE -> HttpStatus.CONFLICT
+            PracticeRejection.CONTENT_UNAVAILABLE, PracticeRejection.STORAGE_UNAVAILABLE, PracticeRejection.RUNNER_UNAVAILABLE,
+            PracticeRejection.CLAUDE_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE
+            PracticeRejection.RUNNER_BUSY, PracticeRejection.RUNNER_LIMIT_REACHED,
+            PracticeRejection.CLAUDE_BUSY, PracticeRejection.CLAUDE_LIMIT, PracticeRejection.CLAUDE_DISABLED -> HttpStatus.TOO_MANY_REQUESTS
+            PracticeRejection.RUNNER_TIMEOUT, PracticeRejection.CLAUDE_TIMEOUT -> HttpStatus.GATEWAY_TIMEOUT
+            PracticeRejection.PROBLEM_BROKEN, PracticeRejection.REVIEW_MALFORMED -> HttpStatus.BAD_GATEWAY
+        }
     }
 
     /** 이 컨트롤러의 모든 처리 앞에서 — 처리 중의 예외가 전역 오류 처리로 가도 머리글이 남는다 */
     @ModelAttribute
     fun noStore(response: HttpServletResponse) {
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store")
-    }
-
-    private fun statusOf(reason: PracticeRejection): HttpStatus = when (reason) {
-        PracticeRejection.OWNER_ONLY -> HttpStatus.FORBIDDEN
-        PracticeRejection.INVALID_BODY -> HttpStatus.BAD_REQUEST
-        PracticeRejection.BODY_TOO_LARGE -> HttpStatus.CONTENT_TOO_LARGE
-        PracticeRejection.INVALID_SUBMISSION, PracticeRejection.INVALID_PATH, PracticeRejection.INVALID_SUBMISSION_ID,
-        PracticeRejection.PROBLEM_INVALID, PracticeRejection.LANGUAGE_NOT_SUPPORTED -> HttpStatus.UNPROCESSABLE_ENTITY
-        PracticeRejection.PROBLEM_NOT_FOUND, PracticeRejection.SUBMISSION_NOT_FOUND -> HttpStatus.NOT_FOUND
-        PracticeRejection.NO_SUBMISSION -> HttpStatus.CONFLICT
-        PracticeRejection.CONTENT_UNAVAILABLE, PracticeRejection.STORAGE_UNAVAILABLE, PracticeRejection.RUNNER_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE
-        PracticeRejection.RUNNER_BUSY, PracticeRejection.RUNNER_LIMIT_REACHED -> HttpStatus.TOO_MANY_REQUESTS
-        PracticeRejection.RUNNER_TIMEOUT -> HttpStatus.GATEWAY_TIMEOUT
-        PracticeRejection.PROBLEM_BROKEN -> HttpStatus.BAD_GATEWAY
     }
 
     private fun fail(reason: PracticeRejection, detail: String? = null): ResponseEntity<Map<String, Any?>> =

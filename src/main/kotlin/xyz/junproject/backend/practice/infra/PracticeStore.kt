@@ -1,14 +1,20 @@
 package xyz.junproject.backend.practice.infra
 
+import org.springframework.dao.EmptyResultDataAccessException
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.RowMapper
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.json.JsonMapper
 import xyz.junproject.backend.practice.usecase.PracticeRecords
+import xyz.junproject.backend.practice.usecase.PracticeReview
 import xyz.junproject.backend.practice.usecase.PracticeSubmission
 import xyz.junproject.backend.practice.usecase.PracticeSubmissionSummary
+import xyz.junproject.backend.practice.usecase.ReviewIssue
+import xyz.junproject.backend.practice.usecase.ReviewLocation
+import xyz.junproject.backend.practice.usecase.ReviewPraise
 import xyz.junproject.backend.practice.usecase.RunStatus
+import xyz.junproject.backend.practice.usecase.StoredReview
 import xyz.junproject.backend.practice.usecase.SubmittedFile
 import xyz.junproject.backend.practice.usecase.TestOutcome
 import xyz.junproject.backend.progress.infra.ProgressStore
@@ -19,7 +25,7 @@ import java.time.ZoneOffset
 import java.util.UUID
 
 /**
- * 풀이의 기록 — 표 `practice_submission` · `practice_baseline`(진행 기록 DB · 표는 `ProgressStore.SCHEMA` 에 있다).
+ * 풀이의 기록 — 표 `practice_submission` · `practice_baseline` · `practice_review`(진행 기록 DB · 표는 `ProgressStore.SCHEMA` 에 있다).
  * 처음 닿을 때 [ProgressStore] 의 표 만들기를 거친다(앱이 뜰 때 DB 가 없어 표가 아직 없을 수 있다 — 성공하기 전까지 호출마다 다시).
  * 실패는 DataAccessException 그대로(부르는 쪽이 503 · `recorded:false` 로 바꾼다). 순수 JDBC.
  */
@@ -55,6 +61,26 @@ class PracticeStore(private val jdbc: JdbcTemplate) : PracticeRecords {
                 submittedAt = row.getObject("submitted_at", OffsetDateTime::class.java).toInstant(),
             )
         }
+
+        private val reviewRow = RowMapper { row, _ ->
+            StoredReview(reviewOf(json.readTree(row.getString("review"))), row.getObject("created_at", OffsetDateTime::class.java).toInstant())
+        }
+
+        /** [PracticeReview.fields] 로 적은 것을 되돌린다 */
+        private fun reviewOf(node: JsonNode) = PracticeReview(
+            summary = textOrNull(node, "summary"),
+            good = node.get("good").values().map { ReviewPraise(it.get("text").stringValue(), locationOf(it)) },
+            issues = node.get("issues").values().map {
+                ReviewIssue(it.get("look").stringValue(), it.get("why").stringValue(), it.get("direction").stringValue(), locationOf(it))
+            },
+            next = textOrNull(node, "next"),
+            dropped = node.get("dropped").intValue(),
+        )
+
+        private fun locationOf(item: JsonNode): ReviewLocation? =
+            textOrNull(item, "file")?.let { ReviewLocation(it, item.get("line").intValue(), item.get("quote").stringValue()) }
+
+        private fun textOrNull(node: JsonNode, field: String): String? = node.get(field).takeUnless { it.isNull }?.stringValue()
 
         private fun statusOf(row: ResultSet): RunStatus =
             RunStatus.ofWire(row.getString("status")) ?: error("기록의 모르는 상태: ${row.getString("status")}")
@@ -165,4 +191,16 @@ class PracticeStore(private val jdbc: JdbcTemplate) : PracticeRecords {
     override fun hasSubmission(problemPath: String): Boolean = reach { database ->
         database.queryForObject("SELECT EXISTS (SELECT 1 FROM practice_submission WHERE problem_path = ?)", Boolean::class.java, problemPath)!!
     }
+
+    override fun findReview(submissionId: UUID): StoredReview? = reach { database -> storedReview(database, submissionId) }
+
+    /** 넣지 못한 것이 먼저 저장된 것 때문이면 그것을 돌려준다. 그 사이 제출이 지워져 다시 읽을 것이 없으면 저장하지 못한 것이다 */
+    override fun saveReview(submissionId: UUID, review: StoredReview): StoredReview = reach { database ->
+        database.update("INSERT INTO practice_review (submission_id, review, created_at) VALUES (?, ?::jsonb, ?) ON CONFLICT (submission_id) DO NOTHING",
+            submissionId, json.writeValueAsString(review.review.fields()), timestamp(review.createdAt))
+        storedReview(database, submissionId) ?: throw EmptyResultDataAccessException(1)
+    }
+
+    private fun storedReview(database: JdbcTemplate, submissionId: UUID): StoredReview? =
+        database.query("SELECT review, created_at FROM practice_review WHERE submission_id = ?", reviewRow, submissionId).singleOrNull()
 }

@@ -1,0 +1,18 @@
+{
+ "duration_seconds": 0.736556566,
+ "notice": "통과는 결과 파일(JUnit XML)의 테스트 이름이 기대 목록과 정확히 같고 전부 통과이며 테스트 도구가 실패 없이 끝났을 때만이다. 러너는 정직한 풀이와 실수를 가르고, 파일로 테스트 도구를 가리는 길(테스트 파일 · package.json · tsconfig.json · node_modules)과 실행 중에 테스트 파일을 고치는 길을 막는다. 테스트와 풀이가 한 실행 안에서 도는 한, 일부러 결과를 지어내는 코드(node:assert 바꾸기 · 결과 파일을 직접 쓰고 테스트 도구를 끝내기)는 막지 못한다.",
+ "output": "file:///work/src/mathutil.mjs:1\nexport function clamp(value, low, high) { return Math.max(low Math.min(value, high)); }\n                                                          ^^^\n\nSyntaxError: missing ) after argument list\n    at compileSourceTextModule (node:internal/modules/esm/utils:356:16)\n    at ModuleLoader.moduleStrategy (node:internal/modules/esm/translators:94:18)\n    at #translate (node:internal/modules/esm/loader:480:20)\n    at afterLoad (node:internal/modules/esm/loader:548:29)\n    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:553:12)\n    at #getOrCreateModuleJobAfterResolve (node:internal/modules/esm/loader:606:36)\n    at afterResolve (node:internal/modules/esm/loader:662:52)\n    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:668:12)\n    at ModuleJobSync.syncLink (node:internal/modules/esm/module_job:328:33)\n    at ModuleJobSync.link (node:internal/modules/esm/module_job:626:17)\n\nNode.js v26.14.0\n✖ mathutil.test.mjs (81.003037ms)\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 106.686372\n\n✖ failing tests:\n\ntest at mathutil.test.mjs:1:1\n✖ mathutil.test.mjs (81.003037ms)\n  'test failed'\n",
+ "output_truncated": false,
+ "overwritten_paths": [],
+ "reason": "missing_tests",
+ "runtime": "runc",
+ "status": "incomplete",
+ "tests": [
+  {
+   "duration_seconds": 0.081003,
+   "message": "test failed\n\n[Error: test failed] { code: 'ERR_TEST_FAILURE', failureType: 'testCodeFailure', cause: 'test failed', exitCode: 1, signal: null }\n\t\t",
+   "name": "mathutil.test.mjs::mathutil.test.mjs",
+   "outcome": "failed"
+  }
+ ]
+}

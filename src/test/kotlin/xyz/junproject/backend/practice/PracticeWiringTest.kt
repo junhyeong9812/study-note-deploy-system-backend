@@ -60,6 +60,13 @@ class PracticeWiringTest {
         assertTrue(badPath.body().contains("\"invalid_path\""), badPath.body())
         assertTrue(badPath.headers().firstValue("Cache-Control").orElse("").contains("no-store"))
 
+        val review = "/api/practice/submissions/11111111-2222-3333-4444-555555555555/review"
+        for (request in listOf(HttpRequest.newBuilder(url(review)).GET(), HttpRequest.newBuilder(url(review)).POST(HttpRequest.BodyPublishers.noBody()))) {
+            val answer = send(request)
+            assertEquals(403, answer.statusCode(), answer.body())
+            assertTrue(answer.headers().firstValue("Cache-Control").orElse("").contains("no-store"))
+        }
+
         // 층의 방향 — 컨트롤러는 기록 · DB 연결을 받지 않고 서비스를 받는다 · 서비스는 DB 연결 · 구현체를 받지 않는다
         // (뼈대의 생성자만으로는 초록이라 앱에 붙은 것과 한 테스트로 둔다 — 뼈대에서 이 테스트는 빨강)
         val controller = constructorParameterTypes(PracticeController::class.java)

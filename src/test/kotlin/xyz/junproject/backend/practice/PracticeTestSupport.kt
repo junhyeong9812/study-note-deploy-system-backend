@@ -3,6 +3,7 @@ package xyz.junproject.backend.practice
 import com.sun.net.httpserver.HttpServer
 import jakarta.servlet.http.Cookie
 import org.springframework.dao.DataAccessResourceFailureException
+import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.http.MediaType
 import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.test.web.servlet.MockMvc
@@ -21,6 +22,7 @@ import xyz.junproject.backend.practice.usecase.PracticeService
 import xyz.junproject.backend.practice.usecase.PracticeSourcePort
 import xyz.junproject.backend.practice.usecase.PracticeSubmission
 import xyz.junproject.backend.practice.usecase.PracticeSubmissionSummary
+import xyz.junproject.backend.practice.usecase.StoredReview
 import xyz.junproject.backend.practice.usecase.TreeEntry
 import xyz.junproject.backend.practice.usecase.TreeEntryKind
 import xyz.junproject.backend.progress.LogCapture
@@ -266,6 +268,7 @@ class FakePracticeSource : PracticeSourcePort {
 class FakePracticeRecords : PracticeRecords {
     val baselines: MutableMap<Triple<String, String, String>, List<String>> = Collections.synchronizedMap(linkedMapOf())
     val submissions: MutableList<PracticeSubmission> = Collections.synchronizedList(mutableListOf())
+    val reviews: MutableMap<UUID, StoredReview> = Collections.synchronizedMap(linkedMapOf())
     val calls: MutableList<String> = Collections.synchronizedList(mutableListOf())
     val failing: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
     val exploding: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
@@ -296,6 +299,14 @@ class FakePracticeRecords : PracticeRecords {
     override fun findSubmission(submissionId: UUID): PracticeSubmission? { call("findSubmission"); return submissions.firstOrNull { it.submissionId == submissionId } }
 
     override fun hasSubmission(problemPath: String): Boolean { call("hasSubmission"); return submissions.any { it.problemPath == problemPath } }
+
+    override fun findReview(submissionId: UUID): StoredReview? { call("findReview"); return reviews[submissionId] }
+
+    override fun saveReview(submissionId: UUID, review: StoredReview): StoredReview {
+        call("saveReview")
+        if (submissions.none { it.submissionId == submissionId }) throw DataIntegrityViolationException("no submission (fake)")
+        return reviews.putIfAbsent(submissionId, review) ?: review
+    }
 }
 
 /**
@@ -384,7 +395,8 @@ class FakeRunnerServer : AutoCloseable {
         /**
          * 러너가 실제로 준 200 의 몸(`src/test/resources/practice/runner-answers/<이름>.json` — P7-1 리뷰 2차의 실측 · Node 26 · 러너의 상한 그대로):
          * `javascript-passed` · `typescript-passed`(이름 = [PracticeFixtures.JAVASCRIPT_TESTS] · [PracticeFixtures.TYPESCRIPT_TESTS]) ·
-         * `typescript-build-failed`(`incomplete` · `build_failed` · 출력에 `TS2322`) · `javascript-tool-failed`(`incomplete` · `tool_failed`)
+         * `typescript-build-failed`(`incomplete` · `build_failed` · 출력에 `TS2322`) · `javascript-tool-failed`(`incomplete` · `tool_failed`) ·
+         * `javascript-syntax-error`(`incomplete` · `missing_tests` — 테스트 하나의 메시지는 `test failed` 뿐이고 까닭은 출력에 있다)
          * `rust-passed` · `rust-failed` · `rust-error` · `rust-build-failed` · `rust-timeout`(상한 1초) · `rust-rejected`(422 의 몸)
          */
         fun recordedAnswer(name: String): String =

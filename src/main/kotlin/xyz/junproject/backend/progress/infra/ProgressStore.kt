@@ -59,7 +59,7 @@ import java.util.UUID
 enum class AccountTransactionStage { AFTER_FIRST_LOCK, AFTER_VISITORS_LOCKED, AFTER_ATTEMPTS_LOCKED, BEFORE_COMMIT }
 
 /**
- * PostgreSQL 저장소 — 표 study_visitor · quiz_attempt · quiz_grade · reading_mark · quiz_opinion · study_prediction · study_contrast · 인출(S3b)의 표 · review_attempt · topic_report · 계정의 account · account_session(실습의 표 practice_submission · practice_baseline 도 여기서 만든다 — 쓰는 쪽은 PracticeStore).
+ * PostgreSQL 저장소 — 표 study_visitor · quiz_attempt · quiz_grade · reading_mark · quiz_opinion · study_prediction · study_contrast · 인출(S3b)의 표 · review_attempt · topic_report · 계정의 account · account_session(실습의 표 practice_submission · practice_baseline · practice_review 도 여기서 만든다 — 쓰는 쪽은 PracticeStore).
  * 표는 처음 닿을 때 만든다(만들기에 성공하기 전까지는 호출마다 다시 시도한다) — 뜬 직후의 미리 만들기는 설정이 부른다.
  * DB 에 닿지 못하면([couldNotConnect]) [unavailablePause] 동안은 DB 에 닿아 보지 않고 곧바로 실패한다(명세 15 · 16) — 요청마다 풀 대기(2초)를 치르지 않게.
  * 풀이 바닥나 기다리다 넘은 것 · SQL 오류는 그 요청만 실패한다(쉼을 걸지 않는다). 쉼은 흐른 시간([nanoTime])으로 잰다.
@@ -144,6 +144,14 @@ class ProgressStore(
                 expected_tests JSONB NOT NULL,
                 created_at     TIMESTAMPTZ NOT NULL,
                 PRIMARY KEY (problem_path, content_sha, baseline_epoch)
+            )
+            """,
+            // 제출 하나에 하나인 Claude 의 의견 — 제출이 50개 밖으로 밀려 지워지면 함께 지워진다
+            """
+            CREATE TABLE IF NOT EXISTS practice_review (
+                submission_id UUID PRIMARY KEY REFERENCES practice_submission (submission_id) ON DELETE CASCADE,
+                review        JSONB NOT NULL,
+                created_at    TIMESTAMPTZ NOT NULL
             )
             """,
             // 읽음 표시(⑩ S4 조각 2) — 덧붙이기만 한다. 상태 = 주제마다 mark_id 가 가장 큰 줄(쓰기가 방문자 줄의 잠금 아래에서 매겨 커밋 차례와 같다).
