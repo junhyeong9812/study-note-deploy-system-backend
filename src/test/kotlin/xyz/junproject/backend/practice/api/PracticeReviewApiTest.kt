@@ -90,6 +90,22 @@ class PracticeReviewApiTest {
     }
 
     @Test
+    fun `결함을 찾는 문제의 의견은 위치가 응답에도 저장에도 없다`() {
+        val huntingBed = PracticeReviewBed(records, clock, PracticeReviewFixtures.source(PracticeReviewFixtures.titled(PracticeReviewFixtures.HUNTING_TITLE)),
+            ClaudeRunnerClient(claude.url, StubRunner.SECRET, ObjectMapper(), clock, purpose = PracticeConfiguration.REVIEW_PURPOSE))
+        huntingBed.use {
+            val id = stored()
+            claude.respond = { claude.answered(answer(issues = listOf(issue(look = "sum.py 의 2줄"), issue(file = "sum.py", line = 2, quote = "return a - b"), issue(look = "SECOND-MARK")))) }
+            val response = it.post(id)
+            assertEquals(200, response.status, response.contentAsString)
+            assertEquals(listOf(mapOf("look" to "요구사항 1", "why" to "빼기를 한다", "direction" to "더하기로 바꾼다", "file" to null, "line" to null, "quote" to null)), review(response)!!["issues"])
+            for (place in listOf(response.contentAsString, it.get(id).contentAsString, records.reviews.getValue(id).toString())) {
+                for (mark in listOf("sum.py", "return a - b", "SECOND-MARK")) assertFalse(mark in place, place)
+            }
+        }
+    }
+
+    @Test
     fun `실행 자리가 용도를 모르면 설정이 틀린 것이라 ERROR 로 남긴다`() {
         claude.respond = { claude.refused(422, "unknown_purpose") }
         assertFailed(503, "claude_unavailable", bed.post(stored()))

@@ -186,4 +186,54 @@ class PracticeReviewAnswerTest {
             assertEquals("mark = '\\u2028'", review.issues.single().location?.quote)
         }
     }
+
+    // ── 결함을 찾는 문제 ──
+
+    private val huntingSource = PracticeReviewFixtures.source(PracticeReviewFixtures.titled(PracticeReviewFixtures.HUNTING_TITLE))
+    private val huntedFiles = listOf(SubmittedFile("sum.py", "def add(a, b):\n    return a - b\n"), SubmittedFile("notify/dispatch.py", "x = 1\n"))
+    private val hunting = request(submission(huntedFiles), huntingSource)
+    private val located = issue(file = "sum.py", line = 2, quote = "return a - b")
+
+    @Test
+    fun `결함을 찾는 문제에서는 위치를 지우고 막힌 곳은 처음 받은 하나만 남긴다`() {
+        val praise = linkedMapOf("text" to "이름이 뜻을 말한다", "file" to "sum.py", "line" to 1, "quote" to "def add(a, b):")
+        val text = answer(good = listOf(praise), issues = listOf(located, issue(look = "요구사항 2"), issue(look = "요구사항 3")))
+        val review = accepted(text, hunting)
+        assertEquals(listOf(ReviewPraise("이름이 뜻을 말한다", null)), review.good)
+        assertEquals(listOf(ReviewIssue("요구사항 1", "빼기를 한다", "더하기로 바꾼다", null)), review.issues)
+        assertEquals(0, review.dropped, "남긴 것 뒤의 수는 몇 군데인지를 말해 준다")
+        // 통과한 제출과 다른 문제는 그대로
+        val passedHunting = request(submission(huntedFiles, status = RunStatus.PASSED), huntingSource)
+        for (other in listOf(passedHunting, failed)) accepted(text, other).let {
+            assertEquals(listOf(2, null, null), it.issues.map { issue -> issue.location?.line })
+            assertEquals(1, it.good.single().location?.line)
+        }
+    }
+
+    @Test
+    fun `결함을 찾는 문제에서 파일의 이름이나 줄 번호를 말하는 글은 빼고 다음 것을 본다`() {
+        val places = listOf("sum.py 를 본다", "`notify/dispatch.py` 의 반복", "dispatch.py의 반복", "DISPATCH.PY", "12줄을 본다", "12째 줄", "12번째 줄", "12 번째 줄", "line 12", "Line 12 에서")
+        for (place in places) {
+            for (telling in listOf(issue(look = place), issue(why = place), issue(direction = place))) {
+                val review = accepted(answer(issues = listOf(telling, issue(look = "요구사항 2"), issue(look = "요구사항 3"))), hunting)
+                assertEquals(listOf("요구사항 2") to 1, review.issues.map { it.look } to review.dropped, place)
+                assertEquals(0, accepted(answer(issues = listOf(telling)), passed).dropped, place)
+                assertEquals(0, accepted(answer(issues = listOf(telling))).dropped, place)
+            }
+            val outside = accepted(answer(summary = place, good = listOf(linkedMapOf("text" to place)), next = place), hunting)
+            assertEquals(listOf(null, null, 0, 3), listOf(outside.summary, outside.next, outside.good.size, outside.dropped), place)
+        }
+        // 막힌 곳이 모두 빠지면 0개 — 답 전체는 다른 문제와 같은 규칙을 따른다
+        val telling = List(3) { issue(why = "12줄이 틀렸다") }
+        assertEquals(ReviewReading.Unusable(ReviewReading.Reason.ALL_DROPPED), hunting.read(answer(issues = telling), truncated = false))
+        val withPraise = accepted(answer(good = listOf(linkedMapOf("text" to "이름이 뜻을 말한다")), issues = telling), hunting)
+        assertEquals(0 to 3, withPraise.issues.size to withPraise.dropped)
+    }
+
+    @Test
+    fun `결함을 찾는 문제에서 요구사항의 수는 줄 번호로 보지 않는다`() {
+        val texts = listOf("첫 번째는 1초, 두 번째는 2초를 기다린다", "처음 것까지 세 번, 곧 3번까지 시도한다", "요구사항 6 줄 나누기를 다시 읽는다", "요구사항 6(줄 나누기)", "같은 금액의 줄 2개",
+            "1원씩 더한다", "10,000원짜리 줄", "30,000원 주문에 쓴다", "요구사항 1 ~ 3", "online 3", "id 가 line-1 인 주문", "한 줄에 하나씩")
+        for (text in texts) assertEquals(0, accepted(answer(summary = text, issues = listOf(issue(look = text, why = text, direction = text)), next = text), hunting).dropped, text)
+    }
 }

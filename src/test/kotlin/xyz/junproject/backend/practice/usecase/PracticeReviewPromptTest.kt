@@ -9,10 +9,12 @@ import org.junit.jupiter.api.Test
 import tools.jackson.databind.json.JsonMapper
 import xyz.junproject.backend.practice.FakeRunnerServer
 import xyz.junproject.backend.practice.PracticeFixtures
+import xyz.junproject.backend.practice.usecase.PracticeReviewFixtures.HUNTING_TITLE
 import xyz.junproject.backend.practice.usecase.PracticeReviewFixtures.problemFiles
 import xyz.junproject.backend.practice.usecase.PracticeReviewFixtures.request
 import xyz.junproject.backend.practice.usecase.PracticeReviewFixtures.source
 import xyz.junproject.backend.practice.usecase.PracticeReviewFixtures.submission
+import xyz.junproject.backend.practice.usecase.PracticeReviewFixtures.titled
 
 /** 의견의 프롬프트 — 재료 · 표지 · 상한 · 채점한 판 */
 class PracticeReviewPromptTest {
@@ -27,6 +29,23 @@ class PracticeReviewPromptTest {
             assertFalse("TESTS-MARK" in prompt, "$kind $status")
             assertEquals(kind == "design" && status == RunStatus.PASSED, "layers/adder.py" in prompt, "$kind $status")
         }
+    }
+
+    @Test
+    fun `결함을 찾는 문제는 통과하기 전에만 방향 하나를 묻고 다른 문제의 프롬프트는 그대로다`() {
+        fun promptOf(title: String, status: RunStatus) = request(submission(status = status), source(titled(title))).prompt
+        val told = listOf("많아야 셋 짚는다", "파일)은 적어도 된다", "어긋나 보이면", "몇째 줄이", "어떻게 고칠지를", "\"line\": 12", "issues 는 저마다")
+        val hidden = listOf("살펴볼 방향 하나만 말한다", "몇 군데인지", "issues 는 하나다", "언제나 null 로 둔다")
+        for (status in RunStatus.entries - RunStatus.REJECTED - RunStatus.PASSED) {
+            val hunting = promptOf(HUNTING_TITLE, status)
+            assertEquals(emptyList<String>(), told.filter { it in hunting }, "$status")
+            assertEquals(hidden, hidden.filter { it in hunting }, "$status")
+            val other = promptOf("두 수의 합", status)
+            assertEquals(told, told.filter { it in other }, "$status")
+            assertEquals(emptyList<String>(), hidden.filter { it in other }, "$status")
+            for (title in listOf("코드 리뷰 연습", "쿠폰의 코드 리뷰 — 둘")) assertEquals(other, promptOf(title, status), title)
+        }
+        assertEquals(promptOf("두 수의 합", RunStatus.PASSED), promptOf(HUNTING_TITLE, RunStatus.PASSED))
     }
 
     @Test

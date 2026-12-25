@@ -18,6 +18,12 @@ object PracticeReviewFixtures {
         put("solution/layers/adder.py", "# SOLUTION-MARK\n".toByteArray())
     }
 
+    /** [title] 의 문제 — 나머지 재료는 [problemFiles] 와 같다 */
+    fun titled(title: String): MutableMap<String, ByteArray> = problemFiles().apply { put("practice.json", PracticeFixtures.meta(title = title).toByteArray()) }
+
+    /** 숨은 결함을 찾는 문제의 제목 */
+    const val HUNTING_TITLE = "코드 리뷰 — 두 수의 합"
+
     fun source(files: Map<String, ByteArray> = problemFiles()) = FakePracticeSource().apply { putProblem(PracticeFixtures.SUM, files) }
 
     fun submission(

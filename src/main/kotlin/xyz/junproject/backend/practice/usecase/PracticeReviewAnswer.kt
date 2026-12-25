@@ -52,7 +52,8 @@ sealed interface ReviewReading {
 /**
  * Claude 의 답을 읽는다 — 바깥의 꼴이 틀리면 고쳐 쓰지 않고 답 전체를 버리고, 항목 하나의 꼴이 틀리거나 제출에서 확인되지 않으면 그 항목만 뺀다.
  * 위치와 인용은 프롬프트에 보인 줄([ReviewMaterials.gradedFiles])과 견준다. 떨어진 제출에서는 코드 덩어리와 모범 답안의 줄이 든 글도 뺀다.
- * 한계: 말로 풀어 쓴 정답과, 맞는 줄을 가리키는 틀린 까닭은 가려내지 못한다.
+ * 결함을 찾는 문제([ReviewMaterials.stillHunting])에서는 위치를 모두 지우고, 파일의 이름이나 줄 번호가 든 글도 빼고, 막힌 곳은 처음 받은 하나만 남긴다.
+ * 한계: 말로 풀어 쓴 정답(함수의 이름 · "25행" · "25 줄" 처럼 다르게 적은 자리 포함)과, 맞는 줄을 가리키는 틀린 까닭은 가려내지 못한다.
  */
 internal class PracticeReviewAnswer(private val materials: ReviewMaterials) {
     private companion object {
@@ -72,6 +73,8 @@ internal class PracticeReviewAnswer(private val materials: ReviewMaterials) {
         /** 답을 바깥에서 한 겹 싼 코드 울타리 — 앞뒤에 다른 글이 있으면 맞지 않는다 */
         val OUTER_CODE_FENCE = Regex("```(?:json)?\\s(.*)```", RegexOption.DOT_MATCHES_ALL)
         val CODE_FENCES = listOf("```", "~~~")
+        /** 줄 번호 — `12줄` · `12째 줄` · `12번째 줄` · `line 12`. 숫자와 띄어 쓴 `줄` 은 보지 않는다(`요구사항 6 줄 나누기`) */
+        val LINE_NUMBER = Regex("\\d\\s*번?째\\s*줄|\\d줄|\\blines?\\s*\\d", RegexOption.IGNORE_CASE)
         val LINE_BREAK = Regex("\\R")
         /** 지울 글자 — 줄바꿈과 탭은 빈칸으로 바꾸므로 남긴다 */
         val REMOVED = Regex("[\\p{Cc}\\p{Cf}\\p{Cs}&&[^\\t\\n\\u000B\\f\\r\\u0085]]")
@@ -128,7 +131,7 @@ internal class PracticeReviewAnswer(private val materials: ReviewMaterials) {
         val summary = outerTextOf(root, "summary")
         val next = outerTextOf(root, "next")
         val goodItems = itemsOf(root, "good")
-        val issueItems = itemsOf(root, "issues")
+        val issueItems = itemsOf(root, "issues").let { if (materials.stillHunting) upToFirstAccepted(it) else it }
         val shownSummary = summary?.let(::shownText)
         val shownNext = next?.let(::shownText)
         val good = goodItems.take(MAX_ITEMS).mapNotNull(::praiseOf)
@@ -136,6 +139,10 @@ internal class PracticeReviewAnswer(private val materials: ReviewMaterials) {
         val droppedTexts = listOf(summary to shownSummary, next to shownNext).count { (written, shown) -> written != null && shown == null }
         return PracticeReview(shownSummary, good, issues, shownNext, goodItems.size - good.size + issueItems.size - issues.size + droppedTexts)
     }
+
+    /** 처음 받을 수 있는 막힌 곳까지 — 그 뒤의 것은 뺀 수에도 세지 않는다(뺀 수가 몇 군데인지를 말해 준다). 받을 것이 없으면 모두 */
+    private fun upToFirstAccepted(items: List<JsonNode>): List<JsonNode> =
+        items.take(MAX_ITEMS).indexOfFirst { issueOf(it) != null }.let { if (it < 0) items else items.take(it + 1) }
 
     private fun itemsOf(root: JsonNode, field: String): List<JsonNode> =
         root.get(field).takeIf { it.isArray }?.values()?.toList() ?: throw Malformed()
@@ -173,7 +180,8 @@ internal class PracticeReviewAnswer(private val materials: ReviewMaterials) {
     private fun itemTextOf(item: JsonNode, field: String): String? =
         item.get(field).takeIf { it.isString }?.let { withoutHidden(it.stringValue()) }?.takeIf { it.isNotEmpty() }?.let(::shownText)
 
-    private fun hasNoLocation(item: JsonNode): Boolean = LOCATION_FIELDS.all { field -> item.get(field)?.isNull ?: true }
+    /** 결함을 찾는 문제에서는 적힌 위치를 보지 않고 버린다 */
+    private fun hasNoLocation(item: JsonNode): Boolean = materials.stillHunting || LOCATION_FIELDS.all { field -> item.get(field)?.isNull ?: true }
 
     /** 보이지 않는 글자를 지운 글 — 줄바꿈은 아직 남긴다([givesAnswerAway] 가 본다) */
     private fun withoutHidden(text: String): String = REMOVED.replace(text, "").trim()
@@ -214,13 +222,18 @@ internal class PracticeReviewAnswer(private val materials: ReviewMaterials) {
 
     // ── 답을 주는 글 ──────────────────────────────────────
 
-    /** 떨어진 제출에 고친 코드를 주는 글인가 — 코드 울타리 · 여러 줄 · 모범 답안의 줄 */
+    /** 떨어진 제출에 고친 코드를 주는 글인가 — 코드 울타리 · 여러 줄 · 모범 답안의 줄, 결함을 찾는 문제에서는 결함의 자리도 */
     private fun givesAnswerAway(text: String): Boolean {
         if (materials.passed) return false
         if (CODE_FENCES.any { it in text } || LINE_BREAK.containsMatchIn(text)) return true
+        if (materials.stillHunting && saysWhere(text)) return true
         val compactText = comparable(text)
         return solutionLines.any { it in compactText }
     }
+
+    /** 제출한 파일의 이름이나 줄 번호가 있는가 — 경로에도 마지막 이름이 들어 있다 */
+    private fun saysWhere(text: String): Boolean =
+        LINE_NUMBER.containsMatchIn(text) || materials.submission.files.any { text.contains(it.path.substringAfterLast('/'), ignoreCase = true) }
 
     /** 모범 답안에만 있는 긴 줄 — 제출 · 시작 코드 · 문제 글 · 테스트에 이미 있는 줄은 드러나는 것이 없다 */
     private val solutionLines: List<String> by lazy {

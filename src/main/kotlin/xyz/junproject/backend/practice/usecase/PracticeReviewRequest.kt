@@ -50,6 +50,9 @@ class PracticeReviewRequest private constructor(private val materials: ReviewMat
 internal class ReviewMaterials(val submission: PracticeSubmission, val problem: PracticeProblem) {
     val passed: Boolean = submission.status == RunStatus.PASSED
 
+    /** 숨은 결함을 학습자가 직접 찾는 문제(제목이 "코드 리뷰 — ")를 아직 풀지 못했다 — 의견이 결함의 자리나 수를 말하면 답을 대신 주게 된다 */
+    val stillHunting: Boolean = !passed && problem.meta.title.startsWith("코드 리뷰 — ")
+
     /** 채점에 쓰인 제출 파일(경로 → 줄) — 문제의 테스트가 덮어쓴 경로는 뺀다. 줄은 프롬프트에 보이는 그대로다 */
     val gradedFiles: Map<String, List<String>> = submission.files.filter { it.path !in submission.overwrittenPaths }
         .associate { it.path to ReviewText.visibleLines(it.content) }
