@@ -128,7 +128,7 @@ class FakeProgressRecords : ProgressRecords {
     override fun applyForAccount(githubId: Long, githubLogin: String?, now: Instant, pendingLimit: Int, sessions: AccountSessions): AccountApplication {
         call("applyForAccount")
         accounts[githubId]?.let { known ->
-            if (known.status == AccountStatus.PENDING) accounts[githubId] = known.copy(githubLogin = githubLogin)
+            if (known.status == AccountStatus.PENDING) accounts[githubId] = known.copy(githubLogin = githubLogin ?: known.githubLogin)
             return AccountApplication.Known(known.status)
         }
         if (pendingCount(sessions) >= pendingLimit) return AccountApplication.NotReceived

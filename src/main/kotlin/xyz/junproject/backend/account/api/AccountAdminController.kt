@@ -73,7 +73,7 @@ class AccountAdminController(private val accounts: AccountAdminService, private 
             "pending_limit" to accounts.pendingLimit, "login_available" to accounts.loginAvailable, "truncated" to listing.truncated)))
     }
 
-    /** 몸 `{"from","to"}` — 어드민이 본 상태와 바꿀 상태 */
+    /** 몸 `{"from","to"}` — 어드민이 본 상태와 바꿀 상태. JSON 이 아닌 몸도 400 이다 */
     @PostMapping("/{id}/status")
     fun changeStatus(
         request: HttpServletRequest,
@@ -81,7 +81,7 @@ class AccountAdminController(private val accounts: AccountAdminService, private 
         @RequestHeader(SECRET_HEADER, required = false) presentedSecret: String?,
         @RequestHeader("X-Request-Id", required = false) incomingId: String?,
     ): ResponseEntity<Map<String, Any?>> = authorized(presentedSecret, incomingId) { requestId ->
-        val body = AccountRequestBody.read(request)
+        val body = if (AccountRequestBody.isJson(request)) AccountRequestBody.read(request) else null
         val accountId = accountIdOf(id)
         val from = AccountStatus.of(AccountRequestBody.text(body, "from"))
         val to = AccountStatus.of(AccountRequestBody.text(body, "to"))

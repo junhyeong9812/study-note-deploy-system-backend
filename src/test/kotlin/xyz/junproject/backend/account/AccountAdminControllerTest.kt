@@ -105,6 +105,10 @@ class AccountAdminControllerTest {
     @Test
     fun `꼴이 틀리면 400 이고 저장소에 닿지 않는다`() {
         fun body(text: String) = post("/internal/accounts/$MEMBER/status").contentType("application/json").content(text)
+        listOf(null, "text/plain", "application/x-www-form-urlencoded", "broken").forEach { type ->
+            val request = post("/internal/accounts/$MEMBER/status").content("""{"from":"pending","to":"approved"}""")
+            assertRefused(400, "invalid_request", send(request.apply { type?.let { header("Content-Type", it) } }), "Content-Type $type")
+        }
         (listOf("", "{", "[]", "{}", """{"from":"pending"}""", """{"from":"pending","to":1}""", """{"from":"PENDING","to":"approved"}""").map(::body) +
             listOf("x", "0", "-7", "+7", "7.0", "99999999999999999999").flatMap { listOf(change(it, "pending", "approved"), remove(it, "pending")) } +
             listOf(remove(MEMBER, null), remove(MEMBER, ""), remove(MEMBER, "gone"))).forEach { assertRefused(400, "invalid_request", send(it)) }

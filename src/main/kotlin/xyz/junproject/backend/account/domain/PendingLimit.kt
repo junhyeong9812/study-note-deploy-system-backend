@@ -6,9 +6,9 @@ object PendingLimit {
     const val MAX = 1_000
     private val DIGITS = Regex("^[0-9]{1,4}$")
 
-    /** 0 ~ [MAX] 의 정수(앞뒤 공백은 뗀다) · 비었으면 [CLOSED] · 꼴이 틀리면 null */
+    /** 0 ~ [MAX] 의 정수(숫자만 — 부호도 앞뒤 공백도 틀린 꼴이다) · 비었으면 [CLOSED] · 꼴이 틀리면 null */
     fun parse(raw: String): Int? {
         if (raw.isBlank()) return CLOSED
-        return raw.trim().takeIf(DIGITS::matches)?.toInt()?.takeIf { it <= MAX }
+        return raw.takeIf(DIGITS::matches)?.toInt()?.takeIf { it <= MAX }
     }
 }

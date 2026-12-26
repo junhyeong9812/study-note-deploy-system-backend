@@ -454,7 +454,7 @@ interface ProgressRecords {
      */
     fun mergeIntoAccount(login: AccountLogin, sessions: AccountSessions): AccountMergeResult?
     /**
-     * 허용 목록에 없는 계정의 줄을 본다 — 있으면 그 상태(신청이면 이름만 새로 적는다), 없고 대기 수가 [pendingLimit] 보다 적으면 신청 줄을 하나 만든다.
+     * 허용 목록에 없는 계정의 줄을 본다 — 있으면 그 상태(신청이면 이름만 새로 적는다 — [githubLogin] 이 null 이면 전의 이름을 둔다), 없고 대기 수가 [pendingLimit] 보다 적으면 신청 줄을 하나 만든다.
      * 세기와 넣기는 한 줄로 서서 상한을 넘지 않는다. 대기 수에 허용 목록의 계정은 들지 않는다
      */
     fun applyForAccount(githubId: Long, githubLogin: String?, now: Instant, pendingLimit: Int, sessions: AccountSessions): AccountApplication

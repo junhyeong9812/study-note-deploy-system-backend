@@ -149,8 +149,8 @@ class AccountApprovalEngineTest {
         AccountStatus.entries.forEachIndexed { index, status -> account(100L + index, status) }
         val before = rows.snapshot().getValue("account")
         AccountStatus.entries.forEachIndexed { index, status -> assertEquals(AccountApplication.Known(status), apply(100L + index, limit = 0, login = "renamed")) }
-        val after = rows.snapshot().getValue("account")
-        assertEquals(before.map { if (it!!.contains("pending")) it.replace("member", "renamed") else it }.toSet(), after.toSet())
+        assertEquals(AccountApplication.Known(PENDING), apply(100, limit = 0, login = null), "이름의 꼴이 틀리면 전의 이름을 둔다")
+        assertEquals(before.map { if (it!!.contains("pending")) it.replace("member", "renamed") else it }.toSet(), rows.snapshot().getValue("account").toSet())
     }
 
     @Test

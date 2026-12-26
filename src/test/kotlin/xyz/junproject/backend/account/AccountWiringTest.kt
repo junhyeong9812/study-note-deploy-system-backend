@@ -97,7 +97,7 @@ class AccountWiringTest {
             }), "상한이 로그인을 껐다")
             return limit
         }
-        listOf(null to 0, "" to 0, "0" to 0, "1" to 1, " 50 " to 50, "1000" to 1000).forEach { (value, limit) -> assertEquals(limit, limitOf(value), "$value") }
+        listOf(null to 0, "" to 0, "0" to 0, "1" to 1, "50" to 50, "1000" to 1000).forEach { (value, limit) -> assertEquals(limit, limitOf(value), "$value") }
         assertTrue(logs.lines.none { it.contains("ACCOUNT_PENDING_LIMIT") })
         listOf("1001", "-1", "+5", "5.0", "VALUE-MARKER").forEachIndexed { index, value ->
             assertEquals(0, limitOf(value), value)

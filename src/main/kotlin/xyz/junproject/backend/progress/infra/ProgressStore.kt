@@ -1152,7 +1152,7 @@ class ProgressStore(
                 limitWaits(connection)
                 fun known(): AccountApplication.Known? {
                     val account = readAccount(connection, "SELECT $ACCOUNT_COLUMNS FROM account WHERE github_id = ? FOR UPDATE", githubId) ?: return null
-                    if (account.status == AccountStatus.PENDING) write(connection, "UPDATE account SET github_login = ? WHERE id = ?", githubLogin, account.id)
+                    if (account.status == AccountStatus.PENDING) write(connection, "UPDATE account SET github_login = COALESCE(?, github_login) WHERE id = ?", githubLogin, account.id)
                     return AccountApplication.Known(account.status)
                 }
                 known()?.let { return@inTransaction it }
