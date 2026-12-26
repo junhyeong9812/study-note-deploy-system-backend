@@ -98,8 +98,8 @@ class AccountConfiguration(
             progressRecords, studyProgressService, clock, requestLog)
     }
 
-    /** 로그인이 꺼져 있어도 허용 목록은 그대로 넘긴다 — 꺼진 동안 어드민이 주인의 계정을 지우지 못하게 */
+    /** 로그인이 꺼져 있어도 허용 목록은 그대로 넘긴다 — 꺼진 동안 어드민이 주인의 계정을 지우지 못하게. 비었거나 꼴이 틀리면 누가 주인인지 모르므로 null 이다 */
     @Bean
     fun accountAdminService(progressRecords: ProgressRecords, requestLog: RequestLog) = AccountAdminService(adminSecret,
-        AccountSessions(AllowedGithubIds.parse(allowedGithubIds).orEmpty()), pendingLimit, settings != null, progressRecords, Clock.systemUTC(), requestLog)
+        AllowedGithubIds.parse(allowedGithubIds)?.takeIf { it.isNotEmpty() }?.let(::AccountSessions), pendingLimit, settings != null, progressRecords, Clock.systemUTC(), requestLog)
 }

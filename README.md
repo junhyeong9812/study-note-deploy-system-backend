@@ -300,8 +300,8 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 
 - 계정 하나 = `{id, github_id, github_login \| null, status, applied_at, status_changed_at \| null, last_login_at, allowed_by_configuration}`. 신청이 오래된 것부터 먼저이고 나머지는 신청 시각의 최근 것부터, 1,000줄까지(넘으면 `truncated`). 로그인한 적이 없으면 `last_login_at` 은 신청 시각과 같다.
 - 되는 바꿈: `pending→approved` · `pending→rejected` · `rejected→approved` · `approved→suspended` · `suspended→approved`. 거절은 위 표의 차례(꼴 → 있는지 → 허용 목록 → 바꿈의 짝 → 본 상태)로 본다. 꼴에는 숫자 id · 상태의 낱말(소문자) · JSON 인 `Content-Type` 이 든다(몸의 모르는 칸은 무시한다).
-- 정지는 같은 트랜잭션에서 그 계정의 세션을 모두 지운다 — 풀어도 옛 세션은 듣지 않는다. 기록은 남는다. 삭제는 탈퇴와 같은 것을 지운다.
-- 설정의 허용 목록에 든 계정은 로그인이 꺼져 있어도 여기서 바꾸거나 지울 수 없다(409). 막으려면 설정에서 뺀다. 목록의 꼴이 틀렸으면 아무도 목록에 없는 것으로 본다.
+- 정지와 거절은 같은 트랜잭션에서 그 계정의 세션을 모두 지운다 — 다시 승인해도 옛 세션은 듣지 않는다. 기록은 남는다. 삭제는 탈퇴와 같은 것을 지운다.
+- 설정의 허용 목록에 든 계정은 로그인이 꺼져 있어도 여기서 바꾸거나 지울 수 없다(409). 막으려면 설정에서 뺀다. 목록이 비었거나 꼴이 틀렸으면 누가 주인인지 모르므로 모든 계정이 그렇다 — 목록 응답의 `allowed_by_configuration` 이 모두 `true` 이고 바꾸기와 삭제는 모두 409 다(`pending_count` 는 상한이 세는 수 그대로).
 - 로그: `account status changed account_id=<id> from=<> to=<>` · `account deleted account_id=<id> by=<admin|self>`.
 
 ## Claude 로 넘김

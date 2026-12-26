@@ -106,6 +106,29 @@ class AccountWiringTest {
         assertTrue(logs.lines.none { it.contains("VALUE-MARKER") })
     }
 
+    /** 문맥을 띄우는 쪽은 값의 공백을 떼므로 설정을 바로 만든다 */
+    @Test
+    fun `공백만 든 상한은 비운 것이 아니라 틀린 꼴이다`() {
+        fun configure(limit: String) = AccountConfiguration("", "", "", "", "", "", limit, "")
+        val warning = "WARN account applications: off(malformed=[ACCOUNT_PENDING_LIMIT])"
+        configure("")
+        assertFalse(logs.lines.contains(warning))
+        configure("  ")
+        assertEquals(1, logs.lines.count { it == warning }, logs.lines.toString())
+    }
+
+    @Test
+    fun `허용 목록을 쓸 수 없으면 어드민은 모든 계정을 목록에 든 것으로 본다`() {
+        listOf("", "11,octo").forEach { allowed ->
+            assertFalse(enabledWith(complete + ("ACCOUNT_ALLOWED_GITHUB_IDS" to allowed), inspect = { _, admin ->
+                listOf(11L, 12L).forEach { githubId ->
+                    val account = AccountRow(1, githubId, null, AccountStatus.PENDING, java.time.Instant.EPOCH, null, java.time.Instant.EPOCH)
+                    assertTrue(admin.allowedByConfiguration(account), "'$allowed' $githubId")
+                }
+            }))
+        }
+    }
+
     @Test
     fun `로그인이 꺼져 있으면 신청도 닫히지만 어드민은 허용 목록의 계정을 그대로 알아본다`() {
         val secret = "VALUE-MARKER-admin-0123456789abcdef"
