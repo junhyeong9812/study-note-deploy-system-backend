@@ -1145,14 +1145,17 @@ class ProgressStore(
             }
         }
 
-    /** 있는 줄은 상한의 잠금 없이 끝난다 — 잠금은 새로 넣으려는 쪽만 기다리고, 기다린 뒤 다시 본다(같은 사람이 먼저 넣었을 수 있다) */
+    /**
+     * 있는 줄은 상한의 잠금 없이 끝난다 — 잠금은 새로 넣으려는 쪽만 기다리고, 기다린 뒤 다시 본다(같은 사람이 먼저 넣었을 수 있다).
+     * 줄은 잠그지 않고 읽는다 — 잠그면 겹친 탈퇴 · 삭제의 끝을 기다렸다가 방금 지운 계정을 새 신청으로 되살린다. 그 사이의 바뀜은 합치기가 잠근 뒤에 본다
+     */
     override fun applyForAccount(githubId: Long, githubLogin: String?, now: Instant, pendingLimit: Int, sessions: AccountSessions): AccountApplication =
         reach { database ->
             inTransaction(database) { connection ->
                 limitWaits(connection)
                 fun known(): AccountApplication.Known? {
-                    val account = readAccount(connection, "SELECT $ACCOUNT_COLUMNS FROM account WHERE github_id = ? FOR UPDATE", githubId) ?: return null
-                    if (account.status == AccountStatus.PENDING) write(connection, "UPDATE account SET github_login = COALESCE(?, github_login) WHERE id = ?", githubLogin, account.id)
+                    val account = readAccount(connection, "SELECT $ACCOUNT_COLUMNS FROM account WHERE github_id = ?", githubId) ?: return null
+                    if (account.status == AccountStatus.PENDING) write(connection, "UPDATE account SET github_login = COALESCE(?, github_login) WHERE id = ? AND status = 'pending'", githubLogin, account.id)
                     return AccountApplication.Known(account.status)
                 }
                 known()?.let { return@inTransaction it }
