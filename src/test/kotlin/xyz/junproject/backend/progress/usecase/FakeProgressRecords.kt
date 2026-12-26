@@ -159,7 +159,7 @@ class FakeProgressRecords : ProgressRecords {
         call("changeAccountStatus")
         val account = accounts[accountId] ?: return AccountEdit.Refused(AccountRefusal.NOT_FOUND)
         refusal(account)?.let { return AccountEdit.Refused(it) }
-        if (to == AccountStatus.SUSPENDED) sessions.entries.removeIf { it.value.accountId == accountId }
+        if (to == AccountStatus.SUSPENDED || to == AccountStatus.REJECTED) sessions.entries.removeIf { it.value.accountId == accountId }
         return AccountEdit.Done(account.copy(status = to, statusChangedAt = now).also { accounts[accountId] = it })
     }
 

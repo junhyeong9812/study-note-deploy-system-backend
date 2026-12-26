@@ -60,7 +60,7 @@
 | I25 두 계정이 한 기록을 두고 | `AccountFlowEngineTest` T-I5d 둘 |
 | I26 허용은 목록이거나 `approved` | `AccountApplicationTest` 승인된 계정은 · 거절되거나 정지된 계정은 · 허용 목록의 계정은 · `AccountApprovalEngineTest` 승인된 계정만 합쳐지고 · `AccountApplicationEngineTest` I26 다섯 |
 | I27 합치기 직전의 정지 · 탈퇴 | `AccountApprovalEngineTest` 합치기가 계정 줄을 기다리는 사이 · 합치는 중에 온 정지는 · `AccountApplicationTest` 합치기 직전에(차지를 푼다) · `AccountApplicationEngineTest` I27 넷 |
-| I28 정지했다 풀어도 옛 세션은 듣지 않음 | `AccountApprovalEngineTest` 정지하면 그 계정의 세션만 · `AccountAdministrationEngineTest` I28 둘 |
+| I28 정지했다 풀어도 옛 세션은 듣지 않음 | `AccountApprovalEngineTest` 정지하면 그 계정의 세션만 · 허용 목록에서 빠진 대기를 거절하면 · `AccountAdministrationEngineTest` I28 둘 |
 | I29 계정마다 한 줄 · 상한 | `AccountApprovalEngineTest` 신청은 상한까지만 · 한꺼번에 신청해도 · 아직 끝나지 않은 신청이 있으면 · `AccountApplicationEngineTest` I29 일곱 |
 | I30 어드민의 비밀값 | `AccountAdminControllerTest` 비밀값이 없거나 틀리거나 · `AccountWiringTest` 어드민의 비밀값이 짧으면 · `AccountAdministrationEngineTest` I30 · `AccountSignupSettingsTest` 어드민의 비밀값이 |
 

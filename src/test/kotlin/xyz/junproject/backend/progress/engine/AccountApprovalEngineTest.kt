@@ -249,6 +249,17 @@ class AccountApprovalEngineTest {
     }
 
     @Test
+    fun `허용 목록에서 빠진 대기를 거절하면 세션이 사라져 나중에 승인해도 옛 세션은 듣지 않는다`() {
+        login(OWNER, "listed")
+        val dropped = jdbc.queryForObject("SELECT id FROM account WHERE github_id = $OWNER AND status = 'pending'", Long::class.java)!!
+        change(dropped, REJECTED)
+        assertEquals(0, rows.count("SELECT count(*) FROM account_session"))
+        change(dropped, APPROVED)
+        assertNull(store.findSessionVisitor("listed", NOW))
+        assertEquals(1, rows.count("SELECT count(*) FROM study_visitor WHERE account_id = $dropped"), "거절이 기록을 지웠다")
+    }
+
+    @Test
     fun `합치는 중에 온 정지는 방금 만든 세션까지 지운다`() {
         val member = account(MEMBER, APPROVED)
         lateinit var suspension: Future<AccountEdit>

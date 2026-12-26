@@ -1225,8 +1225,8 @@ class ProgressStore(
 
     override fun changeAccountStatus(accountId: Long, to: AccountStatus, now: Instant, refusal: (AccountRow) -> AccountRefusal?): AccountEdit =
         editAccount(accountId, refusal) { connection, _ ->
-            // 세션을 남겨 두면 정지를 풀었을 때 옛 세션이 되살아난다
-            if (to == AccountStatus.SUSPENDED) write(connection, "DELETE FROM account_session WHERE account_id = ?", accountId)
+            // 세션을 남겨 두면 다시 승인했을 때 옛 세션이 되살아난다 — 허용 목록에서 빠진 대기인 사람에게도 세션이 있을 수 있다
+            if (to == AccountStatus.SUSPENDED || to == AccountStatus.REJECTED) write(connection, "DELETE FROM account_session WHERE account_id = ?", accountId)
             readAccount(connection, "UPDATE account SET status = ?, status_changed_at = ? WHERE id = ? RETURNING $ACCOUNT_COLUMNS", to.word, timestamp(now), accountId)!!
         }
 

@@ -462,7 +462,7 @@ interface ProgressRecords {
     fun withdrawAccount(accountId: Long, sessionHash: String): Boolean
     /** 신청이 먼저(오래된 것부터), 나머지는 신청 시각의 최근 것부터 — [limit] 줄까지 */
     fun listAccounts(limit: Int, sessions: AccountSessions): AccountListing
-    /** 계정 줄을 잠그고 [refusal] 이 null 이면 상태를 바꾼다. 정지면 그 계정의 세션을 모두 함께 지운다(기록은 남는다) */
+    /** 계정 줄을 잠그고 [refusal] 이 null 이면 상태를 바꾼다. 정지 · 거절이면 그 계정의 세션을 모두 함께 지운다(기록은 남는다) */
     fun changeAccountStatus(accountId: Long, to: AccountStatus, now: Instant, refusal: (AccountRow) -> AccountRefusal?): AccountEdit
     /** 계정 줄을 잠그고 [refusal] 이 null 이면 기록 · 세션 · 계정 줄을 모두 지운다 */
     fun deleteAccount(accountId: Long, refusal: (AccountRow) -> AccountRefusal?): AccountEdit
