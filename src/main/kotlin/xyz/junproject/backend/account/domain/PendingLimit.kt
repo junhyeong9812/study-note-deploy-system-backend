@@ -8,7 +8,7 @@ object PendingLimit {
 
     /** 0 ~ [MAX] 의 정수(숫자만 — 부호도 앞뒤 공백도 틀린 꼴이다) · 비었으면 [CLOSED] · 꼴이 틀리면 null */
     fun parse(raw: String): Int? {
-        if (raw.isBlank()) return CLOSED
+        if (raw.isEmpty()) return CLOSED
         return raw.takeIf(DIGITS::matches)?.toInt()?.takeIf { it <= MAX }
     }
 }
