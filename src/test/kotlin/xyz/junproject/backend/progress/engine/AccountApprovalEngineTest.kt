@@ -117,15 +117,25 @@ class AccountApprovalEngineTest {
     }
 
     @Test
-    fun `새 자리의 표 준비는 합치기가 끝나기를 기다릴 뿐 서로 끊지 않는다`() {
+    fun `칸이 있으면 표 준비는 계정 줄을 쥔 합치기를 기다리지 않는다`() {
         rows.visitor(browserHash).also { rows.attempt(it, TOPIC, 1, 1) }
         login(OWNER, "first")
-        lateinit var preparation: Future<Unit>
-        atMergeStage = { stage ->
-            if (stage == AccountTransactionStage.AFTER_FIRST_LOCK) { preparation = later { ProgressStore(jdbc).createSchema() }; rows.awaitBlocked() }
-        }
+        atMergeStage = { stage -> if (stage == AccountTransactionStage.AFTER_FIRST_LOCK) later { ProgressStore(jdbc).createSchema() }.get(3, TimeUnit.SECONDS) }
         assertEquals(1, login(OWNER, "second", browserHash)!!.moved["quiz_attempt"])
-        preparation.result()
+    }
+
+    @Test
+    fun `칸을 더하려다 계정 줄에 막히면 곧 실패하고 다음 사용이 다시 더한다`() {
+        jdbc.execute("ALTER TABLE account DROP COLUMN status, DROP COLUMN status_changed_at")
+        jdbc.update("INSERT INTO account (github_id, created_at, last_login_at) VALUES ($MEMBER, now(), now())")
+        val starting = ProgressStore(jdbc)
+        withOpenTransaction { connection ->
+            connection.run("UPDATE account SET github_login = 'busy'")
+            val preparation = later { runCatching { starting.createSchema() }.exceptionOrNull() }
+            assertTrue(preparation.get(3, TimeUnit.SECONDS) is DataAccessException, "막혔는데 준비된 것으로 넘어갔다")
+            assertThrows(DataAccessException::class.java) { starting.listAccounts(10, SESSIONS) }
+        }
+        assertEquals(listOf(PENDING), starting.listAccounts(10, SESSIONS).accounts.map { it.status })
     }
 
     // ── 신청 ─────────────────────────────────────────────

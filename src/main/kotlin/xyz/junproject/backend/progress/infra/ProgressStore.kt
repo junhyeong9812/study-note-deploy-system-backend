@@ -91,8 +91,24 @@ class ProgressStore(
         /** 가입 신청의 세기와 넣기를 줄 세우는 잠금 번호 — 동시에 온 신청이 상한을 넘지 않게 */
         const val APPLICATION_LOCK = 7_310_250_003L
 
+        /** 기본값이 닫힌 쪽이다 — 이 칸을 모르는 옛 코드가 만든 줄도 신청으로 남는다(허용 목록의 계정은 목록으로 들어온다) */
+        private const val STATUS_COLUMN = "status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'suspended'))"
+        private const val STATUS_CHANGED_AT_COLUMN = "status_changed_at TIMESTAMPTZ"
+
+        /** 상태의 칸이 없던 계정 표인가 — 표가 아직 없으면 [SCHEMA] 가 칸까지 만든다 */
+        private const val LACKS_STATUS_COLUMNS = "SELECT to_regclass('account') IS NOT NULL AND (SELECT count(*) FROM pg_attribute " +
+            "WHERE attrelid = to_regclass('account') AND attname IN ('status', 'status_changed_at') AND NOT attisdropped) < 2"
+
+        /**
+         * 옛 계정 표에 상태의 칸을 더한다. 칸 더하기는 칸이 이미 있어도 표를 통째로 잠그고, 기다리는 동안 뒤에 온 조회까지 세운다 — 그래서 없을 때만 부르고 기다림을 짧게 끊는다
+         * (풀을 기다리는 상한 2초보다 짧다). 끊기면 표 준비 전체가 실패하고 다음 사용이 다시 한다. 표를 잠근 채 다른 표를 오래 기다리지 않게 이 상한은 준비가 끝날 때까지 남긴다
+         */
+        val ADD_STATUS_COLUMNS = listOf(
+            "SET LOCAL lock_timeout = '1s'",
+            "ALTER TABLE account ADD COLUMN IF NOT EXISTS $STATUS_COLUMN, ADD COLUMN IF NOT EXISTS $STATUS_CHANGED_AT_COLUMN",
+        )
+
         val SCHEMA = listOf(
-            // 맨 앞에 둔다 — 칸 더하기는 계정 표를 통째로 잠그므로, 계정 줄부터 잠그는 합치기 · 지우기와 같은 차례여야 서로 기다리지 않는다.
             // 계정 — GitHub 의 숫자 id 가 열쇠(login 은 바뀐다 — 표시용이고 꼴이 틀리면 NULL)
             """
             CREATE TABLE IF NOT EXISTS account (
@@ -100,15 +116,11 @@ class ProgressStore(
                 github_id     BIGINT NOT NULL UNIQUE,
                 github_login  TEXT,
                 created_at    TIMESTAMPTZ NOT NULL,
-                last_login_at TIMESTAMPTZ NOT NULL
+                last_login_at TIMESTAMPTZ NOT NULL,
+                $STATUS_COLUMN,
+                $STATUS_CHANGED_AT_COLUMN
             )
             """,
-            // 기본값이 닫힌 쪽이다 — 이 칸을 모르는 옛 코드가 만든 줄도 신청으로 남는다(허용 목록의 계정은 목록으로 들어온다)
-            """
-            ALTER TABLE account ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending'
-                CHECK (status IN ('pending', 'approved', 'rejected', 'suspended'))
-            """,
-            "ALTER TABLE account ADD COLUMN IF NOT EXISTS status_changed_at TIMESTAMPTZ",
             """
             CREATE TABLE IF NOT EXISTS study_visitor (
                 id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -1041,7 +1053,12 @@ class ProgressStore(
 
     private fun createTables() {
         underLock(jdbc, SCHEMA_LOCK) { connection ->
-            connection.createStatement().use { statement -> SCHEMA.forEach { statement.execute(it.trimIndent()) } }
+            connection.createStatement().use { statement ->
+                val lacksStatus = statement.executeQuery(LACKS_STATUS_COLUMNS).use { result -> result.next(); result.getBoolean(1) }
+                // 계정 표를 맨 먼저 잠근다 — 계정 줄부터 잠그는 합치기 · 지우기와 같은 차례여야 서로 기다리지 않는다
+                if (lacksStatus) ADD_STATUS_COLUMNS.forEach { statement.execute(it) }
+                SCHEMA.forEach { statement.execute(it.trimIndent()) }
+            }
         }
         schemaReady = true
     }
