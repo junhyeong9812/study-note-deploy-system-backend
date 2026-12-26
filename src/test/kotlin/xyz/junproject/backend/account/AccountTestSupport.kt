@@ -72,6 +72,7 @@ class AccountBed(
     logs: LogCapture,
     allowed: Set<Long>,
     nanoTime: () -> Long = System::nanoTime,
+    pendingLimit: Int = 0,
 ) {
     companion object {
         const val LOGIN_SECRET = "LOGIN-SECRET-MARKER-0123456789abcdef"
@@ -86,7 +87,7 @@ class AccountBed(
     }
 
     private val mockMvc: MockMvc = MockMvcBuilders.standaloneSetup(AccountController(
-        AccountLoginService(LoginSettings("client-id", FakeGitHub.REDIRECT_URI, LOGIN_SECRET, allowed), github, loginStates, records, progress, clock,
+        AccountLoginService(LoginSettings("client-id", FakeGitHub.REDIRECT_URI, LOGIN_SECRET, allowed, pendingLimit), github, loginStates, records, progress, clock,
             logs.requestLog, nanoTime), logs.requestLog)).build()
 
     /** 이 경로들의 모든 응답은 담아 두지 못한다(I15) */
@@ -101,6 +102,9 @@ class AccountBed(
 
     fun logout(cookie: Cookie?): MockHttpServletResponse =
         perform(post("/api/account/logout").contentType("application/json").content("{}").apply { cookie?.let { cookie(it) } })
+
+    fun withdraw(cookie: Cookie?, body: String = """{"confirm":"withdraw"}""", contentType: String = "application/json"): MockHttpServletResponse =
+        perform(post("/api/account/withdraw").contentType(contentType).content(body).apply { cookie?.let { cookie(it) } })
 }
 
 /** 브라우저 하나의 쿠키 상자 — 응답의 `Set-Cookie` 를 그대로 받아들인다 */

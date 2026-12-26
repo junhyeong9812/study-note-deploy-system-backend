@@ -5,6 +5,7 @@ import org.springframework.jdbc.core.JdbcTemplate
 import xyz.junproject.backend.progress.infra.ProgressStore
 import xyz.junproject.backend.progress.usecase.AccountLogin
 import xyz.junproject.backend.progress.usecase.AccountMergeResult
+import xyz.junproject.backend.progress.usecase.AccountSessions
 import java.sql.Timestamp
 import java.time.Duration
 import java.time.Instant
@@ -39,7 +40,7 @@ class AccountEngineRows(private val jdbc: JdbcTemplate, private val store: Progr
     fun visitor(hash: String, lastVisitOn: LocalDate = TODAY): Long = store.createVisitor(hash, lastVisitOn, NOW).id
 
     fun login(anonymousHash: String?, githubId: Long = GITHUB_ID, session: String = "session-${UUID.randomUUID()}", previousSession: String? = null): AccountMergeResult =
-        store.mergeIntoAccount(AccountLogin(githubId, "octo", anonymousHash, previousSession, session, NOW.plus(Duration.ofDays(31)), NOW, TODAY))
+        store.mergeIntoAccount(AccountLogin(githubId, "octo", anonymousHash, previousSession, session, NOW.plus(Duration.ofDays(31)), NOW, TODAY), AccountSessions(setOf(githubId)))!!
 
     // ── 줄 ───────────────────────────────────────────────
 

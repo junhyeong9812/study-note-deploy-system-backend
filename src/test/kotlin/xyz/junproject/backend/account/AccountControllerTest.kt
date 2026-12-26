@@ -130,7 +130,7 @@ class AccountControllerTest {
         assertEquals(VisitorToken.hash(session.value), login.sessionHash)
         assertEquals(now.plusSeconds(31L * 86_400), login.sessionExpiresAt)
         assertEquals(listOf<String?>("203.0.113.7"), loginStates.addresses)
-        assertEquals(mapOf("available" to true, "logged_in" to true, "login" to "octo-cat"), dataOf(perform(get("/api/account/me").cookie(session))))
+        assertEquals(mapOf("available" to true, "logged_in" to true, "login" to "octo-cat", "applications_open" to false), dataOf(perform(get("/api/account/me").cookie(session))))
 
         val verifier = started.cookie.value.split('.')[3]
         val outputs = logs.lines + response.contentAsString
@@ -161,12 +161,13 @@ class AccountControllerTest {
     }
 
     @Test
-    fun `허용 목록 밖의 계정은 저장소에 닿지 않는다`() {
+    fun `허용 목록 밖의 계정은 신청을 받지 않으면 계정 줄을 보기만 하고 아무것도 남기지 않는다`() {
         mvc = mockMvc(allowed = setOf(1))
         val visitor = anonymousVisitor()
-        val callsBefore = records.calls.size
+        records.calls.clear()
         assertRejected("not_allowed", callback(start(), visitor))
-        assertEquals(callsBefore, records.calls.size)
+        assertEquals(listOf("applyForAccount"), records.calls)
+        assertTrue(records.accounts.isEmpty())
         assertTrue(loginStates.claims.isEmpty())
     }
 
@@ -203,7 +204,7 @@ class AccountControllerTest {
             assertEquals(mapOf("logged_out" to false), dataOf(again))
             assertNull(again.getHeader("Set-Cookie"))
         }
-        assertEquals(mapOf("available" to true, "logged_in" to false, "login" to null), dataOf(perform(get("/api/account/me").cookie(session))))
+        assertEquals(mapOf("available" to true, "logged_in" to false, "login" to null, "applications_open" to false), dataOf(perform(get("/api/account/me").cookie(session))))
     }
 
     @Test
@@ -214,7 +215,7 @@ class AccountControllerTest {
         val callsBefore = records.calls.size
         assertEquals(404, perform(get("/api/account/login/start")).status)
         assertRejected("login_unavailable", perform(get("/api/account/login/callback").param("code", CODE)))
-        assertEquals(mapOf("available" to false, "logged_in" to false, "login" to null), dataOf(perform(get("/api/account/me").cookie(session))))
+        assertEquals(mapOf("available" to false, "logged_in" to false, "login" to null, "applications_open" to false), dataOf(perform(get("/api/account/me").cookie(session))))
         assertEquals(callsBefore, records.calls.size)
     }
 }

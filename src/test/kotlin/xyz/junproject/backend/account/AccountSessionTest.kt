@@ -33,7 +33,7 @@ class AccountSessionTest {
         StudyProgressService(records, Clock.fixed(at, ZoneOffset.UTC), logs.requestLog, accountSessions = AccountSessions(allowed))
 
     private fun login() = records.mergeIntoAccount(AccountLogin(7, "octo", null, null, hash, issuedAt.plus(StudyProgressService.SESSION_LIFETIME), issuedAt,
-        ReviewSchedule.dateOf(issuedAt)))
+        ReviewSchedule.dateOf(issuedAt)), AccountSessions(setOf(7)))
 
     private fun found(at: Instant) = service(at).identify("req-1", token) is VisitorLookup.Found
 

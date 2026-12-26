@@ -1,5 +1,6 @@
 package xyz.junproject.backend.progress.usecase
 
+import xyz.junproject.backend.progress.domain.AccountStatus
 import xyz.junproject.backend.progress.domain.Grade
 import xyz.junproject.backend.progress.domain.ReviewedAttempt
 import java.time.Instant
@@ -10,8 +11,39 @@ data class Visitor(val id: Long, val lastVisitOn: LocalDate)
 
 // ── 계정(GitHub 로그인)의 기록 주인과 세션 ──────────────────────
 
-/** 세션 토큰으로 찾은 것 — [visitor] 는 그 계정의 기록 주인. [githubLogin] 은 표시용(없으면 null) */
-data class SessionVisitor(val visitor: Visitor, val accountId: Long, val githubId: Long, val githubLogin: String?, val expiresAt: Instant)
+/** 세션 토큰으로 찾은 것 — [visitor] 는 그 계정의 기록 주인. [githubLogin] 은 표시용(없으면 null) · [status] 는 읽은 때의 계정의 상태 */
+data class SessionVisitor(val visitor: Visitor, val accountId: Long, val githubId: Long, val githubLogin: String?, val expiresAt: Instant, val status: AccountStatus)
+
+/** 계정 한 줄 — [appliedAt] = 줄이 생긴 때(신청 시각) · [lastLoginAt] 은 로그인한 적이 없으면 신청 시각과 같다 */
+data class AccountRow(
+    val id: Long, val githubId: Long, val githubLogin: String?, val status: AccountStatus,
+    val appliedAt: Instant, val statusChangedAt: Instant?, val lastLoginAt: Instant,
+)
+
+/** 허용 목록에 없는 계정이 로그인하려 할 때 계정 줄을 본 결과 */
+sealed interface AccountApplication {
+    /** 줄이 이미 있다 */
+    data class Known(val status: AccountStatus) : AccountApplication
+    /** 신청 줄을 새로 만들었다 — [pendingCount] 는 넣은 뒤의 대기 수 */
+    data class Received(val pendingCount: Int) : AccountApplication
+    /** 줄이 없고, 상한에 닿아 만들지 않았다 */
+    data object NotReceived : AccountApplication
+}
+
+/** 어드민의 목록 — [pendingCount] 는 상한이 세는 수(허용 목록의 계정은 빠진다) · [truncated] = 줄이 더 있다 */
+data class AccountListing(val accounts: List<AccountRow>, val pendingCount: Int, val truncated: Boolean)
+
+/** 어드민의 바꾸기 · 삭제를 거절한 까닭 — [word] 는 응답의 낱말 */
+enum class AccountRefusal(val word: String) {
+    NOT_FOUND("account_not_found"), ALLOWED_BY_CONFIGURATION("allowed_by_configuration"),
+    TRANSITION_NOT_ALLOWED("transition_not_allowed"), STATUS_CHANGED("status_changed"),
+}
+
+sealed interface AccountEdit {
+    /** [account] = 바꾼 뒤의 줄(삭제면 지우기 전의 줄) */
+    data class Done(val account: AccountRow) : AccountEdit
+    data class Refused(val reason: AccountRefusal) : AccountEdit
+}
 
 /**
  * 로그인 한 번의 합치기에 드는 것. [anonymousTokenHash] = 브라우저가 내민 익명 토큰의 해시(합치기의 원천 — 없으면 null) ·
@@ -416,9 +448,24 @@ interface ProgressRecords {
     fun deleteExpiredSessions(now: Instant): Int
     /**
      * 로그인 — 한 트랜잭션에서 계정을 만들거나 고치고, 브라우저의 익명 기록을 계정의 기록 주인 하나로 합치고, 세션을 넣는다.
-     * 두 쪽에 다 있는 단계 학습 단위는 더 최근에 쓴 쪽만 남는다(같으면 계정 쪽). 실패하면 아무것도 바뀌지 않고 예외
+     * 두 쪽에 다 있는 단계 학습 단위는 더 최근에 쓴 쪽만 남는다(같으면 계정 쪽). 실패하면 아무것도 바뀌지 않고 예외.
+     * 계정 줄을 잠근 뒤 [sessions] 로 허용을 다시 본다 — 허용이 아니면(그 사이 정지 · 탈퇴 · 삭제) 아무것도 바뀌지 않고 null.
+     * 줄이 없으면 설정의 허용 목록에 있는 계정만 새로 만든다
      */
-    fun mergeIntoAccount(login: AccountLogin): AccountMergeResult
+    fun mergeIntoAccount(login: AccountLogin, sessions: AccountSessions): AccountMergeResult?
+    /**
+     * 허용 목록에 없는 계정의 줄을 본다 — 있으면 그 상태(신청이면 이름만 새로 적는다), 없고 대기 수가 [pendingLimit] 보다 적으면 신청 줄을 하나 만든다.
+     * 세기와 넣기는 한 줄로 서서 상한을 넘지 않는다. 대기 수에 허용 목록의 계정은 들지 않는다
+     */
+    fun applyForAccount(githubId: Long, githubLogin: String?, now: Instant, pendingLimit: Int, sessions: AccountSessions): AccountApplication
+    /** 탈퇴 — [sessionHash] 가 아직 그 계정의 세션일 때만 [deleteAccount] 와 같은 것을 지운다. 지웠으면 참 */
+    fun withdrawAccount(accountId: Long, sessionHash: String): Boolean
+    /** 신청이 먼저(오래된 것부터), 나머지는 신청 시각의 최근 것부터 — [limit] 줄까지 */
+    fun listAccounts(limit: Int, sessions: AccountSessions): AccountListing
+    /** 계정 줄을 잠그고 [refusal] 이 null 이면 상태를 바꾼다. 정지면 그 계정의 세션을 모두 함께 지운다(기록은 남는다) */
+    fun changeAccountStatus(accountId: Long, to: AccountStatus, now: Instant, refusal: (AccountRow) -> AccountRefusal?): AccountEdit
+    /** 계정 줄을 잠그고 [refusal] 이 null 이면 기록 · 세션 · 계정 줄을 모두 지운다 */
+    fun deleteAccount(accountId: Long, refusal: (AccountRow) -> AccountRefusal?): AccountEdit
     /** 그 계정의 기록 주인을 지운다 — 기록과 그 계정의 세션 모두가 함께 지워지고 계정 줄은 남는다. 지운 시도의 수 */
     fun deleteAccountRecords(accountId: Long): Int
     /**

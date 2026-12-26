@@ -1,6 +1,7 @@
 package xyz.junproject.backend.progress.usecase
 
 import org.springframework.dao.DataAccessException
+import xyz.junproject.backend.progress.domain.AccountStatus
 import xyz.junproject.backend.progress.domain.Grade
 import xyz.junproject.backend.progress.domain.ReviewSchedule
 import xyz.junproject.backend.progress.domain.VisitorToken
@@ -15,9 +16,17 @@ import java.util.UUID
 /** 로그인한 요청의 계정 — [githubLogin] 은 표시용(없으면 null) */
 data class SessionAccount(val accountId: Long, val githubLogin: String?)
 
-/** 지금 듣는 계정 세션의 범위 — 허용 목록의 GitHub 숫자 id. 비면 로그인 기능이 꺼진 것이라 세션 표를 보지 않는다 */
+/** 지금 듣는 계정 세션의 범위 — [allowedGithubIds] = 설정의 허용 목록(GitHub 숫자 id). 비면 로그인 기능이 꺼진 것이라 세션 표를 보지 않는다 */
 data class AccountSessions(val allowedGithubIds: Set<Long>) {
     val enabled: Boolean get() = allowedGithubIds.isNotEmpty()
+
+    fun allowedByConfiguration(githubId: Long): Boolean = githubId in allowedGithubIds
+
+    /**
+     * 이 계정이 로그인한 채 쓸 수 있는가 — 허용 목록에 있거나 승인됨([status] 가 null 이면 계정 줄이 없다). 로그인 · 요청마다의 확인 · 합치기 안의 재확인이
+     * 모두 이것을 부른다. 목록이 상태보다 앞선다 — 어드민에서 실수해도 주인이 잠기지 않는다
+     */
+    fun permits(githubId: Long, status: AccountStatus?): Boolean = enabled && (allowedByConfiguration(githubId) || status == AccountStatus.APPROVED)
 
     companion object {
         val OFF = AccountSessions(emptySet())
@@ -27,7 +36,7 @@ data class AccountSessions(val allowedGithubIds: Set<Long>) {
 sealed interface VisitorLookup {
     /** [account] 는 세션 토큰으로 찾았을 때만 — 그때 [visitor] 는 그 계정의 기록 주인이다 */
     data class Found(val visitor: Visitor, val account: SessionAccount? = null) : VisitorLookup
-    /** 쿠키 없음 · 꼴이 틀림 · 목록에 없음 · 듣지 않는 세션(만료 · 허용 목록에서 빠짐 · 로그인 기능 꺼짐) */
+    /** 쿠키 없음 · 꼴이 틀림 · 목록에 없음 · 듣지 않는 세션(만료 · 허용되지 않는 계정 · 로그인 기능 꺼짐) */
     data object Unknown : VisitorLookup
     /** DB 오류로 확인하지 못함 — 새 토큰을 발급하지도 쿠키를 지우지도 않는다 */
     data object Unavailable : VisitorLookup
@@ -212,12 +221,12 @@ class StudyProgressService(
         }
     }
 
-    /** 세션 토큰의 계정과 그 기록 주인 — 로그인 기능이 꺼져 있으면 저장소에 묻지 않고, 허용 목록에서 빠진 계정이면 null. 연장의 실패는 요청을 막지 않는다 */
+    /** 세션 토큰의 계정과 그 기록 주인 — 로그인 기능이 꺼져 있으면 저장소에 묻지 않고, 허용되지 않는 계정이면 null. 연장의 실패는 요청을 막지 않는다 */
     private fun findSession(requestId: String, tokenHash: String): VisitorLookup.Found? {
         if (!accountSessions.enabled) return null
         val now = clock.instant()
         val session = records.findSessionVisitor(tokenHash, now) ?: return null
-        if (session.githubId !in accountSessions.allowedGithubIds) return null
+        if (!accountSessions.permits(session.githubId, session.status)) return null
         val extendBefore = now.plus(SESSION_EXTEND_BELOW)
         if (session.expiresAt.isBefore(extendBefore)) {
             try {

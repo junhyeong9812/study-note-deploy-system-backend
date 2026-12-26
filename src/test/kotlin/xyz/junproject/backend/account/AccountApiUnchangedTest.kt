@@ -184,7 +184,7 @@ class AccountApiUnchangedTest {
     private fun signedIn(): Cookie {
         val token = VisitorToken.issueSession()
         val now = world.clock.instant()
-        world.fake.mergeIntoAccount(AccountLogin(GITHUB_ID, "octo-cat", null, null, VisitorToken.hash(token), now.plus(Duration.ofDays(31)), now, world.today()))
+        world.fake.mergeIntoAccount(AccountLogin(GITHUB_ID, "octo-cat", null, null, VisitorToken.hash(token), now.plus(Duration.ofDays(31)), now, world.today()), AccountSessions(setOf(GITHUB_ID)))
         return Cookie(VISITOR_COOKIE, token)
     }
 

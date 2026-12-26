@@ -6,9 +6,16 @@ import org.springframework.jdbc.CannotGetJdbcConnectionException
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.RowMapper
+import xyz.junproject.backend.progress.domain.AccountStatus
 import xyz.junproject.backend.progress.domain.Grade
+import xyz.junproject.backend.progress.usecase.AccountApplication
+import xyz.junproject.backend.progress.usecase.AccountEdit
+import xyz.junproject.backend.progress.usecase.AccountListing
 import xyz.junproject.backend.progress.usecase.AccountLogin
 import xyz.junproject.backend.progress.usecase.AccountMergeResult
+import xyz.junproject.backend.progress.usecase.AccountRefusal
+import xyz.junproject.backend.progress.usecase.AccountRow
+import xyz.junproject.backend.progress.usecase.AccountSessions
 import xyz.junproject.backend.progress.usecase.AnswerSubmission
 import xyz.junproject.backend.progress.usecase.AttemptSummary
 import xyz.junproject.backend.progress.usecase.ContrastVerdict
@@ -55,7 +62,7 @@ import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.UUID
 
-/** 계정의 트랜잭션(합치기 · 기록 지우기)이 지나는 자리 — 테스트가 그 자리에서 멈추거나 실패시킨다(기록 지우기는 [AFTER_FIRST_LOCK] 만 지난다) */
+/** 계정의 트랜잭션(합치기 · 기록 지우기 · 계정 지우기)이 지나는 자리 — 테스트가 그 자리에서 멈추거나 실패시킨다(기록 지우기는 [AFTER_FIRST_LOCK] 만, 계정 지우기는 처음과 끝만 지난다) */
 enum class AccountTransactionStage { AFTER_FIRST_LOCK, AFTER_VISITORS_LOCKED, AFTER_ATTEMPTS_LOCKED, BEFORE_COMMIT }
 
 /**
@@ -65,7 +72,7 @@ enum class AccountTransactionStage { AFTER_FIRST_LOCK, AFTER_VISITORS_LOCKED, AF
  * 풀이 바닥나 기다리다 넘은 것 · SQL 오류는 그 요청만 실패한다(쉼을 걸지 않는다). 쉼은 흐른 시간([nanoTime])으로 잰다.
  * 시도 · 채점은 덧붙이기만 한다: 같은 번호는 `ON CONFLICT DO NOTHING` 뒤 다시 읽는다(고치지 않는다). 읽음 표시도 덧붙이기만 한다.
  * 예외는 로그인의 합치기([mergeIntoAccount])다 — 기록 줄의 주인(visitor_id)을 바꾸고 겹친 단계 학습 단위의 오래된 쪽을 지운다.
- * 계정 줄과 방문자 줄을 함께 잠그는 트랜잭션(합치기 · [deleteAccountRecords])은 계정 줄 → 방문자 줄(번호 차례) → 시도 줄(번호 차례)로 잠근다(교착 방지).
+ * 계정 줄과 방문자 줄을 함께 잠그는 트랜잭션(합치기 · [deleteAccountRecords] · 계정 지우기)은 계정 줄 → 방문자 줄(번호 차례) → 시도 줄(번호 차례)로 잠근다(교착 방지).
  */
 class ProgressStore(
     private val jdbc: JdbcTemplate,
@@ -81,8 +88,27 @@ class ProgressStore(
         const val SCHEMA_LOCK = 7_310_250_001L
         /** 보관 삭제를 줄 세우는 잠금 번호 — 두 자리가 같은 줄들을 지우며 서로 기다리다 교착하지 않게 */
         const val PURGE_LOCK = 7_310_250_002L
+        /** 가입 신청의 세기와 넣기를 줄 세우는 잠금 번호 — 동시에 온 신청이 상한을 넘지 않게 */
+        const val APPLICATION_LOCK = 7_310_250_003L
 
         val SCHEMA = listOf(
+            // 맨 앞에 둔다 — 칸 더하기는 계정 표를 통째로 잠그므로, 계정 줄부터 잠그는 합치기 · 지우기와 같은 차례여야 서로 기다리지 않는다.
+            // 계정 — GitHub 의 숫자 id 가 열쇠(login 은 바뀐다 — 표시용이고 꼴이 틀리면 NULL)
+            """
+            CREATE TABLE IF NOT EXISTS account (
+                id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                github_id     BIGINT NOT NULL UNIQUE,
+                github_login  TEXT,
+                created_at    TIMESTAMPTZ NOT NULL,
+                last_login_at TIMESTAMPTZ NOT NULL
+            )
+            """,
+            // 기본값이 닫힌 쪽이다 — 이 칸을 모르는 옛 코드가 만든 줄도 신청으로 남는다(허용 목록의 계정은 목록으로 들어온다)
+            """
+            ALTER TABLE account ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'approved', 'rejected', 'suspended'))
+            """,
+            "ALTER TABLE account ADD COLUMN IF NOT EXISTS status_changed_at TIMESTAMPTZ",
             """
             CREATE TABLE IF NOT EXISTS study_visitor (
                 id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -281,16 +307,6 @@ class ProgressStore(
                 UNIQUE (visitor_id, topic_path, kind, version)
             )
             """,
-            // 계정 — GitHub 의 숫자 id 가 열쇠(login 은 바뀐다 — 표시용이고 꼴이 틀리면 NULL)
-            """
-            CREATE TABLE IF NOT EXISTS account (
-                id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                github_id     BIGINT NOT NULL UNIQUE,
-                github_login  TEXT,
-                created_at    TIMESTAMPTZ NOT NULL,
-                last_login_at TIMESTAMPTZ NOT NULL
-            )
-            """,
             // 세션 — 토큰의 해시만 둔다. visitor_id = 그 계정의 기록 주인 — 지워지면(내 기록 지우기) 세션도 함께 지워져 모든 기기에서 로그아웃된다
             """
             CREATE TABLE IF NOT EXISTS account_session (
@@ -393,17 +409,53 @@ class ProgressStore(
         }
 
         /** 계정 줄을 만들거나 login · 마지막 로그인을 새로 적는다 — 이 문장이 계정 줄을 잠근다(같은 계정의 로그인은 여기서 한 줄로 선다) */
-        fun upsertAccount(connection: Connection, login: AccountLogin): Long =
-            connection.prepareStatement(
-                "INSERT INTO account (github_id, github_login, created_at, last_login_at) VALUES (?, ?, ?, ?) ON CONFLICT (github_id) DO UPDATE " +
-                    "SET github_login = EXCLUDED.github_login, last_login_at = EXCLUDED.last_login_at RETURNING id",
-            ).use { statement ->
-                statement.setLong(1, login.githubId)
-                statement.setString(2, login.githubLogin)
-                statement.setObject(3, timestamp(login.now))
-                statement.setObject(4, timestamp(login.now))
-                statement.executeQuery().use { result -> result.next(); result.getLong(1) }
+        fun upsertAccount(connection: Connection, login: AccountLogin): AccountRow =
+            readAccount(connection, "INSERT INTO account (github_id, github_login, created_at, last_login_at) VALUES (?, ?, ?, ?) ON CONFLICT (github_id) DO UPDATE " +
+                "SET github_login = EXCLUDED.github_login, last_login_at = EXCLUDED.last_login_at RETURNING $ACCOUNT_COLUMNS",
+                login.githubId, login.githubLogin, timestamp(login.now), timestamp(login.now))!!
+
+        /** 있는 계정 줄에만 login · 마지막 로그인을 적고 잠근다 — 줄이 없으면(그 사이 탈퇴 · 삭제) 만들지 않고 null */
+        fun touchAccount(connection: Connection, login: AccountLogin): AccountRow? =
+            readAccount(connection, "UPDATE account SET github_login = ?, last_login_at = ? WHERE github_id = ? RETURNING $ACCOUNT_COLUMNS",
+                login.githubLogin, timestamp(login.now), login.githubId)
+
+        const val ACCOUNT_COLUMNS = "id, github_id, github_login, status, created_at, status_changed_at, last_login_at"
+
+        val accountRow = RowMapper { row, _ ->
+            AccountRow(
+                id = row.getLong("id"),
+                githubId = row.getLong("github_id"),
+                githubLogin = row.getString("github_login"),
+                status = AccountStatus.of(row.getString("status"))!!,
+                appliedAt = row.getObject("created_at", OffsetDateTime::class.java).toInstant(),
+                statusChangedAt = row.getObject("status_changed_at", OffsetDateTime::class.java)?.toInstant(),
+                lastLoginAt = row.getObject("last_login_at", OffsetDateTime::class.java).toInstant(),
+            )
+        }
+
+        /** [ACCOUNT_COLUMNS] 를 돌려주는 문장의 첫 줄 — 없으면 null */
+        fun readAccount(connection: Connection, sql: String, vararg values: Any?): AccountRow? = connection.prepareStatement(sql).use { statement ->
+            values.forEachIndexed { index, value -> statement.setObject(index + 1, value) }
+            statement.executeQuery().use { result -> if (result.next()) accountRow.mapRow(result, 0) else null }
+        }
+
+        /** 상한이 세는 대기 수 — 허용 목록의 계정은 신청 없이 들어오므로 세지 않는다 */
+        fun countPending(connection: Connection, sessions: AccountSessions): Int =
+            connection.prepareStatement("SELECT count(*) FROM account WHERE status = 'pending' AND github_id <> ALL (?)").use { statement ->
+                statement.setArray(1, connection.createArrayOf("int8", sessions.allowedGithubIds.toTypedArray()))
+                statement.executeQuery().use { result -> result.next(); result.getInt(1) }
             }
+
+        /** 이 트랜잭션의 잠금 기다림은 3초 · 문장은 5초에서 끊는다 — 부르는 쪽(로그인 콜백)의 기한을 넘기지 않게 */
+        fun limitWaits(connection: Connection) = connection.createStatement().use { statement ->
+            statement.execute("SET LOCAL lock_timeout = '3s'")
+            statement.execute("SET LOCAL statement_timeout = '5s'")
+        }
+
+        fun lockUntilCommit(connection: Connection, lock: Long) = connection.prepareStatement("SELECT pg_advisory_xact_lock(?)").use { statement ->
+            statement.setLong(1, lock)
+            statement.executeQuery().close()
+        }
 
         /** 계정의 기록 주인과 (있으면) 익명 토큰의 방문자를 번호의 차례로 잠근다 — token_hash 마다의 번호. 기다리는 사이 지워졌거나 계정으로 간 줄은 빠진다 */
         fun lockAccountVisitors(connection: Connection, accountHash: String, anonymousHash: String?): Map<String, Long> =
@@ -983,10 +1035,7 @@ class ProgressStore(
     /** 한 트랜잭션 안에서 [lock] 을 잡고 [work] 를 돈다 — 잠금은 트랜잭션이 끝나면 풀린다 */
     private fun <T> underLock(target: JdbcTemplate, lock: Long, work: (Connection) -> T): T =
         inTransaction(target) { connection ->
-            connection.prepareStatement("SELECT pg_advisory_xact_lock(?)").use { statement ->
-                statement.setLong(1, lock)
-                statement.executeQuery().close()
-            }
+            lockUntilCommit(connection, lock)
             work(connection)
         }
 
@@ -1006,14 +1055,14 @@ class ProgressStore(
     override fun findSessionVisitor(tokenHash: String, now: Instant): SessionVisitor? =
         reach { database -> database.query(
             """
-            SELECT v.id, v.last_visit_on, a.id AS account_id, a.github_id, a.github_login, s.expires_at
+            SELECT v.id, v.last_visit_on, a.id AS account_id, a.github_id, a.github_login, a.status, s.expires_at
             FROM account_session s
             JOIN account a       ON a.id = s.account_id
             JOIN study_visitor v ON v.id = s.visitor_id AND v.account_id = s.account_id
             WHERE s.token_hash = ? AND s.expires_at > ?
             """.trimIndent(),
             { row, number -> SessionVisitor(visitorRow.mapRow(row, number), row.getLong("account_id"), row.getLong("github_id"), row.getString("github_login"),
-                row.getObject("expires_at", OffsetDateTime::class.java).toInstant()) },
+                row.getObject("expires_at", OffsetDateTime::class.java).toInstant(), AccountStatus.of(row.getString("status"))!!) },
             tokenHash, timestamp(now)).singleOrNull() }
 
     override fun extendSession(tokenHash: String, expiresAt: Instant, onlyIfBefore: Instant): Int =
@@ -1028,16 +1077,19 @@ class ProgressStore(
 
     /**
      * 잠금의 차례: 계정 줄 → 방문자 줄(번호 차례) → 겹친 주제의 학습 시도 줄(번호 차례). 기다림은 3초 · 문장은 5초에서 끊는다 — 부르는 쪽의 기한을 넘기지 않게.
-     * 계정의 기록 주인이 없으면 브라우저의 방문자 줄이 그대로 기록 주인이 되고(옛 익명 토큰은 더는 닿지 않는다), 있으면 줄을 옮긴 뒤 브라우저의 방문자 줄을 지운다
+     * 계정의 기록 주인이 없으면 브라우저의 방문자 줄이 그대로 기록 주인이 되고(옛 익명 토큰은 더는 닿지 않는다), 있으면 줄을 옮긴 뒤 브라우저의 방문자 줄을 지운다.
+     * 허용은 계정 줄을 잠근 뒤에 본다 — 먼저 커밋한 정지 · 지우기는 여기서 보이고, 뒤에 온 것은 이 합치기의 끝을 기다려 방금 만든 세션까지 지운다
      */
-    override fun mergeIntoAccount(login: AccountLogin): AccountMergeResult =
+    override fun mergeIntoAccount(login: AccountLogin, sessions: AccountSessions): AccountMergeResult? =
         reach { database ->
             inTransaction(database) { connection ->
-                connection.createStatement().use { statement ->
-                    statement.execute("SET LOCAL lock_timeout = '3s'")
-                    statement.execute("SET LOCAL statement_timeout = '5s'")
+                limitWaits(connection)
+                val account = if (sessions.allowedByConfiguration(login.githubId)) upsertAccount(connection, login) else touchAccount(connection, login)
+                if (account == null || !sessions.permits(login.githubId, account.status)) {
+                    connection.rollback()
+                    return@inTransaction null
                 }
-                val accountId = upsertAccount(connection, login)
+                val accountId = account.id
                 mergeHook(AccountTransactionStage.AFTER_FIRST_LOCK)
                 val accountHash = accountTokenHash(accountId)
                 val locked = lockAccountVisitors(connection, accountHash, login.anonymousTokenHash)
@@ -1090,6 +1142,83 @@ class ProgressStore(
                     statement.setBoolean(2, true)
                     statement.executeQuery().use { result -> result.next(); result.getInt(1) }
                 }
+            }
+        }
+
+    /** 있는 줄은 상한의 잠금 없이 끝난다 — 잠금은 새로 넣으려는 쪽만 기다리고, 기다린 뒤 다시 본다(같은 사람이 먼저 넣었을 수 있다) */
+    override fun applyForAccount(githubId: Long, githubLogin: String?, now: Instant, pendingLimit: Int, sessions: AccountSessions): AccountApplication =
+        reach { database ->
+            inTransaction(database) { connection ->
+                limitWaits(connection)
+                fun known(): AccountApplication.Known? {
+                    val account = readAccount(connection, "SELECT $ACCOUNT_COLUMNS FROM account WHERE github_id = ? FOR UPDATE", githubId) ?: return null
+                    if (account.status == AccountStatus.PENDING) write(connection, "UPDATE account SET github_login = ? WHERE id = ?", githubLogin, account.id)
+                    return AccountApplication.Known(account.status)
+                }
+                known()?.let { return@inTransaction it }
+                if (pendingLimit <= 0) return@inTransaction AccountApplication.NotReceived
+                lockUntilCommit(connection, APPLICATION_LOCK)
+                known()?.let { return@inTransaction it }
+                val pending = countPending(connection, sessions)
+                if (pending >= pendingLimit) return@inTransaction AccountApplication.NotReceived
+                insert(connection, "INSERT INTO account (github_id, github_login, created_at, last_login_at, status) VALUES (?, ?, ?, ?, 'pending')",
+                    githubId, githubLogin, timestamp(now), timestamp(now))
+                AccountApplication.Received(pending + 1)
+            }
+        }
+
+    private fun lockAccount(connection: Connection, accountId: Long): AccountRow? =
+        readAccount(connection, "SELECT $ACCOUNT_COLUMNS FROM account WHERE id = ? FOR UPDATE", accountId)
+
+    /** 잠근 계정의 기록 → 세션 → 계정 줄을 지운다 — 탈퇴와 어드민의 삭제가 함께 쓴다 */
+    private fun removeAccount(connection: Connection, accountId: Long) {
+        deleteHook(AccountTransactionStage.AFTER_FIRST_LOCK)
+        lockAccountVisitors(connection, accountTokenHash(accountId), null).values.forEach { write(connection, "DELETE FROM study_visitor WHERE id = ?", it) }
+        write(connection, "DELETE FROM account_session WHERE account_id = ?", accountId)
+        write(connection, "DELETE FROM account WHERE id = ?", accountId)
+        deleteHook(AccountTransactionStage.BEFORE_COMMIT)
+    }
+
+    /** 계정 줄을 잠근 뒤 세션을 다시 본다 — 요청을 확인한 뒤 정지됐으면 세션이 없어 지우지 않는다(정지된 줄이 사라져 다시 신청되지 않게) */
+    override fun withdrawAccount(accountId: Long, sessionHash: String): Boolean =
+        reach { database ->
+            inTransaction(database) { connection ->
+                lockAccount(connection, accountId) ?: return@inTransaction false
+                val listening = connection.prepareStatement("SELECT 1 FROM account_session WHERE token_hash = ? AND account_id = ?").use { statement ->
+                    statement.setString(1, sessionHash)
+                    statement.setLong(2, accountId)
+                    statement.executeQuery().use { it.next() }
+                }
+                if (listening) removeAccount(connection, accountId)
+                listening
+            }
+        }
+
+    override fun listAccounts(limit: Int, sessions: AccountSessions): AccountListing =
+        reach { database ->
+            val accounts = database.query(
+                "SELECT $ACCOUNT_COLUMNS FROM account ORDER BY (status = 'pending') DESC, CASE WHEN status = 'pending' THEN created_at END, created_at DESC, id LIMIT ?",
+                accountRow, limit + 1)
+            val pending = database.execute(ConnectionCallback { connection -> countPending(connection, sessions) })!!
+            AccountListing(accounts.take(limit), pending, truncated = accounts.size > limit)
+        }
+
+    override fun changeAccountStatus(accountId: Long, to: AccountStatus, now: Instant, refusal: (AccountRow) -> AccountRefusal?): AccountEdit =
+        editAccount(accountId, refusal) { connection, _ ->
+            // 세션을 남겨 두면 정지를 풀었을 때 옛 세션이 되살아난다
+            if (to == AccountStatus.SUSPENDED) write(connection, "DELETE FROM account_session WHERE account_id = ?", accountId)
+            readAccount(connection, "UPDATE account SET status = ?, status_changed_at = ? WHERE id = ? RETURNING $ACCOUNT_COLUMNS", to.word, timestamp(now), accountId)!!
+        }
+
+    override fun deleteAccount(accountId: Long, refusal: (AccountRow) -> AccountRefusal?): AccountEdit =
+        editAccount(accountId, refusal) { connection, account -> account.also { removeAccount(connection, accountId) } }
+
+    private fun editAccount(accountId: Long, refusal: (AccountRow) -> AccountRefusal?, edit: (Connection, AccountRow) -> AccountRow): AccountEdit =
+        reach { database ->
+            inTransaction(database) { connection ->
+                val account = lockAccount(connection, accountId) ?: return@inTransaction AccountEdit.Refused(AccountRefusal.NOT_FOUND)
+                refusal(account)?.let { return@inTransaction AccountEdit.Refused(it) }
+                AccountEdit.Done(edit(connection, account))
             }
         }
 
