@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import xyz.junproject.backend.account.usecase.AccountLoginService
 import xyz.junproject.backend.account.usecase.AccountView
+import xyz.junproject.backend.account.usecase.ConfirmedLogin
 import xyz.junproject.backend.account.usecase.LoginCallback
 import xyz.junproject.backend.account.usecase.WithdrawResult
 import xyz.junproject.backend.chat.domain.VisitorAddress
@@ -102,7 +103,7 @@ class AccountController(private val accountLoginService: AccountLoginService, pr
         return answer(HttpStatus.UNSUPPORTED_MEDIA_TYPE, Envelope.fail("unsupported_media_type"))
     }
 
-    /** 탈퇴 — 되돌릴 수 없어 몸 `{"confirm":"withdraw"}` 를 함께 요구한다. 지웠을 때만 쿠키를 거둔다 */
+    /** 탈퇴 — 되돌릴 수 없어 몸 `{"confirm":"withdraw"}` 를 함께 요구한다. 몸의 `login`(확인 화면이 보인 이름 · 없어도 된다)이 세션의 계정과 다르면 409. 지웠을 때만 쿠키를 거둔다 */
     @PostMapping("/withdraw")
     fun withdraw(
         request: HttpServletRequest,
@@ -111,13 +112,17 @@ class AccountController(private val accountLoginService: AccountLoginService, pr
     ): ResponseEntity<Map<String, Any?>> {
         val requestId = requestLog.acceptOrIssue(incomingId)
         if (!AccountRequestBody.isJson(request)) return unsupportedMediaType(requestId, "withdraw")
-        if (AccountRequestBody.text(AccountRequestBody.read(request), "confirm") != "withdraw") {
+        val body = AccountRequestBody.read(request)
+        val shownLogin = body?.get("login")
+        if (AccountRequestBody.text(body, "confirm") != "withdraw" || (shownLogin != null && !shownLogin.isString && !shownLogin.isNull)) {
             requestLog.log(requestId, "account withdraw rejected(invalid_request)", "warning")
             return answer(HttpStatus.BAD_REQUEST, Envelope.fail("invalid_request"))
         }
-        return when (accountLoginService.withdraw(requestId, visitorToken)) {
+        val confirmed = shownLogin?.let { ConfirmedLogin(AccountRequestBody.text(body, "login")) }
+        return when (accountLoginService.withdraw(requestId, visitorToken, confirmed)) {
             WithdrawResult.WITHDRAWN -> answer(HttpStatus.OK, Envelope.ok(mapOf("withdrawn" to true)), listOf(VisitorCookie.expire()))
             WithdrawResult.LOGIN_REQUIRED -> answer(HttpStatus.UNAUTHORIZED, Envelope.fail("login_required"))
+            WithdrawResult.ACCOUNT_CHANGED -> answer(HttpStatus.CONFLICT, Envelope.fail("account_changed"))
             WithdrawResult.STORAGE_UNAVAILABLE -> answer(HttpStatus.SERVICE_UNAVAILABLE, Envelope.fail("storage_unavailable"))
         }
     }

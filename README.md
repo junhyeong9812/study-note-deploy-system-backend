@@ -266,7 +266,7 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 | `GET /api/account/login/callback?code=&state=`(또는 `?error=&state=`) | 늘 200 `{result, return_to \| null}` · `ok` 일 때만 `study_visitor` 를 세션 토큰으로 바꾼다 · `Referrer-Policy: no-referrer` |
 | `GET /api/account/me` | `{available, logged_in, login \| null, applications_open}` · DB 장애면 503 `storage_unavailable` · `applications_open` = 로그인이 켜져 있고 신청의 상한이 0 보다 크다(설정만 본다 — 줄이 찼는지는 보지 않는다) |
 | `POST /api/account/logout`(JSON — 아니면 415) | `{logged_out}` · 지운 세션이 있을 때만 `study_visitor` 를 만료시킨다 |
-| `POST /api/account/withdraw`(JSON — 아니면 415) 몸 `{"confirm":"withdraw"}`(아니면 400 `invalid_request`) | `{withdrawn: true}` + `study_visitor` 만료 · 듣는 세션이 없으면 401 `login_required` · DB 장애면 503 `storage_unavailable`(쿠키 그대로) |
+| `POST /api/account/withdraw`(JSON — 아니면 415) 몸 `{"confirm":"withdraw"}`(아니면 400 `invalid_request`) | `{withdrawn: true}` + `study_visitor` 만료 · 몸에 `login`(확인 화면이 보인 GitHub 이름 · 글자 또는 `null`)을 실으면 세션의 계정과 견주어 다르면 409 `account_changed`(아무것도 지우지 않는다) · 듣는 세션이 없으면 401 `login_required` · DB 장애면 503 `storage_unavailable`(쿠키 그대로) |
 
 - `result`: `ok` · `denied` · `state_mismatch` · `state_expired` · `state_reused` · `invalid_request` · `code_rejected` · `github_unavailable` · `not_allowed` · `storage_unavailable` · `busy` · `login_unavailable` · `pending` · `closed`.
 - **허용**: 설정의 허용 목록에 있거나 계정의 상태(`account.status`)가 `approved` 다. 로그인 · 요청마다의 확인 · 합치기가 계정 줄을 잠근 뒤의 재확인이 모두 `AccountSessions.permits` 하나를 부른다. 허용이 아니면 세션도 합치기도 없고, 브라우저의 쿠키와 익명 기록은 그대로다.

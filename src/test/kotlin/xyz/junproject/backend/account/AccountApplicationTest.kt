@@ -146,6 +146,29 @@ class AccountApplicationTest {
     // ── 탈퇴 ─────────────────────────────────────────────
 
     @Test
+    fun `탈퇴의 몸에 실은 이름이 세션의 계정과 다르면 409 이고 아무것도 지우지 않는다`() {
+        val bed = bed(pendingLimit = 0)
+        fun body(login: String) = """{"confirm":"withdraw","login":$login}"""
+        fun refused(status: Int, code: String, session: Cookie, login: String) {
+            val before = records.accounts.toMap() to records.sessions.toMap()
+            val response = bed.withdraw(session, body(login))
+            assertEquals(status to true, response.status to response.contentAsString.contains("\"$code\""), "$login ${response.contentAsString}")
+            assertNull(response.getHeader("Set-Cookie"), login)
+            assertEquals(before, records.accounts.toMap() to records.sessions.toMap(), login)
+        }
+        val named = bed.browser().signIn(OWNER)
+        listOf("\"someone-else\"", "\"\"", "\"${LOGIN_MARKER.lowercase()}\"", "null").forEach { refused(409, "account_changed", named, it) }
+        listOf("7", "true", "[]", "{}").forEach { refused(400, "invalid_request", named, it) }
+        assertTrue(logs.lines.none { it.contains(LOGIN_MARKER) || it.contains("someone-else") }, "이름이 로그에 있다")
+        assertEquals(200, bed.withdraw(named, body("\"$LOGIN_MARKER\"")).status)
+
+        val nameless = bed.browser().signIn(OWNER)
+        records.sessions.replaceAll { _, session -> session.copy(githubLogin = null) }
+        refused(409, "account_changed", nameless, "\"$LOGIN_MARKER\"")
+        assertEquals(200, bed.withdraw(nameless, body("null")).status)
+    }
+
+    @Test
     fun `탈퇴하면 계정과 모든 세션이 사라지고 쿠키를 거두며 다시 오면 새 신청이다`() {
         records.putAccount(STRANGER, AccountStatus.APPROVED, now)
         val bed = bed(pendingLimit = 50)

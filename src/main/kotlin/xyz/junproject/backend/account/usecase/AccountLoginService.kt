@@ -57,8 +57,11 @@ sealed interface AccountView {
     data object StorageUnavailable : AccountView
 }
 
-/** 탈퇴의 결과 — [LOGIN_REQUIRED] = 듣는 세션이 없다 */
-enum class WithdrawResult { WITHDRAWN, LOGIN_REQUIRED, STORAGE_UNAVAILABLE }
+/** 탈퇴의 결과 — [LOGIN_REQUIRED] = 듣는 세션이 없다 · [ACCOUNT_CHANGED] = 확인 화면이 보인 계정과 지금 세션의 계정이 다르다 */
+enum class WithdrawResult { WITHDRAWN, LOGIN_REQUIRED, ACCOUNT_CHANGED, STORAGE_UNAVAILABLE }
+
+/** 탈퇴의 확인 화면이 보인 GitHub 이름 — 이름이 없는 계정이면 [login] 이 null */
+class ConfirmedLogin(val login: String?)
 
 /**
  * GitHub 로그인의 흐름 — [settings] 가 null 이면 기능이 꺼진 것이다(세션 표에도 GitHub 에도 닿지 않는다).
@@ -240,14 +243,21 @@ class AccountLoginService(
         }
     }
 
-    /** 탈퇴 — 그 계정의 기록 · 모든 세션 · 계정 줄을 지운다. 허용 목록의 계정도 스스로는 지울 수 있다(다시 로그인하면 새 줄이 생긴다) */
-    fun withdraw(requestId: String, visitorToken: String?): WithdrawResult {
+    /**
+     * 탈퇴 — 그 계정의 기록 · 모든 세션 · 계정 줄을 지운다. 허용 목록의 계정도 스스로는 지울 수 있다(다시 로그인하면 새 줄이 생긴다).
+     * [confirmed] 가 있으면 세션의 계정과 견준다 — 확인하는 사이 다른 탭에서 계정을 바꾸면 보이던 것과 다른 계정이 지워진다. 세션 토큰의 계정은 바뀌지 않으므로 잠그기 전에 봐도 된다
+     */
+    fun withdraw(requestId: String, visitorToken: String?, confirmed: ConfirmedLogin? = null): WithdrawResult {
         if (settings == null || visitorToken == null || !isSession(visitorToken)) return WithdrawResult.LOGIN_REQUIRED
         val account = when (val lookup = progress.identify(requestId, visitorToken)) {
             is VisitorLookup.Found -> lookup.account
             VisitorLookup.Unknown -> null
             VisitorLookup.Unavailable -> return WithdrawResult.STORAGE_UNAVAILABLE
         } ?: return WithdrawResult.LOGIN_REQUIRED
+        if (confirmed != null && confirmed.login != account.githubLogin) {
+            requestLog.log(requestId, "account withdraw rejected(account_changed) account_id=${account.accountId}", "warning")
+            return WithdrawResult.ACCOUNT_CHANGED
+        }
         return try {
             if (!records.withdrawAccount(account.accountId, VisitorToken.hash(visitorToken))) return WithdrawResult.LOGIN_REQUIRED
             requestLog.log(requestId, "account deleted account_id=${account.accountId} by=self")
