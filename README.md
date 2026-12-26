@@ -264,12 +264,17 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 |---|---|
 | `GET /api/account/login/start?return_to=<상대 경로>` | `{authorize_url}` + 쿠키 `__Host-study_login`(10분) · 기능이 꺼져 있으면 404 `login_unavailable` |
 | `GET /api/account/login/callback?code=&state=`(또는 `?error=&state=`) | 늘 200 `{result, return_to \| null}` · `ok` 일 때만 `study_visitor` 를 세션 토큰으로 바꾼다 · `Referrer-Policy: no-referrer` |
-| `GET /api/account/me` | `{available, logged_in, login \| null}` · DB 장애면 503 `storage_unavailable` |
+| `GET /api/account/me` | `{available, logged_in, login \| null, applications_open}` · DB 장애면 503 `storage_unavailable` · `applications_open` = 로그인이 켜져 있고 신청의 상한이 0 보다 크다(설정만 본다 — 줄이 찼는지는 보지 않는다) |
 | `POST /api/account/logout`(JSON — 아니면 415) | `{logged_out}` · 지운 세션이 있을 때만 `study_visitor` 를 만료시킨다 |
+| `POST /api/account/withdraw`(JSON — 아니면 415) 몸 `{"confirm":"withdraw"}`(아니면 400 `invalid_request`) | `{withdrawn: true}` + `study_visitor` 만료 · 듣는 세션이 없으면 401 `login_required` · DB 장애면 503 `storage_unavailable`(쿠키 그대로) |
 
-- `result`: `ok` · `denied` · `state_mismatch` · `state_expired` · `state_reused` · `invalid_request` · `code_rejected` · `github_unavailable` · `not_allowed` · `storage_unavailable` · `busy` · `login_unavailable`.
+- `result`: `ok` · `denied` · `state_mismatch` · `state_expired` · `state_reused` · `invalid_request` · `code_rejected` · `github_unavailable` · `not_allowed` · `storage_unavailable` · `busy` · `login_unavailable` · `pending` · `closed`.
+- **허용**: 설정의 허용 목록에 있거나 계정의 상태(`account.status`)가 `approved` 다. 로그인 · 요청마다의 확인 · 합치기가 계정 줄을 잠근 뒤의 재확인이 모두 `AccountSessions.permits` 하나를 부른다. 허용이 아니면 세션도 합치기도 없고, 브라우저의 쿠키와 익명 기록은 그대로다.
+- **가입 신청**: 허용 목록에 없는 사람이 로그인하면 계정 줄을 본다. `pending` → `pending`(이름만 새로 적는다) · `rejected` · `suspended` → `not_allowed` · 줄이 없으면 대기 수가 `ACCOUNT_PENDING_LIMIT` 보다 적을 때만 신청 줄을 만들고 `pending`, 찼으면 `closed`, 상한이 0 이면 `not_allowed`. 대기 수에 허용 목록의 계정은 들지 않는다. 새 줄이 생길 때만 로그 한 줄 `account application received pending=<넣은 뒤의 대기 수>` — 관측 서버가 이 글자로 알린다(바꾸면 그 규칙도 바꾼다).
+- **탈퇴**: 계정 줄 → 방문자 줄의 차례로 잠그고 기록 · 모든 기기의 세션 · 계정 줄을 한 트랜잭션에서 지운다. 되돌릴 수 없다. 대화 이력은 지우지 않는다(보관 기한에 사라진다).
 - **설정**: `GITHUB_OAUTH_CLIENT_ID` · `GITHUB_OAUTH_CLIENT_SECRET` · `GITHUB_OAUTH_REDIRECT_URI`(`https://` · `#` 없음) · `ACCOUNT_LOGIN_SECRET`(32바이트 이상) · `ACCOUNT_ALLOWED_GITHUB_IDS`(숫자 id 의 쉼표 목록), 그리고 Claude 실행 자리와 함께 쓰는 `CLAUDE_RUNNER_SECRET`(속도 제한이 주소를 해시하는 열쇠를 여기서 가른다). 하나라도 비었거나 꼴이 틀리면 로그인 기능이 꺼지고, 이미 발급한 세션도 듣지 않는다(기록은 남는다). 뜰 때 한 줄: 켜짐 `account login: on(…)` · 앞의 다섯이 모두 비었으면 INFO `account login: off(not configured)` · 일부만 있거나 꼴이 틀리면 WARN `account login: off(missing=[…] malformed=[…])`(이름만).
-- **토큰**: 쿠키 `study_visitor` 에 익명 토큰(43글자)이나 세션 토큰(`s1_` + 43글자)이 든다. 익명 꼴은 방문자 표로만, 세션 꼴은 세션 표(`account_session` — 토큰의 해시만)로만 찾는다. 세션은 마지막으로 쓴 때부터 적어도 30일, 많아야 31일 뒤에 풀린다. 허용 목록에서 빠진 계정의 세션은 다음 요청부터 듣지 않는다.
+- **신청과 어드민의 설정**(로그인을 끄지 않는다): `ACCOUNT_PENDING_LIMIT`(0 ~ 1000 의 정수 · 비면 0 · 꼴이 틀리면 0 과 WARN `account applications: off(…)`) · `ACCOUNT_ADMIN_SECRET`(32바이트 이상 · 짧으면 WARN `account admin: off(…)`).
+- **토큰**: 쿠키 `study_visitor` 에 익명 토큰(43글자)이나 세션 토큰(`s1_` + 43글자)이 든다. 익명 꼴은 방문자 표로만, 세션 꼴은 세션 표(`account_session` — 토큰의 해시만)로만 찾는다. 세션은 마지막으로 쓴 때부터 적어도 30일, 많아야 31일 뒤에 풀린다. 허용되지 않게 된 계정(목록에서 빠짐 · 상태가 `approved` 가 아님)의 세션은 다음 요청부터 듣지 않는다.
 - **계정의 기록 주인**: `study_visitor` 의 줄 하나(`account_id` = 계정 · `token_hash` = `account:<계정 id>`). 어떤 토큰으로도 찾아지지 않고 1년 정리에서 지우지 않는다.
 - **합치기**(로그인 때 한 트랜잭션): 계정에 기록 주인이 없으면 브라우저의 방문자 줄이 그대로 기록 주인이 되고, 있으면 줄을 옮긴다(열쇠와 내용은 그대로 — `visitor_id` 만 바뀐다). 두 쪽에 다 있는 단계 학습 단위는 더 최근에 쓴 쪽만 남는다: 예측 · 대조는 절마다 · 힌트와 학습 질문의 답은 질문마다 · 연결은 주제마다 · 보고는 (주제, 종류, 판)마다. 위키 퀴즈 · 복습의 답과 읽음 표시는 모두 옮긴다. 질문의 "쓴 시각"은 힌트를 연 때 · 답을 낸 때 · 채점한 때 · 다시 시도에서 포기한 때 가운데 가장 나중이다. 합치기는 되돌릴 수 없다.
 - 방문자에 매인 표를 더하면 `ProgressStore.RECORD_TABLES` 에도 더한다 — 빠지면 합치기가 그 표의 줄을 옮기지 않고 잃는다.
@@ -281,7 +286,23 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
   - 합치는 동안(두 기록을 합칠 때) 옛 쿠키로 낸 퀴즈의 답은 저장되지 않고 200 `saved: false` 로 답한다(다른 저장소 장애 때와 같다 — 읽음 표시 · 단계 학습의 쓰기는 503). 다시 내면 세션 쿠키로 계정에 들어간다.
   - 합치는 동안 들어온 채점이 404 `attempt_not_found` 로 답하면서 저장될 수 있다 — 시도가 이 방문자의 것인지는 기다리기 전에 보고, 넣기는 합치기가 끝난 뒤 계정으로 옮겨진 그 시도에 된다.
   - 익명의 "내 기록 지우기"가 로그인과 겹치면 지우지 않고 503 `not_fully_deleted` 로 답한다(쿠키는 그대로 — 다시 누르면 그때의 쿠키로 지운다). 같은 지우기 둘이 정확히 겹친 때의 뒤의 것도 같다.
-  - 새 자리(blue · green)가 뜨며 표를 준비하는 순간과 합치기가 겹치면 서로의 잠금을 기다려 PostgreSQL 이 한쪽을 끊을 수 있다. 합치기가 끊기면 통째로 되돌아가 `storage_unavailable` 이라 다시 로그인하면 되고, 표 준비가 끊기면 다음 사용이 다시 한다.
+  - 새 자리(blue · green)가 뜨며 표를 준비하는 동안에는 계정 표가 잠깐 잠긴다 — 합치기와 겹치면 한쪽이 끝나기를 기다리고, 기다리는 동안(길어야 5초) 로그인한 사람의 요청도 기다린다. 5초를 넘긴 표 준비는 끊기고 다음 사용이 다시 한다.
+
+### 어드민 쪽 API `/internal/accounts`
+
+머리글 `X-Account-Admin-Secret` 이 `ACCOUNT_ADMIN_SECRET` 과 같아야 한다. 설정이 비었거나 짧거나, 머리글이 없거나 틀리면 401 `unauthorized` 이고 DB 에 닿지 않는다. 동기화의 비밀값과는 따로다. 모든 응답에 `Cache-Control: no-store`.
+
+| 요청 | 성공 | 거절 |
+|---|---|---|
+| `GET /internal/accounts` | `{accounts, pending_count, pending_limit, login_available, truncated}` | 503 `storage_unavailable` |
+| `POST /internal/accounts/{id}/status` 몸 `{"from","to"}` | `{account}` | 400 `invalid_request` · 404 `account_not_found` · 409 `allowed_by_configuration` · 422 `transition_not_allowed` · 409 `status_changed` · 503 |
+| `DELETE /internal/accounts/{id}?from=<본 상태>` | `{deleted: true}` | 400 · 404 · 409 둘 · 503 |
+
+- 계정 하나 = `{id, github_id, github_login \| null, status, applied_at, status_changed_at \| null, last_login_at, allowed_by_configuration}`. 신청이 오래된 것부터 먼저이고 나머지는 신청 시각의 최근 것부터, 1,000줄까지(넘으면 `truncated`). 로그인한 적이 없으면 `last_login_at` 은 신청 시각과 같다.
+- 되는 바꿈: `pending→approved` · `pending→rejected` · `rejected→approved` · `approved→suspended` · `suspended→approved`. 거절은 위 표의 차례(꼴 → 있는지 → 허용 목록 → 바꿈의 짝 → 본 상태)로 본다.
+- 정지는 같은 트랜잭션에서 그 계정의 세션을 모두 지운다 — 풀어도 옛 세션은 듣지 않는다. 기록은 남는다. 삭제는 탈퇴와 같은 것을 지운다.
+- 설정의 허용 목록에 든 계정은 로그인이 꺼져 있어도 여기서 바꾸거나 지울 수 없다(409). 막으려면 설정에서 뺀다. 목록의 꼴이 틀렸으면 아무도 목록에 없는 것으로 본다.
+- 로그: `account status changed account_id=<id> from=<> to=<>` · `account deleted account_id=<id> by=<admin|self>`.
 
 ## Claude 로 넘김
 

@@ -14,6 +14,8 @@ x-app: &app
     GITHUB_OAUTH_REDIRECT_URI: ${GITHUB_OAUTH_REDIRECT_URI:-}
     ACCOUNT_LOGIN_SECRET: ${ACCOUNT_LOGIN_SECRET:-}
     ACCOUNT_ALLOWED_GITHUB_IDS: ${ACCOUNT_ALLOWED_GITHUB_IDS:-}
+    ACCOUNT_PENDING_LIMIT: ${ACCOUNT_PENDING_LIMIT:-0}   # 가입 신청의 대기 상한(0 ~ 1000) — 0 이면 신청을 받지 않는다(승인된 사람은 계속 쓴다)
+    ACCOUNT_ADMIN_SECRET: ${ACCOUNT_ADMIN_SECRET:-}      # 어드민이 /internal/accounts 를 부를 때의 비밀값(32바이트 이상 · 어드민과 같은 값) — 비우면 모두 401
     CLAUDE_RUNNER_URL: ${CLAUDE_RUNNER_URL:-}       # Claude 실행 자리 — 비우면 실행 자리 없음(자동 넘김 없음 · 단추는 escalate_unavailable)
     CLAUDE_RUNNER_SECRET: ${CLAUDE_RUNNER_SECRET:-} # 실행 자리의 호출용 비밀값과 같은 값
     CLAUDE_VISITOR_DAILY_TOTAL: ${CLAUDE_VISITOR_DAILY_TOTAL:-20}             # 방문자의 자동 넘김 — 하루 전체 횟수(0 이면 방문자는 넘기지 않는다)

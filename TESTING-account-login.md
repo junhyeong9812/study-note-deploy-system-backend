@@ -1,4 +1,4 @@
-# GitHub 로그인과 기록 합치기(T7) — 테스트
+# GitHub 로그인과 기록 합치기(T7) · 가입 승인 — 테스트
 
 설계: study-note 저장소 `docs/cross-cutting/plans/2026-12-06/learning-path/t7-login-design.md`(2판). 번호 I1 ~ I25 는 설계 1.3 의 불변식, T-I… 는 9.1 의 짝 테스트다.
 테스트는 두 갈래다 — 구현과 함께 쓴 것(아래 표의 "함께")과, 구현의 본문을 읽지 않고 설계에서 쓴 것("설계에서"). 표의 정의(`ProgressStore.SCHEMA`)와 함수의 시그니처는 둘 다 읽었다.
@@ -20,11 +20,15 @@
 | `.../progress/engine/AccountMergeConcurrencyEngineTest.kt`(`@Tag("engine")`) | 겹침 — 합치기의 네 자리에서 온 쓰기 아홉 가지 · 되돌림 · 지우기 · 1년 정리 · 여러 기기 | 설계에서 |
 | `.../progress/engine/AccountMergeEngineTest.kt`(`@Tag("engine")`) | 합치기 트랜잭션 — 잠금의 차례 · 다시 시도에서의 포기 · 익명의 지우기와 겹침(옮김 · 입양) · 받아들인 한계 하나 · 5,000 + 5,000 줄 | 함께 |
 
+| `.../account/AccountApplicationTest.kt` | 가입 신청 · 상태마다의 결과와 허용 · 합치기 직전의 바뀜 · 탈퇴의 입구 | 함께 |
+| `.../account/AccountAdminControllerTest.kt` | `/internal/accounts` — 비밀값 · 꼴 · 거절의 차례 · 바꿈 열여섯 짝 | 함께 |
+| `.../progress/engine/AccountApprovalEngineTest.kt`(`@Tag("engine")`) | 실제 PostgreSQL — 칸 더하기 · 신청의 상한과 겹침 · 합치기 안의 재확인 · 정지 · 탈퇴와 삭제 · 목록의 차례 | 함께 |
+
 ## 불변식 → 지키는 테스트
 
 | 불변식 | 테스트 |
 |---|---|
-| I1 허용 목록 밖 | `AccountFlowEngineTest` T-I1(모든 표가 글자까지 그대로 · 차지 없음) · `AccountFailureTest` 허용 목록 밖 |
+| I1 승인되지 않은 사람이 만드는 것은 자기 `account` 줄 하나뿐 | `AccountFlowEngineTest` T-I1(신청을 받지 않을 때 — 모든 표가 글자까지 그대로 · 차지 없음) · `AccountFailureTest` 허용 목록 밖 · `AccountApplicationTest` 처음 온 계정은 |
 | I2 익명은 그대로 | `AccountApiUnchangedTest` 익명 방문자의 모든 응답 · `AccountSessionTest` 익명 꼴은 세션 표를 보지 않고 |
 | I3 세션 토큰으로만 판정 · state 의 서명 | `AccountCallbackBoundaryTest` 로그인 쿠키 · state · 로그인은 서버가 적어 둔 세션 토큰으로만 · `AccountApiUnchangedTest` 요청이 말하는 계정 번호는 믿지 않는다 · `LoginStateMarkTest` |
 | I4 기록 주인은 하나 · 토큰으로 찾아지지 않음 | `AccountMergeEngineTest` 계정의 줄은 익명 토큰으로도 다른 계정의 세션으로도 · `AccountFlowEngineTest` T-I4a · T-I4b |
@@ -48,6 +52,11 @@
 | I23 잠금의 차례와 상한 | `AccountMergeEngineTest` 계정 줄을 먼저 잠그고 · `AccountMergeConcurrencyEngineTest` 지우기 둘 · 오래 쥔 줄 · `AccountMergeRulesEngineTest` 잠금 3초 · 문장 5초 |
 | I24 토큰의 꼴 | `AccountFlowEngineTest` T-I24 · `LoginStateMarkTest` 세션 토큰과 익명 토큰은 |
 | I25 두 계정이 한 기록을 두고 | `AccountFlowEngineTest` T-I5d 둘 |
+| I26 허용은 목록이거나 `approved` | `AccountApplicationTest` 승인된 계정은 · 거절되거나 정지된 계정은 · 허용 목록의 계정은 · `AccountApprovalEngineTest` 승인된 계정만 합쳐지고 |
+| I27 합치기 직전의 정지 · 탈퇴 | `AccountApprovalEngineTest` 합치기가 계정 줄을 기다리는 사이 · 합치는 중에 온 정지는 · `AccountApplicationTest` 합치기 직전에(차지를 푼다) |
+| I28 정지했다 풀어도 옛 세션은 듣지 않음 | `AccountApprovalEngineTest` 정지하면 그 계정의 세션만 |
+| I29 계정마다 한 줄 · 상한 | `AccountApprovalEngineTest` 신청은 상한까지만 · 한꺼번에 신청해도 · 아직 끝나지 않은 신청이 있으면 |
+| I30 어드민의 비밀값 | `AccountAdminControllerTest` 비밀값이 없거나 틀리거나 · `AccountWiringTest` 어드민의 비밀값이 짧으면 |
 
 T-I2c 와 T-front 는 front 저장소의 것이다.
 
