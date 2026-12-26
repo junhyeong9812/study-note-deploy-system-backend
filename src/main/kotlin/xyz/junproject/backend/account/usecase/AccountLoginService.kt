@@ -167,6 +167,7 @@ class AccountLoginService(
                     application.status == AccountStatus.PENDING -> LoginResult.PENDING
                     else -> LoginResult.NOT_ALLOWED
                 }
+                AccountApplication.Removed -> LoginResult.NOT_ALLOWED
                 AccountApplication.NotReceived -> if (settings.pendingLimit > 0) LoginResult.CLOSED else LoginResult.NOT_ALLOWED
             }
             if (refusal == LoginResult.PENDING) return ended(refusal, "pending github_id=${identity.id}")

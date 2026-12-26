@@ -1170,10 +1170,13 @@ class ProgressStore(
         reach { database ->
             inTransaction(database) { connection ->
                 limitWaits(connection)
-                fun known(): AccountApplication.Known? {
+                fun known(): AccountApplication? {
                     val account = readAccount(connection, "SELECT $ACCOUNT_COLUMNS FROM account WHERE github_id = ?", githubId) ?: return null
-                    if (account.status == AccountStatus.PENDING) write(connection, "UPDATE account SET github_login = COALESCE(?, github_login) WHERE id = ? AND status = 'pending'", githubLogin, account.id)
-                    return AccountApplication.Known(account.status)
+                    if (account.status != AccountStatus.PENDING) return AccountApplication.Known(account.status)
+                    val written = write(connection, "UPDATE account SET github_login = COALESCE(?, github_login) WHERE id = ? AND status = 'pending'", githubLogin, account.id)
+                    if (written > 0) return AccountApplication.Known(AccountStatus.PENDING)
+                    // 줄을 기다리는 사이 상태가 바뀌었거나 지워졌다
+                    return readAccount(connection, "SELECT $ACCOUNT_COLUMNS FROM account WHERE id = ?", account.id)?.let { AccountApplication.Known(it.status) } ?: AccountApplication.Removed
                 }
                 known()?.let { return@inTransaction it }
                 if (pendingLimit <= 0) return@inTransaction AccountApplication.NotReceived

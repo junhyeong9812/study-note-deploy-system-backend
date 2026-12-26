@@ -22,6 +22,7 @@
 | `.../account/AccountApplicationTest.kt` | 가입 신청 · 상태마다의 결과와 허용 · 합치기 직전의 바뀜 · 탈퇴의 입구 | 함께 |
 | `.../account/AccountAdminControllerTest.kt` | `/internal/accounts` — 비밀값 · 꼴 · 거절의 차례 · 바꿈 열여섯 짝 | 함께 |
 | `.../progress/engine/AccountApprovalEngineTest.kt`(`@Tag("engine")`) | 실제 PostgreSQL — 칸 더하기 · 신청의 상한과 겹침 · 합치기 안의 재확인 · 정지 · 탈퇴와 삭제 · 목록의 차례 | 함께 |
+| `.../account/engine/AccountApprovalFlowEngineTest.kt`(`@Tag("engine")`) | 실제 앱 — 허용 목록을 쓸 수 없을 때의 어드민 쪽 API · 신청한 사람의 로그인과 겹친 승인 · 거절 · 삭제 | 함께 |
 | `.../account/PendingLimitTest.kt` | 상한 값의 꼴 — 숫자만 받는다 | 함께 |
 | `.../account/SignupApplication.kt` · `.../account/engine/SignupDatabase.kt` | 가입 시험의 자료 — 환경 변수로 설정한 실제 앱 · 이름을 바꿀 수 있는 가짜 GitHub · 쿠키 상자 · 스키마 하나 | 계약에서 |
 | `.../account/AccountSignupSettingsTest.kt` | 가입의 설정 둘 — 닿지 못하는 DB 를 두고, DB 를 보기 전에 정해지는 답 | 계약에서 |
