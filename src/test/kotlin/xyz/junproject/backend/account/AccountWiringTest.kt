@@ -7,10 +7,14 @@ import org.junit.jupiter.api.Test
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import org.springframework.data.redis.core.StringRedisTemplate
 import tools.jackson.databind.ObjectMapper
+import xyz.junproject.backend.account.usecase.AccountAdminService
 import xyz.junproject.backend.account.usecase.AccountLoginService
+import xyz.junproject.backend.account.usecase.AccountView
 import xyz.junproject.backend.progress.LogCapture
 import xyz.junproject.backend.progress.ProgressConfiguration
+import xyz.junproject.backend.progress.domain.AccountStatus
 import xyz.junproject.backend.progress.domain.VisitorToken
+import xyz.junproject.backend.progress.usecase.AccountRow
 import xyz.junproject.backend.progress.usecase.AccountSessions
 import xyz.junproject.backend.progress.usecase.StudyProgressService
 import xyz.junproject.backend.progress.usecase.VisitorLookup
@@ -29,7 +33,8 @@ class AccountWiringTest {
     )
 
     /** 이 설정으로 띄운다 — 로그인이 켜졌는가. 설정이 정한 값과 로그인의 시작이 어긋나지 않는지도 본다 */
-    private fun enabledWith(values: Map<String, String>, check: (AccountSessions, StudyProgressService) -> Unit = { _, _ -> }): Boolean {
+    private fun enabledWith(values: Map<String, String>, inspect: (AccountLoginService, AccountAdminService) -> Unit = { _, _ -> },
+                            check: (AccountSessions, StudyProgressService) -> Unit = { _, _ -> }): Boolean {
         var enabled = false
         ApplicationContextRunner()
             .withUserConfiguration(ProgressConfiguration::class.java, AccountConfiguration::class.java)
@@ -41,6 +46,7 @@ class AccountWiringTest {
                 val sessions = context.getBean(AccountSessions::class.java)
                 enabled = sessions.enabled
                 assertEquals(enabled, context.getBean(AccountLoginService::class.java).start("req-1", "/") != null)
+                inspect(context.getBean(AccountLoginService::class.java), context.getBean(AccountAdminService::class.java))
                 check(sessions, context.getBean(StudyProgressService::class.java))
             }
         return enabled
@@ -78,5 +84,44 @@ class AccountWiringTest {
                 assertEquals("WARN account login: off(missing=[] malformed=[$name])", startupLines().last())
             }
         assertTrue(logs.lines.none { it.contains("VALUE-MARKER") || it.contains("octo") })
+    }
+
+    @Test
+    fun `신청의 상한은 0 부터 1000 까지의 정수이고 비었거나 틀리면 닫힌다`() {
+        fun limitOf(value: String?): Int {
+            var limit = -1
+            val values = if (value == null) complete else complete + ("ACCOUNT_PENDING_LIMIT" to value)
+            assertTrue(enabledWith(values, inspect = { login, admin ->
+                limit = admin.pendingLimit
+                assertEquals(limit > 0, (login.me("req-1", null) as AccountView.Known).applicationsOpen)
+            }), "상한이 로그인을 껐다")
+            return limit
+        }
+        listOf(null to 0, "" to 0, "0" to 0, "1" to 1, " 50 " to 50, "1000" to 1000).forEach { (value, limit) -> assertEquals(limit, limitOf(value), "$value") }
+        assertTrue(logs.lines.none { it.contains("ACCOUNT_PENDING_LIMIT") })
+        listOf("1001", "-1", "+5", "5.0", "VALUE-MARKER").forEachIndexed { index, value ->
+            assertEquals(0, limitOf(value), value)
+            assertEquals(index + 1, logs.lines.count { it == "WARN account applications: off(malformed=[ACCOUNT_PENDING_LIMIT])" })
+        }
+        assertTrue(logs.lines.none { it.contains("VALUE-MARKER") })
+    }
+
+    @Test
+    fun `로그인이 꺼져 있으면 신청도 닫히지만 어드민은 허용 목록의 계정을 그대로 알아본다`() {
+        val secret = "VALUE-MARKER-admin-0123456789abcdef"
+        assertFalse(enabledWith(complete - "GITHUB_OAUTH_CLIENT_ID" + mapOf("ACCOUNT_PENDING_LIMIT" to "50", "ACCOUNT_ADMIN_SECRET" to secret), inspect = { login, admin ->
+            assertEquals(false, (login.me("req-1", null) as AccountView.Known).applicationsOpen)
+            assertFalse(admin.loginAvailable)
+            assertTrue(admin.authorizes(secret))
+            fun row(githubId: Long) = AccountRow(1, githubId, null, AccountStatus.PENDING, java.time.Instant.EPOCH, null, java.time.Instant.EPOCH)
+            assertEquals(listOf(true, false), listOf(11L, 12L).map { admin.allowedByConfiguration(row(it)) })
+        }))
+    }
+
+    @Test
+    fun `어드민의 비밀값이 짧으면 로그인은 그대로이고 WARN 에 이름만 남긴다`() {
+        assertTrue(enabledWith(complete + ("ACCOUNT_ADMIN_SECRET" to "VALUE-MARKER"), inspect = { _, admin -> assertFalse(admin.authorizes("VALUE-MARKER")) }))
+        assertTrue(logs.lines.contains("WARN account admin: off(malformed=[ACCOUNT_ADMIN_SECRET])"), logs.lines.toString())
+        assertTrue(logs.lines.none { it.contains("VALUE-MARKER") })
     }
 }
