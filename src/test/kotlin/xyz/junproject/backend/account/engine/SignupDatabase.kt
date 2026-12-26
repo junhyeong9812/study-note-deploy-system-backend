@@ -51,15 +51,18 @@ class SignupDatabase(private val schema: String) : AutoCloseable {
     fun application(settings: Map<String, String>, github: GitHubIdentityPort = this.github): SignupApplication = SignupApplication(settings,
         "${EngineSupport.databaseUrl}?currentSchema=$schema", EngineSupport.databaseUser, EngineSupport.databasePassword, redisUrl, github).also { applications += it }
 
-    /** 모든 줄과 로그인의 표시를 비운다 */
+    /** 모든 줄과 로그인의 표시를 비운다 — 앱이 뜬 직후 뒤에서 도는 표 준비와 교착하지 않게 그 끝을 기다리고 같은 차례(계정 → 방문자)로 잠근다 */
     fun clear() {
-        jdbc.execute("TRUNCATE study_visitor, account CASCADE")
+        store.createSchema()
+        jdbc.execute("TRUNCATE account, study_visitor CASCADE")
         redis.keys("account-login*")?.takeIf { it.isNotEmpty() }?.let { redis.delete(it) }
     }
 
     override fun close() {
         threads.shutdownNow()
         applications.forEach { it.close() }
+        // 실제 앱이 남긴 로그 흐름 — Redis 의 모든 열쇠를 글자로 읽는 다른 시험이 깨지지 않게 지운다
+        redis.delete("logs")
         administrationJdbc.execute("DROP SCHEMA IF EXISTS $schema CASCADE")
         redisFactory.destroy()
         pool.close()
