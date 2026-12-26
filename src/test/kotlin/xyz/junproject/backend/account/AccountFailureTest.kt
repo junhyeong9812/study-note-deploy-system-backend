@@ -130,7 +130,8 @@ class AccountFailureTest {
         val lines = rejectedBy(Case("허용 목록 밖", "not_allowed", "", "INFO", user = reply(200, """{"id":4243,"login":"LOGIN-MARKER"}""")))
         assertTrue(lines.any { it.startsWith("INFO") && it.contains("account login rejected(not_allowed) github_id=4243") }, lines.toString())
         assertTrue(lines.none { it.contains("LOGIN-MARKER") })
-        assertEquals(emptyList<String>(), records.calls, "저장소에 닿았다")
+        assertEquals(listOf("applyForAccount"), records.calls, "계정 줄을 보는 것 말고 저장소에 닿았다")
+        assertTrue(records.accounts.isEmpty(), "신청을 받지 않는데 계정 줄이 생겼다")
     }
 
     @Test

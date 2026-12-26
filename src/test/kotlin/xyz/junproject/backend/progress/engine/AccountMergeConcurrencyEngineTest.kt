@@ -267,7 +267,7 @@ class AccountMergeConcurrencyEngineTest {
     @Test
     fun `합치기가 어느 자리에서 깨지든 모든 표가 글자까지 그대로이고 다시 하면 된다`() {
         val (target, _) = twoSides()
-        store.mergeIntoAccount(xyz.junproject.backend.progress.usecase.AccountLogin(1, "octo", null, null, "previous", NOW.plusSeconds(60), NOW, TODAY))
+        store.mergeIntoAccount(xyz.junproject.backend.progress.usecase.AccountLogin(1, "octo", null, null, "previous", NOW.plusSeconds(60), NOW, TODAY), xyz.junproject.backend.progress.usecase.AccountSessions(setOf(1)))
         val before = rows.snapshot()
         AccountTransactionStage.entries.forEach { broken ->
             atMergeStage = { if (it == broken) throw DataAccessResourceFailureException("고장") }

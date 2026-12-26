@@ -4,8 +4,6 @@ import jakarta.servlet.http.HttpServletRequest
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
-import org.springframework.http.InvalidMediaTypeException
-import org.springframework.http.MediaType
 import org.springframework.http.ResponseCookie
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.CookieValue
@@ -17,7 +15,9 @@ import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import xyz.junproject.backend.account.usecase.AccountLoginService
 import xyz.junproject.backend.account.usecase.AccountView
+import xyz.junproject.backend.account.usecase.ConfirmedLogin
 import xyz.junproject.backend.account.usecase.LoginCallback
+import xyz.junproject.backend.account.usecase.WithdrawResult
 import xyz.junproject.backend.chat.domain.VisitorAddress
 import xyz.junproject.backend.progress.api.VisitorCookie
 import xyz.junproject.backend.shared.api.Envelope
@@ -79,7 +79,8 @@ class AccountController(private val accountLoginService: AccountLoginService, pr
         @RequestHeader("X-Request-Id", required = false) incomingId: String?,
     ): ResponseEntity<Map<String, Any?>> =
         when (val view = accountLoginService.me(requestLog.acceptOrIssue(incomingId), visitorToken)) {
-            is AccountView.Known -> answer(HttpStatus.OK, Envelope.ok(mapOf("available" to view.available, "logged_in" to view.loggedIn, "login" to view.login)))
+            is AccountView.Known -> answer(HttpStatus.OK, Envelope.ok(mapOf("available" to view.available, "logged_in" to view.loggedIn, "login" to view.login,
+                "applications_open" to view.applicationsOpen)))
             AccountView.StorageUnavailable -> answer(HttpStatus.SERVICE_UNAVAILABLE, Envelope.fail("storage_unavailable"))
         }
 
@@ -91,17 +92,38 @@ class AccountController(private val accountLoginService: AccountLoginService, pr
         @RequestHeader("X-Request-Id", required = false) incomingId: String?,
     ): ResponseEntity<Map<String, Any?>> {
         val requestId = requestLog.acceptOrIssue(incomingId)
-        val contentType = try {
-            request.contentType?.let(MediaType::parseMediaType)
-        } catch (_: InvalidMediaTypeException) {
-            null
-        }
-        if (contentType == null || !contentType.equalsTypeAndSubtype(MediaType.APPLICATION_JSON)) {
-            requestLog.log(requestId, "account logout rejected(unsupported_media_type)", "warning")
-            return answer(HttpStatus.UNSUPPORTED_MEDIA_TYPE, Envelope.fail("unsupported_media_type"))
-        }
+        if (!AccountRequestBody.isJson(request)) return unsupportedMediaType(requestId, "logout")
         val loggedOut = accountLoginService.logout(requestId, visitorToken)
             ?: return answer(HttpStatus.SERVICE_UNAVAILABLE, Envelope.fail("storage_unavailable"))
         return answer(HttpStatus.OK, Envelope.ok(mapOf("logged_out" to loggedOut)), if (loggedOut) listOf(VisitorCookie.expire()) else emptyList())
+    }
+
+    private fun unsupportedMediaType(requestId: String, action: String): ResponseEntity<Map<String, Any?>> {
+        requestLog.log(requestId, "account $action rejected(unsupported_media_type)", "warning")
+        return answer(HttpStatus.UNSUPPORTED_MEDIA_TYPE, Envelope.fail("unsupported_media_type"))
+    }
+
+    /** 탈퇴 — 되돌릴 수 없어 몸 `{"confirm":"withdraw"}` 를 함께 요구한다. 몸의 `login`(확인 화면이 보인 이름 · 없어도 된다)이 세션의 계정과 다르면 409. 지웠을 때만 쿠키를 거둔다 */
+    @PostMapping("/withdraw")
+    fun withdraw(
+        request: HttpServletRequest,
+        @CookieValue(VisitorCookie.NAME, required = false) visitorToken: String?,
+        @RequestHeader("X-Request-Id", required = false) incomingId: String?,
+    ): ResponseEntity<Map<String, Any?>> {
+        val requestId = requestLog.acceptOrIssue(incomingId)
+        if (!AccountRequestBody.isJson(request)) return unsupportedMediaType(requestId, "withdraw")
+        val body = AccountRequestBody.read(request)
+        val shownLogin = body?.get("login")
+        if (AccountRequestBody.text(body, "confirm") != "withdraw" || (shownLogin != null && !shownLogin.isString && !shownLogin.isNull)) {
+            requestLog.log(requestId, "account withdraw rejected(invalid_request)", "warning")
+            return answer(HttpStatus.BAD_REQUEST, Envelope.fail("invalid_request"))
+        }
+        val confirmed = shownLogin?.let { ConfirmedLogin(AccountRequestBody.text(body, "login")) }
+        return when (accountLoginService.withdraw(requestId, visitorToken, confirmed)) {
+            WithdrawResult.WITHDRAWN -> answer(HttpStatus.OK, Envelope.ok(mapOf("withdrawn" to true)), listOf(VisitorCookie.expire()))
+            WithdrawResult.LOGIN_REQUIRED -> answer(HttpStatus.UNAUTHORIZED, Envelope.fail("login_required"))
+            WithdrawResult.ACCOUNT_CHANGED -> answer(HttpStatus.CONFLICT, Envelope.fail("account_changed"))
+            WithdrawResult.STORAGE_UNAVAILABLE -> answer(HttpStatus.SERVICE_UNAVAILABLE, Envelope.fail("storage_unavailable"))
+        }
     }
 }

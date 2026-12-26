@@ -92,7 +92,7 @@ class AccountMergeEngineTest {
     private fun at(minute: Long): Timestamp = Timestamp.from(now.minus(Duration.ofDays(2)).plusSeconds(minute * 60))
 
     private fun login(anonymousHash: String?, githubId: Long = 4242, session: String = "session-${UUID.randomUUID()}", previousSession: String? = null): AccountMergeResult =
-        store.mergeIntoAccount(AccountLogin(githubId, "octo", anonymousHash, previousSession, session, now.plus(Duration.ofDays(31)), now, today))
+        store.mergeIntoAccount(AccountLogin(githubId, "octo", anonymousHash, previousSession, session, now.plus(Duration.ofDays(31)), now, today), AccountSessions(setOf(githubId)))!!
 
     /** 먼저 한 번 로그인해 기록 주인 P 를 만든다 */
     private fun account(githubId: Long = 4242): Long = login(null, githubId).visitorId

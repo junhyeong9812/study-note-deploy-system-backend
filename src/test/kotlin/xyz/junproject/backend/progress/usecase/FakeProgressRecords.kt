@@ -3,6 +3,7 @@ package xyz.junproject.backend.progress.usecase
 import org.springframework.dao.DataAccessResourceFailureException
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.dao.DuplicateKeyException
+import xyz.junproject.backend.progress.domain.AccountStatus
 import xyz.junproject.backend.progress.domain.Grade
 import xyz.junproject.backend.progress.domain.ReviewSchedule
 import java.time.Instant
@@ -64,10 +65,16 @@ class FakeProgressRecords : ProgressRecords {
     /** 받은 합치기 — 넣은 차례 */
     val logins = mutableListOf<AccountLogin>()
     val deletedAccounts = mutableListOf<Long>()
+    /** 계정 줄 — GitHub 번호마다. 가짜에서는 계정 번호가 GitHub 번호와 같다 */
+    val accounts = linkedMapOf<Long, AccountRow>()
+
+    /** 테스트 준비 — 이 상태의 계정 줄을 바로 넣는다 */
+    fun putAccount(githubId: Long, status: AccountStatus, appliedAt: Instant, login: String? = "user-$githubId") =
+        AccountRow(githubId, githubId, login, status, appliedAt, null, appliedAt).also { accounts[githubId] = it }
 
     override fun findSessionVisitor(tokenHash: String, now: Instant): SessionVisitor? {
         call("findSessionVisitor")
-        return sessions[tokenHash]?.takeIf { it.expiresAt.isAfter(now) }
+        return sessions[tokenHash]?.takeIf { it.expiresAt.isAfter(now) }?.let { session -> session.copy(status = accounts[session.githubId]?.status ?: session.status) }
     }
 
     override fun extendSession(tokenHash: String, expiresAt: Instant, onlyIfBefore: Instant): Int {
@@ -87,18 +94,23 @@ class FakeProgressRecords : ProgressRecords {
     }
 
     /** 입양(계정의 첫 로그인)과 다시 로그인만 흉내 낸다 — 두 기록을 합치는 뜻은 실제 PostgreSQL 의 엔진 테스트에서만 믿는다 */
-    override fun mergeIntoAccount(login: AccountLogin): AccountMergeResult {
+    override fun mergeIntoAccount(login: AccountLogin, sessions: AccountSessions): AccountMergeResult? {
         call("mergeIntoAccount")
+        val known = accounts[login.githubId]
+        if (!sessions.permits(login.githubId, known?.status)) return null
+        val account = known?.copy(githubLogin = login.githubLogin, lastLoginAt = login.now)
+            ?: AccountRow(login.githubId, login.githubId, login.githubLogin, AccountStatus.PENDING, login.now, null, login.now)
         val accountHash = "account:${login.githubId}"
         val source = login.anonymousTokenHash?.let { visitorsByHash[it] }
         val target = visitorsByHash[accountHash]
         if (source != null && target != null) throw UnsupportedOperationException("두 기록을 합치는 일은 엔진 테스트에서 본다")
+        accounts[login.githubId] = account
         logins += login
         login.anonymousTokenHash?.let { visitorsByHash.remove(it) }
         val owner = (target ?: source ?: Visitor(nextVisitorId++, login.today)).copy(lastVisitOn = login.today)
         visitorsByHash[accountHash] = owner
-        login.previousSessionHash?.let { sessions.remove(it) }
-        sessions[login.sessionHash] = SessionVisitor(owner, login.githubId, login.githubId, login.githubLogin, login.sessionExpiresAt)
+        login.previousSessionHash?.let { this.sessions.remove(it) }
+        this.sessions[login.sessionHash] = SessionVisitor(owner, login.githubId, login.githubId, login.githubLogin, login.sessionExpiresAt, account.status)
         return AccountMergeResult(owner.id, adopted = source != null, emptyMap(), emptyMap())
     }
 
@@ -108,6 +120,55 @@ class FakeProgressRecords : ProgressRecords {
         val owner = visitorsByHash["account:$accountId"] ?: return 0
         sessions.entries.removeIf { it.value.accountId == accountId }
         return removeVisitor(owner.id)
+    }
+
+    private fun pendingCount(sessions: AccountSessions) =
+        accounts.values.count { it.status == AccountStatus.PENDING && !sessions.allowedByConfiguration(it.githubId) }
+
+    override fun applyForAccount(githubId: Long, githubLogin: String?, now: Instant, pendingLimit: Int, sessions: AccountSessions): AccountApplication {
+        call("applyForAccount")
+        accounts[githubId]?.let { known ->
+            if (known.status == AccountStatus.PENDING) accounts[githubId] = known.copy(githubLogin = githubLogin ?: known.githubLogin)
+            return AccountApplication.Known(known.status)
+        }
+        if (pendingCount(sessions) >= pendingLimit) return AccountApplication.NotReceived
+        putAccount(githubId, AccountStatus.PENDING, now, githubLogin)
+        return AccountApplication.Received(pendingCount(sessions))
+    }
+
+    private fun removeAccount(accountId: Long) {
+        visitorsByHash["account:$accountId"]?.let { removeVisitor(it.id) }
+        sessions.entries.removeIf { it.value.accountId == accountId }
+        accounts.remove(accountId)
+    }
+
+    override fun withdrawAccount(accountId: Long, sessionHash: String): Boolean {
+        call("withdrawAccount")
+        if (sessions[sessionHash]?.accountId != accountId) return false
+        removeAccount(accountId)
+        return true
+    }
+
+    /** 차례는 흉내 내지 않는다 — 엔진 테스트에서 본다 */
+    override fun listAccounts(limit: Int, sessions: AccountSessions): AccountListing {
+        call("listAccounts")
+        return AccountListing(accounts.values.take(limit), pendingCount(sessions), accounts.size > limit)
+    }
+
+    override fun changeAccountStatus(accountId: Long, to: AccountStatus, now: Instant, refusal: (AccountRow) -> AccountRefusal?): AccountEdit {
+        call("changeAccountStatus")
+        val account = accounts[accountId] ?: return AccountEdit.Refused(AccountRefusal.NOT_FOUND)
+        refusal(account)?.let { return AccountEdit.Refused(it) }
+        if (to == AccountStatus.SUSPENDED || to == AccountStatus.REJECTED) sessions.entries.removeIf { it.value.accountId == accountId }
+        return AccountEdit.Done(account.copy(status = to, statusChangedAt = now).also { accounts[accountId] = it })
+    }
+
+    override fun deleteAccount(accountId: Long, refusal: (AccountRow) -> AccountRefusal?): AccountEdit {
+        call("deleteAccount")
+        val account = accounts[accountId] ?: return AccountEdit.Refused(AccountRefusal.NOT_FOUND)
+        refusal(account)?.let { return AccountEdit.Refused(it) }
+        removeAccount(accountId)
+        return AccountEdit.Done(account)
     }
 
     override fun createVisitor(tokenHash: String, today: LocalDate, now: Instant): Visitor {

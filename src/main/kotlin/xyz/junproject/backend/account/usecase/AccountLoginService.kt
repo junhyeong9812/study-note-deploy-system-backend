@@ -6,11 +6,14 @@ import xyz.junproject.backend.account.domain.LoginStateMark
 import xyz.junproject.backend.account.domain.LoginStateReason
 import xyz.junproject.backend.account.domain.LoginStateVerdict
 import xyz.junproject.backend.account.domain.ReturnPath
+import xyz.junproject.backend.progress.domain.AccountStatus
 import xyz.junproject.backend.progress.domain.ReviewSchedule
 import xyz.junproject.backend.progress.domain.VisitorToken
 import xyz.junproject.backend.progress.domain.VisitorTokenKind
+import xyz.junproject.backend.progress.usecase.AccountApplication
 import xyz.junproject.backend.progress.usecase.AccountLogin
 import xyz.junproject.backend.progress.usecase.AccountMergeResult
+import xyz.junproject.backend.progress.usecase.AccountSessions
 import xyz.junproject.backend.progress.usecase.ProgressRecords
 import xyz.junproject.backend.progress.usecase.StudyProgressService
 import xyz.junproject.backend.progress.usecase.VisitorLookup
@@ -19,14 +22,21 @@ import java.net.URLEncoder
 import java.time.Clock
 import java.time.Duration
 
-/** 켜진 로그인의 설정 — 다섯 값이 모두 있고 꼴이 맞을 때만 만든다(client secret 은 GitHub 을 부르는 쪽만 쥔다). 비밀값이 있어 data class 로 두지 않는다 */
-class LoginSettings(val clientId: String, val redirectUri: String, val loginSecret: String, val allowedGithubIds: Set<Long>)
+/**
+ * 켜진 로그인의 설정 — 다섯 값이 모두 있고 꼴이 맞을 때만 만든다(client secret 은 GitHub 을 부르는 쪽만 쥔다). [pendingLimit] = 가입 신청의 대기 상한
+ * (0 이면 신청을 받지 않는다). 비밀값이 있어 data class 로 두지 않는다
+ */
+class LoginSettings(val clientId: String, val redirectUri: String, val loginSecret: String, val allowedGithubIds: Set<Long>, val pendingLimit: Int = 0) {
+    val sessions = AccountSessions(allowedGithubIds)
+}
 
 /** 콜백의 결과 — 응답 · front 의 결과 쪽이 이 낱말로 가른다 */
 enum class LoginResult(val word: String) {
     OK("ok"), DENIED("denied"), STATE_MISMATCH("state_mismatch"), STATE_EXPIRED("state_expired"), STATE_REUSED("state_reused"),
     INVALID_REQUEST("invalid_request"), CODE_REJECTED("code_rejected"), GITHUB_UNAVAILABLE("github_unavailable"), NOT_ALLOWED("not_allowed"),
     STORAGE_UNAVAILABLE("storage_unavailable"), BUSY("busy"), LOGIN_UNAVAILABLE("login_unavailable"),
+    /** 가입 신청이 대기 중 · 신청을 받지 않음(대기 줄이 참) — 둘 다 로그인하지 않은 것이다 */
+    PENDING("pending"), CLOSED("closed"),
 }
 
 /** 시작의 결과 — 브라우저를 보낼 GitHub 의 주소와 로그인 쿠키의 값 */
@@ -42,9 +52,16 @@ class LoginCallback(
 class LoginCallbackOutcome(val result: LoginResult, val returnTo: String? = null, val sessionToken: String? = null)
 
 sealed interface AccountView {
-    data class Known(val available: Boolean, val loggedIn: Boolean, val login: String?) : AccountView
+    /** [applicationsOpen] = 가입 신청을 받는다(설정만 본다 — 대기 줄이 찼는지는 보지 않는다) */
+    data class Known(val available: Boolean, val loggedIn: Boolean, val login: String?, val applicationsOpen: Boolean) : AccountView
     data object StorageUnavailable : AccountView
 }
+
+/** 탈퇴의 결과 — [LOGIN_REQUIRED] = 듣는 세션이 없다 · [ACCOUNT_CHANGED] = 확인 화면이 보인 계정과 지금 세션의 계정이 다르다 */
+enum class WithdrawResult { WITHDRAWN, LOGIN_REQUIRED, ACCOUNT_CHANGED, STORAGE_UNAVAILABLE }
+
+/** 탈퇴의 확인 화면이 보인 GitHub 이름 — 이름이 없는 계정이면 [login] 이 null */
+class ConfirmedLogin(val login: String?)
 
 /**
  * GitHub 로그인의 흐름 — [settings] 가 null 이면 기능이 꺼진 것이다(세션 표에도 GitHub 에도 닿지 않는다).
@@ -89,8 +106,8 @@ class AccountLoginService(
     }
 
     /**
-     * 콜백. 차례: 질의의 꼴 → 쿠키의 서명 · 수명 · state → 속도 제한 → state 소비 → GitHub 의 거절 → code 를 숫자 id 로 → 허용 목록 →
-     * 익명 기록의 차지 → 합치기. 허용 목록 앞까지는 DB 에 닿지 않는다
+     * 콜백. 차례: 질의의 꼴 → 쿠키의 서명 · 수명 · state → 속도 제한 → state 소비 → GitHub 의 거절 → code 를 숫자 id 로 → 허용(목록에 없으면 계정 줄의 상태 — 줄이 없으면 가입 신청) →
+     * 익명 기록의 차지 → 합치기(계정 줄을 잠근 뒤 허용을 다시 본다). 허용 앞까지는 DB 에 닿지 않는다
      */
     fun callback(requestId: String, request: LoginCallback): LoginCallbackOutcome {
         val startedAt = nanoTime()
@@ -133,7 +150,29 @@ class AccountLoginService(
             is GitHubIdentity.Unavailable -> return rejected(LoginResult.GITHUB_UNAVAILABLE,
                 " stage=${answer.stage} cause=${answer.cause} took_ms=${tookMs()}", if (answer.misconfigured) "error" else "warning")
         }
-        if (identity.id !in settings.allowedGithubIds) return rejected(LoginResult.NOT_ALLOWED, " github_id=${identity.id}", "info")
+        if (!settings.sessions.permits(identity.id, status = null)) {
+            val application = try {
+                records.applyForAccount(identity.id, identity.login, clock.instant(), settings.pendingLimit, settings.sessions)
+            } catch (error: Exception) {
+                return ended(LoginResult.STORAGE_UNAVAILABLE, "failed(storage_unavailable): ${error.javaClass.simpleName} took_ms=${tookMs()}", "error")
+            }
+            val refusal = when (application) {
+                is AccountApplication.Received -> {
+                    // 관측 서버가 이 글자로 주인에게 알린다 — 이름과 번호를 싣지 않는다
+                    requestLog.log(requestId, "account application received pending=${application.pendingCount}")
+                    LoginResult.PENDING
+                }
+                is AccountApplication.Known -> when {
+                    settings.sessions.permits(identity.id, application.status) -> null
+                    application.status == AccountStatus.PENDING -> LoginResult.PENDING
+                    else -> LoginResult.NOT_ALLOWED
+                }
+                AccountApplication.Removed -> LoginResult.NOT_ALLOWED
+                AccountApplication.NotReceived -> if (settings.pendingLimit > 0) LoginResult.CLOSED else LoginResult.NOT_ALLOWED
+            }
+            if (refusal == LoginResult.PENDING) return ended(refusal, "pending github_id=${identity.id}")
+            if (refusal != null) return rejected(refusal, " github_id=${identity.id}", "info")
+        }
 
         val presentedKind = request.visitorToken?.let(VisitorToken::kindOf)
         val presentedHash = request.visitorToken?.let(VisitorToken::hash)
@@ -157,11 +196,15 @@ class AccountLoginService(
                 previousSessionHash = presentedHash.takeIf { presentedKind == VisitorTokenKind.SESSION },
                 sessionHash = VisitorToken.hash(sessionToken), sessionExpiresAt = now.plus(StudyProgressService.SESSION_LIFETIME),
                 now = now, today = ReviewSchedule.dateOf(now),
-            ))
+            ), settings.sessions)
         } catch (error: Exception) {
             releaseSource(requestId, anonymousHash, identity.id)
             // 예외의 글은 싣지 않는다(SQL 오류의 글에 값이 섞일 수 있다)
             return ended(LoginResult.STORAGE_UNAVAILABLE, "failed(storage_unavailable): ${error.javaClass.simpleName} took_ms=${tookMs()}", "error")
+        }
+        if (merged == null) {
+            releaseSource(requestId, anonymousHash, identity.id)
+            return rejected(LoginResult.NOT_ALLOWED, " github_id=${identity.id} reason=changed_during_login", "info")
         }
         requestLog.log(requestId, "account login merged github_id=${identity.id} ${describe(merged)} took_ms=${tookMs()}")
         return LoginCallbackOutcome(LoginResult.OK, login.returnTo, sessionToken)
@@ -181,7 +224,7 @@ class AccountLoginService(
 
     /** 내 정보 — 세션 꼴의 토큰이 아니면 DB 에 닿지 않는다 */
     fun me(requestId: String, visitorToken: String?): AccountView {
-        val loggedOut = AccountView.Known(available = settings != null, loggedIn = false, login = null)
+        val loggedOut = AccountView.Known(available = settings != null, loggedIn = false, login = null, applicationsOpen = settings != null && settings.pendingLimit > 0)
         if (settings == null || !isSession(visitorToken)) return loggedOut
         return when (val lookup = progress.identify(requestId, visitorToken)) {
             is VisitorLookup.Found -> loggedOut.copy(loggedIn = true, login = lookup.account?.githubLogin)
@@ -198,6 +241,31 @@ class AccountLoginService(
         } catch (error: DataAccessException) {
             requestLog.log(requestId, "account logout failed: ${error.javaClass.simpleName}", "error")
             null
+        }
+    }
+
+    /**
+     * 탈퇴 — 그 계정의 기록 · 모든 세션 · 계정 줄을 지운다. 허용 목록의 계정도 스스로는 지울 수 있다(다시 로그인하면 새 줄이 생긴다).
+     * [confirmed] 가 있으면 세션의 계정과 견준다 — 확인하는 사이 다른 탭에서 계정을 바꾸면 보이던 것과 다른 계정이 지워진다. 세션 토큰의 계정은 바뀌지 않으므로 잠그기 전에 봐도 된다
+     */
+    fun withdraw(requestId: String, visitorToken: String?, confirmed: ConfirmedLogin? = null): WithdrawResult {
+        if (settings == null || visitorToken == null || !isSession(visitorToken)) return WithdrawResult.LOGIN_REQUIRED
+        val account = when (val lookup = progress.identify(requestId, visitorToken)) {
+            is VisitorLookup.Found -> lookup.account
+            VisitorLookup.Unknown -> null
+            VisitorLookup.Unavailable -> return WithdrawResult.STORAGE_UNAVAILABLE
+        } ?: return WithdrawResult.LOGIN_REQUIRED
+        if (confirmed != null && confirmed.login != account.githubLogin) {
+            requestLog.log(requestId, "account withdraw rejected(account_changed) account_id=${account.accountId}", "warning")
+            return WithdrawResult.ACCOUNT_CHANGED
+        }
+        return try {
+            if (!records.withdrawAccount(account.accountId, VisitorToken.hash(visitorToken))) return WithdrawResult.LOGIN_REQUIRED
+            requestLog.log(requestId, "account deleted account_id=${account.accountId} by=self")
+            WithdrawResult.WITHDRAWN
+        } catch (error: DataAccessException) {
+            requestLog.log(requestId, "account withdraw failed: ${error.javaClass.simpleName}", "error")
+            WithdrawResult.STORAGE_UNAVAILABLE
         }
     }
 

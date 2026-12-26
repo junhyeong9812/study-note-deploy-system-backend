@@ -225,7 +225,7 @@ class AccountCallbackBoundaryTest {
     @Test
     fun `로그인은 서버가 적어 둔 세션 토큰으로만 판정한다`() {
         bed.browser().start().callback(code)
-        val loggedOut = mapOf("available" to true, "logged_in" to false, "login" to null)
+        val loggedOut = mapOf("available" to true, "logged_in" to false, "login" to null, "applications_open" to false)
         records.calls.clear()
         val identityHeaders = get("/api/account/me").param("account", "4242").param("github_id", "4242").header("X-Account-Id", "4242")
             .header("X-GitHub-Id", "4242").header("Authorization", "Bearer 4242").cookie(Cookie("account", "4242"), Cookie("account_id", "4242"))
@@ -241,7 +241,7 @@ class AccountCallbackBoundaryTest {
     @Test
     fun `내 정보에는 계정 번호도 GitHub 번호도 세션의 시각도 없다`() {
         val session = bed.browser().start().let { it.callback(code); it.visitor!! }
-        assertEquals(mapOf("available" to true, "logged_in" to true, "login" to "octo-cat"), bed.me(session))
+        assertEquals(mapOf("available" to true, "logged_in" to true, "login" to "octo-cat", "applications_open" to false), bed.me(session))
         records.failing += "findSessionVisitor"
         val response = bed.perform(get("/api/account/me").cookie(session))
         assertEquals(503, response.status)
