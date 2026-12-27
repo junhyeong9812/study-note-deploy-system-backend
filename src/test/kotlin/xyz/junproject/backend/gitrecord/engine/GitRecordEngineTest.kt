@@ -35,6 +35,8 @@ import xyz.junproject.backend.gitrecord.usecase.NewGitRecordLink
 import xyz.junproject.backend.gitrecord.usecase.RequestGate
 import xyz.junproject.backend.progress.LogCapture
 import xyz.junproject.backend.progress.domain.AccountStatus
+import xyz.junproject.backend.progress.domain.ReviewSchedule
+import xyz.junproject.backend.progress.engine.AccountEngineRows
 import xyz.junproject.backend.progress.infra.ProgressStore
 import xyz.junproject.backend.progress.usecase.AccountSessions
 import xyz.junproject.backend.progress.usecase.StudyProgressService
@@ -340,6 +342,25 @@ class GitRecordEngineTest {
         }
     }
 
+    @Test
+    fun `올리기 전에 차지의 기한이 지났으면 브랜치는 그대로다`() {
+        attempt()
+        assertEquals(200, send("link", linkBody()).status)
+        var reached = false
+        github.interfere = {
+            if (it.method == "POST" && it.path.endsWith("/git/commits")) {
+                reached = true
+                database.jdbc.update("UPDATE git_record SET claimed_until = ?", java.sql.Timestamp.from(clock.instant().minusSeconds(1)))
+            }
+            null
+        }
+        val before = github.head
+        finishSaves()
+        assertTrue(reached)
+        assertEquals(before, github.head)
+        assertNull(column("last_success_at"))
+    }
+
     // ── 파일의 내용 ───────────────────────────────────────
 
     @Test
@@ -375,6 +396,20 @@ class GitRecordEngineTest {
         linked()
         val titles = github.textAt(github.head!!, FILE)!!.lines().filter { it.startsWith("### ") }.map { it.substringAfter(" · ") }
         assertEquals(listOf("복습 · 틀림 · 바꾼 질문", "복습 · 틀림 · 포기 · 바꾼 질문"), titles)
+    }
+
+    @Test
+    fun `도움을 받은 맞음의 다음 복습은 그 이튿날이다`() {
+        val visitor = database.visitorIdOf(OWNER_ID)
+        val rows = database.rows
+        val twoDaysLater = 1L + 2 * 24 * 60
+        rows.attempt(visitor, TOPIC, 1, 1).also { rows.grade(it, 1) }
+        val helped = rows.learnAttempt(visitor, TOPIC, 1, twoDaysLater).also { rows.grade(it, twoDaysLater) }
+        database.jdbc.update("UPDATE study_attempt SET hints_used = 1 WHERE attempt_id = ?", helped)
+        linked()
+        val nextDay = ReviewSchedule.dateOf(AccountEngineRows.at(twoDaysLater).toInstant()).plusDays(1)
+        val text = github.textAt(github.head!!, FILE)!!
+        assertTrue(text.contains("- 질문 1: 맞음 2번 · 다음 복습 $nextDay\n"), text)
     }
 
     @Test
