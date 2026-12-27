@@ -20,6 +20,7 @@ import xyz.junproject.backend.account.engine.GitRecordContractBed.Companion.TOPI
 import xyz.junproject.backend.account.engine.GitRecordContractBed.Companion.nextMorning
 import xyz.junproject.backend.progress.LogCapture
 import xyz.junproject.backend.quiz.QuizContent
+import java.sql.Timestamp
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -284,6 +285,11 @@ class GitRecordContractSaveEngineTest {
             "탈퇴" to { person -> assertEquals(200, bed.application.withdraw(person.cookie).status) },
             "정지" to { person -> assertEquals(200, bed.application.changeStatus(person.accountId, "approved", "suspended").status) },
             "기록 지우기" to { person -> assertEquals(200, bed.application.perform(delete("/api/quiz/my-records").cookie(person.cookie)).status) },
+            // 지운 뒤 다시 풀면 같은 계정에 새 기록 주인이 생긴다 — 줄이 있는지만 보면 지운 답이 올라간다
+            "지우고 다시 풂" to { person ->
+                assertEquals(200, bed.application.perform(delete("/api/quiz/my-records").cookie(person.cookie)).status)
+                bed.database.jdbc.update("INSERT INTO study_visitor (token_hash, account_id, last_visit_on, created_at) VALUES (?, ?, current_date, now())", "account:${person.accountId}", person.accountId)
+            },
             "다시 연결" to { person -> assertEquals(200, person.link().status) },
             "차지를 빼앗김" to { person -> person.set("claim_id = ?, claimed_until = now() + interval '1 second'", UUID.randomUUID()) },
         )
@@ -305,7 +311,7 @@ class GitRecordContractSaveEngineTest {
             val after = person.row()
             when (what) {
                 "끊기", "탈퇴" -> assertNull(after, name)
-                "정지", "기록 지우기" -> {
+                "정지", "기록 지우기", "지우고 다시 풂" -> {
                     assertNull(after!!["claim_id"], "$name: 차지를 풀지 않았다")
                     listOf("reason", "state", "last_success_at", "last_commit_sha").forEach { assertEquals(before[it], after[it], "$name: $it") }
                 }
@@ -361,6 +367,12 @@ class GitRecordContractSaveEngineTest {
             val attempted = person.instant("last_attempt_at")!!
             assertEquals(Duration.ofMinutes(15), Duration.between(attempted, person.instant("claimed_until")))
             assertEquals(person.instant("claimed_until"), person.instant("next_save_at"))
+            // 5분이 지났어도 살아 있는 차지는 빼앗기지 않는다
+            val claim = person.row()!!["claim_id"]
+            person.allowSave()
+            listOf(bed.application, green).forEach { assertError(409, "saving", person.post("save", it)) }
+            assertEquals(claim, person.row()!!["claim_id"])
+            person.set("last_attempt_at = ?", Timestamp.from(attempted))
             assertEquals(1, held.count)
         }
         person.finish()
