@@ -112,10 +112,11 @@ class ProgressStore(
         private const val LACKS_GIT_RECORD = "SELECT to_regclass('account') IS NOT NULL AND to_regclass('git_record') IS NULL"
 
         /**
-         * `git_record` 의 `REFERENCES account` 는 계정 표를 잠근다 — 다른 표를 쥔 뒤에 기다리면 계정 줄부터 잠그는 로그인과 교착한다(재현됨). 그래서 만들 때만 같은 잠금을 맨 앞에서 잡는다.
+         * `git_record` 의 `REFERENCES account` 는 계정 표를 잠근다 — 다른 표를 쥔 뒤에 기다리면 계정 줄부터 잠그는 로그인과 교착한다(재현됨). 그래서 만들 때만 맨 앞에서 먼저 잠근다.
+         * EXCLUSIVE 여야 탈퇴 · 계정 지우기의 `FOR UPDATE` 도 막아 서로 기다리지 않는다. 보통의 조회는 막지 않는다.
          * 기다림의 상한은 [ADD_STATUS_COLUMNS] 와 같은 까닭이다
          */
-        private val LOCK_ACCOUNT_FIRST = listOf("SET LOCAL lock_timeout = '1s'", "LOCK TABLE account IN SHARE ROW EXCLUSIVE MODE")
+        private val LOCK_ACCOUNT_FIRST = listOf("SET LOCAL lock_timeout = '1s'", "LOCK TABLE account IN EXCLUSIVE MODE")
 
         val SCHEMA = listOf(
             // 계정 — GitHub 의 숫자 id 가 열쇠(login 은 바뀐다 — 표시용이고 꼴이 틀리면 NULL)

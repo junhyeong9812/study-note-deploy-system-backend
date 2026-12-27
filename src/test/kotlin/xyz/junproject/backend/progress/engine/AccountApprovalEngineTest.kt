@@ -156,6 +156,24 @@ class AccountApprovalEngineTest {
     }
 
     @Test
+    fun `깃 기록의 표가 없을 때 계정 지우기의 도중에 표 준비가 시작돼도 둘 다 성공한다`() {
+        val member = fullMember()
+        jdbc.execute("DROP TABLE git_record")
+        lateinit var preparation: Future<Throwable?>
+        withOpenTransaction { connection ->
+            connection.createStatement().use { it.executeQuery("SELECT id FROM account WHERE id = $member FOR UPDATE").close() }
+            connection.run("DELETE FROM study_visitor WHERE account_id = $member")
+            preparation = later { runCatching { ProgressStore(jdbc).createSchema() }.exceptionOrNull() }
+            rows.awaitBlocked()
+            assertEquals(1, connection.run("DELETE FROM account WHERE id = $member"))
+            connection.commit()
+        }
+        assertNull(preparation.result())
+        assertEquals(0, rows.count("SELECT count(*) FROM git_record"))
+        assertEquals(0, rows.count("SELECT count(*) FROM account WHERE id = $member"))
+    }
+
+    @Test
     fun `깃 기록의 표를 만들려다 계정 줄에 막히면 곧 실패하고 다음 사용이 다시 만든다`() {
         account(MEMBER, APPROVED)
         jdbc.execute("DROP TABLE git_record")
