@@ -1,0 +1,235 @@
+package xyz.junproject.backend.gitrecord.usecase
+
+import org.springframework.dao.DataAccessException
+import xyz.junproject.backend.gitrecord.domain.GitHubApp
+import xyz.junproject.backend.progress.usecase.AccountSessions
+import xyz.junproject.backend.progress.usecase.StudyProgressService
+import xyz.junproject.backend.progress.usecase.VisitorLookup
+import xyz.junproject.backend.shared.infra.RequestLog
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.Executor
+import java.util.concurrent.Semaphore
+
+/** 깃 저장의 요청이 거절되는 까닭 — 응답의 code 는 이름의 소문자 */
+enum class GitRecordRefusal {
+    GIT_RECORD_UNAVAILABLE, LOGIN_REQUIRED, STORAGE_UNAVAILABLE, TOO_MANY_REQUESTS,
+    ACCOUNT_MISMATCH, NOT_INSTALLED, INSTALLATION_SUSPENDED, PERMISSION_MISSING, ALL_REPOSITORIES, NO_REPOSITORY, TOO_MANY_REPOSITORIES, REPOSITORY_ARCHIVED,
+    GITHUB_UNAVAILABLE, GIT_RECORD_MISCONFIGURED,
+    REPOSITORY_CHANGED, REPOSITORY_PUBLIC, LINK_CHANGED,
+    NOT_LINKED, SAVING, TOO_SOON, BUSY;
+
+    val word: String get() = name.lowercase()
+}
+
+sealed interface GitRecordOutcome<out T> {
+    data class Done<T>(val value: T) : GitRecordOutcome<T>
+    data class Refused(val refusal: GitRecordRefusal) : GitRecordOutcome<Nothing>
+}
+
+/** 화면에 보일 연결 — 서버가 도중에 꺼져 끝나지 못한 저장은 [reason] 이 `interrupted` */
+data class GitRecordLinkView(
+    val repositoryName: String, val private: Boolean, val state: String, val reason: String?, val saving: Boolean,
+    val lastSuccessAt: Instant?, val lastAttemptAt: Instant?, val nextManualSaveAt: Instant?, val settingsUrl: String,
+)
+
+data class GitRecordStatus(val available: Boolean, val installUrl: String?, val link: GitRecordLinkView?)
+
+enum class RequestGate { PASSED, REFUSED, UNAVAILABLE }
+
+/** 계정마다의 확인 · 연결의 분당 상한 — 던지지 않는다 */
+fun interface GitRecordCheckLimit {
+    fun admit(accountId: Long): RequestGate
+}
+
+/**
+ * 깃 저장의 요청 — 상태 · 확인 · 연결 · 지금 저장 · 끊기. [app] 이 null 이면 기능이 꺼진 것이라 DB 에도 GitHub 에도 닿지 않는다.
+ * 저장은 뒤에서([executor]) 돌고 이 자리에서 동시에 [CONCURRENT_SAVES] 까지다
+ */
+class GitRecordService(
+    private val app: GitHubApp?,
+    private val github: GitHubAppPort?,
+    private val records: GitRecords,
+    private val saver: GitRecordSaver?,
+    private val progress: StudyProgressService,
+    private val sessions: AccountSessions,
+    private val checkLimit: GitRecordCheckLimit,
+    private val clock: Clock,
+    private val requestLog: RequestLog,
+    private val executor: Executor,
+) {
+    val available: Boolean get() = app != null && github != null && saver != null
+    private val saveSlots = Semaphore(CONCURRENT_SAVES)
+
+    private class Refused(val refusal: GitRecordRefusal, val status: Int? = null) : RuntimeException(null, null, false, false)
+
+    fun status(requestId: String, sessionToken: String?): GitRecordOutcome<GitRecordStatus> {
+        if (!available) return GitRecordOutcome.Done(GitRecordStatus(available = false, installUrl = null, link = null))
+        return answering(requestId, "status", sessionToken) { account -> GitRecordStatus(true, app!!.installUrl, viewOf(account.accountId)) }
+    }
+
+    /** 지금 연결할 수 있는 저장소 — 아무것도 쓰지 않는다 */
+    fun check(requestId: String, sessionToken: String?): GitRecordOutcome<GitHubRepository> = answering(requestId, "check", sessionToken) { account ->
+        admit(account)
+        confirm(account).second
+    }
+
+    /** 다시 확인한 저장소가 사용자가 본 [repositoryId] 일 때만 연결하고 첫 저장을 시작한다 — 시작하지 못해도 연결은 성공이다 */
+    fun link(requestId: String, sessionToken: String?, repositoryId: Long, publicConfirmed: Boolean): GitRecordOutcome<GitRecordLinkView?> =
+        answering(requestId, "link", sessionToken) { account ->
+            admit(account)
+            val seen = records.linkOf(account.accountId)
+            val (installation, repository) = confirm(account)
+            if (repository.id != repositoryId) throw Refused(GitRecordRefusal.REPOSITORY_CHANGED)
+            if (!repository.private && !publicConfirmed) throw Refused(GitRecordRefusal.REPOSITORY_PUBLIC)
+            val link = NewGitRecordLink(UUID.randomUUID(), installation.id, repository.id, repository.name, repository.private)
+            when (records.writeLink(account.accountId, seen?.linkId, link, sessions.permittedStatuses(account.githubId), clock.instant())) {
+                LinkWrite.WRITTEN -> requestLog.log(requestId, "git record linked account_id=${account.accountId}")
+                LinkWrite.LINK_CHANGED -> throw Refused(GitRecordRefusal.LINK_CHANGED)
+                LinkWrite.NOT_PERMITTED -> throw Refused(GitRecordRefusal.LOGIN_REQUIRED)
+            }
+            startFirstSave(requestId, account, link, seen?.takeIf { it.repositoryId == link.repositoryId })
+        }
+
+    /** 연결은 이미 되었으므로 무엇이 실패해도 던지지 않는다 — 다시 읽지 못하면 쓴 값으로 답한다. [before] = 같은 저장소의 앞 연결(지난 저장의 시각이 남는다) */
+    private fun startFirstSave(requestId: String, account: GitRecordAccount, link: NewGitRecordLink, before: GitRecordLink?): GitRecordLinkView? {
+        var startedAt: Instant? = null
+        return try {
+            val obstacle = startSave(requestId, account)
+            if (obstacle == null) startedAt = clock.instant()
+            else requestLog.log(requestId, "git record first save not started(${obstacle.word}) account_id=${account.accountId}")
+            viewOf(account.accountId)
+        } catch (error: Exception) {
+            requestLog.log(requestId, "git record link written but follow-up failed: ${error.javaClass.simpleName} account_id=${account.accountId}", "error")
+            viewOf(GitRecordLink(link.linkId, link.installationId, link.repositoryId, link.repositoryName, link.private, state = "linked", reason = null,
+                claimedUntil = startedAt?.plus(CLAIM_LIFETIME), lastAttemptAt = startedAt ?: before?.lastAttemptAt, lastSuccessAt = before?.lastSuccessAt))
+        }
+    }
+
+    fun save(requestId: String, sessionToken: String?): GitRecordOutcome<GitRecordLinkView?> = answering(requestId, "save", sessionToken) { account ->
+        startSave(requestId, account)?.let { throw Refused(it) }
+        viewOf(account.accountId)
+    }
+
+    /** 연결이 있어 끊었는가 — 돌던 저장은 올리기 직전의 확인에서 그만둔다 */
+    fun unlink(requestId: String, sessionToken: String?): GitRecordOutcome<Boolean> = answering(requestId, "unlink", sessionToken) { account ->
+        records.removeLink(account.accountId).also { removed -> if (removed) requestLog.log(requestId, "git record unlinked account_id=${account.accountId}") }
+    }
+
+    private fun <T> answering(requestId: String, action: String, sessionToken: String?, work: (GitRecordAccount) -> T): GitRecordOutcome<T> = try {
+        if (!available) throw Refused(GitRecordRefusal.GIT_RECORD_UNAVAILABLE)
+        GitRecordOutcome.Done(work(signedIn(requestId, sessionToken)))
+    } catch (refused: Refused) {
+        // 로그인하지 않은 요청은 화면을 열 때마다 온다 — 남기지 않는다
+        if (refused.refusal != GitRecordRefusal.LOGIN_REQUIRED) {
+            requestLog.log(requestId, "git record $action rejected(${refused.refusal.word}) status=${refused.status ?: "-"}", "warning")
+        }
+        GitRecordOutcome.Refused(refused.refusal)
+    } catch (error: DataAccessException) {
+        requestLog.log(requestId, "git record $action failed: ${error.javaClass.simpleName}", "error")
+        GitRecordOutcome.Refused(GitRecordRefusal.STORAGE_UNAVAILABLE)
+    }
+
+    private fun signedIn(requestId: String, sessionToken: String?): GitRecordAccount {
+        val account = when (val lookup = progress.identify(requestId, sessionToken)) {
+            is VisitorLookup.Found -> lookup.account?.let { records.accountOf(it.accountId) }
+            VisitorLookup.Unknown -> null
+            VisitorLookup.Unavailable -> throw Refused(GitRecordRefusal.STORAGE_UNAVAILABLE)
+        }
+        return account?.takeIf { sessions.permits(it.githubId, it.status) } ?: throw Refused(GitRecordRefusal.LOGIN_REQUIRED)
+    }
+
+    private fun admit(account: GitRecordAccount) = when (checkLimit.admit(account.accountId)) {
+        RequestGate.PASSED -> Unit
+        RequestGate.REFUSED -> throw Refused(GitRecordRefusal.TOO_MANY_REQUESTS)
+        RequestGate.UNAVAILABLE -> throw Refused(GitRecordRefusal.STORAGE_UNAVAILABLE)
+    }
+
+    /** 이 계정의 설치와 그 하나의 저장소를 GitHub 에 묻는다 — 브라우저가 준 설치 번호는 쓰지 않는다 */
+    private fun confirm(account: GitRecordAccount): Pair<GitHubInstallation, GitHubRepository> = try {
+        val login = account.githubLogin ?: throw Refused(GitRecordRefusal.ACCOUNT_MISMATCH)
+        val lastCallBy = clock.instant().plus(LAST_CALL_WITHIN)
+        fun requireTime() { if (clock.instant().isAfter(lastCallBy)) throw Refused(GitRecordRefusal.GITHUB_UNAVAILABLE) }
+        val installation = github!!.installationOf(login) ?: throw Refused(GitRecordRefusal.NOT_INSTALLED)
+        when {
+            // 이름은 바뀌어 남의 것이 될 수 있다 — 숫자 id 로 본다
+            installation.accountId != account.githubId -> throw Refused(GitRecordRefusal.ACCOUNT_MISMATCH)
+            installation.suspended -> throw Refused(GitRecordRefusal.INSTALLATION_SUSPENDED)
+            installation.contents != "write" -> throw Refused(GitRecordRefusal.PERMISSION_MISSING)
+            installation.repositorySelection != "selected" -> throw Refused(GitRecordRefusal.ALL_REPOSITORIES)
+        }
+        requireTime()
+        val token = github.issueToken(installation.id, repositoryId = null, permissions = mapOf("metadata" to "read"))
+        requireTime()
+        val listed = github.repositories(token)
+        if (listed.totalCount == 0) throw Refused(GitRecordRefusal.NO_REPOSITORY)
+        if (listed.totalCount > 1) throw Refused(GitRecordRefusal.TOO_MANY_REPOSITORIES)
+        val repository = listed.repositories.singleOrNull() ?: throw Refused(GitRecordRefusal.GITHUB_UNAVAILABLE)
+        if (repository.ownerId != account.githubId) throw Refused(GitRecordRefusal.ACCOUNT_MISMATCH)
+        if (repository.frozen) throw Refused(GitRecordRefusal.REPOSITORY_ARCHIVED)
+        installation to repository
+    } catch (failed: GitHubCallFailed) {
+        throw Refused(if (failed.failure == GitHubFailure.APP_UNAUTHORIZED) GitRecordRefusal.GIT_RECORD_MISCONFIGURED else GitRecordRefusal.GITHUB_UNAVAILABLE, failed.status)
+    }
+
+    /** 저장을 차지하고 뒤에서 돌린다 — 시작했으면 null, 아니면 그 까닭. 자리를 먼저 잡아 자리가 없을 때 차지를 남기지 않는다 */
+    private fun startSave(requestId: String, account: GitRecordAccount): GitRecordRefusal? {
+        obstacleTo(account.accountId)?.let { return it }
+        if (!saveSlots.tryAcquire()) return GitRecordRefusal.BUSY
+        var started = false
+        try {
+            val now = clock.instant()
+            val claim = records.claim(account.accountId, UUID.randomUUID(), sessions.permittedStatuses(account.githubId), now, now.plus(CLAIM_LIFETIME), now.minus(BETWEEN_SAVES))
+                // 본 뒤에 달라졌다 — 다시 보아도 걸리는 것이 없으면 계정이 허용되지 않게 된 것이다
+                ?: return obstacleTo(account.accountId) ?: GitRecordRefusal.LOGIN_REQUIRED
+            try {
+                executor.execute {
+                    try {
+                        saver!!.run(requestId, claim)
+                    } finally {
+                        saveSlots.release()
+                    }
+                }
+                started = true
+            } catch (failure: Throwable) {
+                records.release(claim)
+                throw failure
+            }
+            return null
+        } finally {
+            if (!started) saveSlots.release()
+        }
+    }
+
+    private fun obstacleTo(accountId: Long): GitRecordRefusal? {
+        val link = records.linkOf(accountId) ?: return GitRecordRefusal.NOT_LINKED
+        val now = clock.instant()
+        return when {
+            link.savingAt(now) -> GitRecordRefusal.SAVING
+            nextManualSaveAt(link, now) != null -> GitRecordRefusal.TOO_SOON
+            else -> null
+        }
+    }
+
+    private fun nextManualSaveAt(link: GitRecordLink, now: Instant): Instant? = link.lastAttemptAt?.plus(BETWEEN_SAVES)?.takeIf { it.isAfter(now) }
+
+    private fun viewOf(accountId: Long): GitRecordLinkView? = records.linkOf(accountId)?.let(::viewOf)
+
+    private fun viewOf(link: GitRecordLink): GitRecordLinkView {
+        val now = clock.instant()
+        return GitRecordLinkView(link.repositoryName, link.private, link.state, if (link.interruptedAt(now)) INTERRUPTED else link.reason, link.savingAt(now),
+            link.lastSuccessAt, link.lastAttemptAt, nextManualSaveAt(link, now), "https://github.com/settings/installations/${link.installationId}")
+    }
+
+    private companion object {
+        const val CONCURRENT_SAVES = 2
+        const val INTERRUPTED = "interrupted"
+        val BETWEEN_SAVES: Duration = Duration.ofMinutes(5)
+        /** 확인의 마지막 호출은 이 안에 시작한다 — 호출 하나의 기한 10초를 더해 45초를 넘지 않는다(front 의 중계는 55초에 끊는다) */
+        val LAST_CALL_WITHIN: Duration = Duration.ofSeconds(35)
+        /** 저장의 기한([GitRecordSaver.TIME_LIMIT])보다 길다 — 도중에 서버가 꺼지면 이때 풀린다 */
+        val CLAIM_LIFETIME: Duration = Duration.ofMinutes(15)
+    }
+}
