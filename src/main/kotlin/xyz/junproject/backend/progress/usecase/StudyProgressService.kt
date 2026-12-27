@@ -28,6 +28,9 @@ data class AccountSessions(val allowedGithubIds: Set<Long>) {
      */
     fun permits(githubId: Long, status: AccountStatus?): Boolean = enabled && (allowedByConfiguration(githubId) || status == AccountStatus.APPROVED)
 
+    /** 이 계정이 쓸 수 있는 상태들 — [permits] 가 받는 상태. SQL 의 조건이 같은 판정을 쓰게 한다(비면 어느 상태로도 쓸 수 없다) */
+    fun permittedStatuses(githubId: Long): List<AccountStatus> = AccountStatus.entries.filter { status -> permits(githubId, status) }
+
     companion object {
         val OFF = AccountSessions(emptySet())
     }
