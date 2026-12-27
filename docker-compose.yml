@@ -16,6 +16,10 @@ x-app: &app
     ACCOUNT_ALLOWED_GITHUB_IDS: ${ACCOUNT_ALLOWED_GITHUB_IDS:-}
     ACCOUNT_PENDING_LIMIT: ${ACCOUNT_PENDING_LIMIT:-0}   # 가입 신청의 대기 상한(0 ~ 1000) — 0 이면 신청을 받지 않는다(승인된 사람은 계속 쓴다)
     ACCOUNT_ADMIN_SECRET: ${ACCOUNT_ADMIN_SECRET:-}      # 어드민이 /internal/accounts 를 부를 때의 비밀값(32바이트 이상 · 어드민과 같은 값) — 비우면 모두 401
+    # 깃 저장 — 로그인이 켜져 있고 아래 세 값이 맞을 때만 켜진다(비었거나 틀리면 깃 저장만 꺼진다)
+    GITHUB_APP_CLIENT_ID: ${GITHUB_APP_CLIENT_ID:-}      # 기록을 올리는 GitHub App 의 client id — 로그인의 것과 따로다
+    GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}  # 그 App 의 개인 키 — PKCS#8 DER 의 한 줄 base64
+    GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}                # 그 App 의 주소 이름(https://github.com/apps/<이름>)
     CLAUDE_RUNNER_URL: ${CLAUDE_RUNNER_URL:-}       # Claude 실행 자리 — 비우면 실행 자리 없음(자동 넘김 없음 · 단추는 escalate_unavailable)
     CLAUDE_RUNNER_SECRET: ${CLAUDE_RUNNER_SECRET:-} # 실행 자리의 호출용 비밀값과 같은 값
     CLAUDE_VISITOR_DAILY_TOTAL: ${CLAUDE_VISITOR_DAILY_TOTAL:-20}             # 방문자의 자동 넘김 — 하루 전체 횟수(0 이면 방문자는 넘기지 않는다)

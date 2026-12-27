@@ -66,7 +66,7 @@ import java.util.UUID
 enum class AccountTransactionStage { AFTER_FIRST_LOCK, AFTER_VISITORS_LOCKED, AFTER_ATTEMPTS_LOCKED, BEFORE_COMMIT }
 
 /**
- * PostgreSQL 저장소 — 표 study_visitor · quiz_attempt · quiz_grade · reading_mark · quiz_opinion · study_prediction · study_contrast · 인출(S3b)의 표 · review_attempt · topic_report · 계정의 account · account_session(실습의 표 practice_submission · practice_baseline · practice_review 도 여기서 만든다 — 쓰는 쪽은 PracticeStore).
+ * PostgreSQL 저장소 — 표 study_visitor · quiz_attempt · quiz_grade · reading_mark · quiz_opinion · study_prediction · study_contrast · 인출(S3b)의 표 · review_attempt · topic_report · 계정의 account · account_session(깃 저장의 표 git_record — 쓰는 쪽은 GitRecordStore — 와 실습의 표 practice_submission · practice_baseline · practice_review 도 여기서 만든다 — 쓰는 쪽은 PracticeStore).
  * 표는 처음 닿을 때 만든다(만들기에 성공하기 전까지는 호출마다 다시 시도한다) — 뜬 직후의 미리 만들기는 설정이 부른다.
  * DB 에 닿지 못하면([couldNotConnect]) [unavailablePause] 동안은 DB 에 닿아 보지 않고 곧바로 실패한다(명세 15 · 16) — 요청마다 풀 대기(2초)를 치르지 않게.
  * 풀이 바닥나 기다리다 넘은 것 · SQL 오류는 그 요청만 실패한다(쉼을 걸지 않는다). 쉼은 흐른 시간([nanoTime])으로 잰다.
@@ -107,6 +107,16 @@ class ProgressStore(
             "SET LOCAL lock_timeout = '1s'",
             "ALTER TABLE account ADD COLUMN IF NOT EXISTS $STATUS_COLUMN, ADD COLUMN IF NOT EXISTS $STATUS_CHANGED_AT_COLUMN",
         )
+
+        /** 계정 표는 있는데 깃 기록의 표가 없는가 — 계정 표도 없으면 겹칠 로그인이 없다 */
+        private const val LACKS_GIT_RECORD = "SELECT to_regclass('account') IS NOT NULL AND to_regclass('git_record') IS NULL"
+
+        /**
+         * `git_record` 의 `REFERENCES account` 는 계정 표를 잠근다 — 다른 표를 쥔 뒤에 기다리면 계정 줄부터 잠그는 로그인과 교착한다(재현됨). 그래서 만들 때만 맨 앞에서 먼저 잠근다.
+         * EXCLUSIVE 여야 탈퇴 · 계정 지우기의 `FOR UPDATE` 도 막아 서로 기다리지 않는다. 보통의 조회는 막지 않는다.
+         * 기다림의 상한은 [ADD_STATUS_COLUMNS] 와 같은 까닭이다
+         */
+        private val LOCK_ACCOUNT_FIRST = listOf("SET LOCAL lock_timeout = '1s'", "LOCK TABLE account IN EXCLUSIVE MODE")
 
         val SCHEMA = listOf(
             // 계정 — GitHub 의 숫자 id 가 열쇠(login 은 바뀐다 — 표시용이고 꼴이 틀리면 NULL)
@@ -331,6 +341,28 @@ class ProgressStore(
             """,
             "CREATE INDEX IF NOT EXISTS account_session_visitor ON account_session (visitor_id)",
             "CREATE INDEX IF NOT EXISTS account_session_expires ON account_session (expires_at)",
+            // 깃 저장의 연결 — 방문자가 아니라 계정에 붙는다(내 기록 지우기 뒤에도 남고 [RECORD_TABLES] 에 들지 않는다). 토큰은 두지 않는다.
+            // link_id = 연결할 때마다 새 번호 · last_attempt_at = 마지막 저장을 시작한 때
+            // 단순화: 자동 저장이 아직 없어도 next_save_at 을 적는다, 자동 저장을 만들 때 이 칸을 읽는다
+            """
+            CREATE TABLE IF NOT EXISTS git_record (
+                account_id      BIGINT PRIMARY KEY REFERENCES account (id) ON DELETE CASCADE,
+                link_id         UUID NOT NULL,
+                installation_id BIGINT NOT NULL,
+                repository_id   BIGINT NOT NULL,
+                repository_name TEXT NOT NULL,
+                is_private      BOOLEAN NOT NULL,
+                state           TEXT NOT NULL CHECK (state IN ('linked', 'stopped')),
+                reason          TEXT,
+                failures        INT NOT NULL DEFAULT 0,
+                next_save_at    TIMESTAMPTZ NOT NULL,
+                claim_id        UUID,
+                claimed_until   TIMESTAMPTZ,
+                last_attempt_at TIMESTAMPTZ,
+                last_success_at TIMESTAMPTZ,
+                last_commit_sha TEXT
+            )
+            """,
         )
 
         /**
@@ -1054,9 +1086,10 @@ class ProgressStore(
     private fun createTables() {
         underLock(jdbc, SCHEMA_LOCK) { connection ->
             connection.createStatement().use { statement ->
-                val lacksStatus = statement.executeQuery(LACKS_STATUS_COLUMNS).use { result -> result.next(); result.getBoolean(1) }
+                fun holds(condition: String) = statement.executeQuery(condition).use { result -> result.next(); result.getBoolean(1) }
                 // 계정 표를 맨 먼저 잠근다 — 계정 줄부터 잠그는 합치기 · 지우기와 같은 차례여야 서로 기다리지 않는다
-                if (lacksStatus) ADD_STATUS_COLUMNS.forEach { statement.execute(it) }
+                if (holds(LACKS_STATUS_COLUMNS)) ADD_STATUS_COLUMNS.forEach { statement.execute(it) }
+                if (holds(LACKS_GIT_RECORD)) LOCK_ACCOUNT_FIRST.forEach { statement.execute(it) }
                 SCHEMA.forEach { statement.execute(it.trimIndent()) }
             }
         }
