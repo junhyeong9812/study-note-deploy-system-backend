@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.springframework.mock.web.MockHttpServletResponse
+import xyz.junproject.backend.account.GIT_RECORD_POSTS
 import xyz.junproject.backend.account.GitRecordContractGitHub
 import xyz.junproject.backend.account.GitRecordContractInstallation
 import xyz.junproject.backend.account.GitRecordContractRepository
@@ -54,7 +55,10 @@ class GitRecordContractBed(schema: String) : AutoCloseable {
         fun view(through: SignupApplication = application): Map<String, Any?> = SignupApplication.dataOf(through.gitRecord(cookie), "git-record")
         @Suppress("UNCHECKED_CAST")
         fun linkView(through: SignupApplication = application): Map<String, Any?> = view(through)["link"] as Map<String, Any?>
-        fun post(name: String, through: SignupApplication = application): MockHttpServletResponse = through.gitRecordPost(name, cookie)
+        /** 저장은 화면이 본 번호를 싣는다 — 따로 주지 않으면 지금 줄의 번호(줄이 없으면 아무 번호) */
+        fun post(name: String, through: SignupApplication = application,
+                 body: String = if (name == "save") """{"link_id":"${row()?.get("link_id") ?: SOME_LINK_ID}"}""" else GIT_RECORD_POSTS.getValue(name)): MockHttpServletResponse =
+            through.gitRecordPost(name, cookie, body)
         /** 화면이 본 번호를 싣고 끊는다 — 따로 주지 않으면 지금 줄의 번호(줄이 없으면 아무 번호) */
         fun unlink(linkId: Any? = row()?.get("link_id") ?: SOME_LINK_ID): MockHttpServletResponse =
             application.gitRecordPost("unlink", cookie, """{"confirm":"unlink","link_id":"$linkId"}""")

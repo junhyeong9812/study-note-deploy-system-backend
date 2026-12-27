@@ -313,7 +313,7 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 | `GET` | `{available, install_url, link \| null}` · GitHub 에 닿지 않는다 · 기능이 꺼져 있으면 `available: false`(나머지 넷은 404 `git_record_unavailable`) |
 | `POST /check` 몸 `{}` | `{repository: {id, name, private, fork}}` · 아무것도 쓰지 않는다 |
 | `POST /link` 몸 `{"repository_id": 수, "public_confirmed": 참거짓}` | `{link}` · 다시 확인한 뒤 연결하고 첫 저장을 시작한다(시작하지 못해도 연결은 성공) |
-| `POST /save` 몸 `{}` | 202 `{link}` · 거절은 `not_linked` · `saving`(409) · `too_soon`(429 — 5분) · `busy`(503 — 동시에 둘) |
+| `POST /save` 몸 `{"link_id": 글자}` | 202 `{link}` · 거절은 `not_linked` · 화면이 본 연결이 아니면 `link_changed` · `saving`(409) · `too_soon`(429 — 5분) · `busy`(503 — 동시에 둘) |
 | `POST /unlink` 몸 `{"confirm":"unlink", "link_id": 글자}` | `{unlinked}` · 줄이 없었으면 `false` · 화면이 본 연결이 아니면 409 `link_changed` |
 
 - **설정**: 로그인이 켜져 있고 `GITHUB_APP_CLIENT_ID`(로그인의 `GITHUB_OAUTH_CLIENT_ID` 와 따로다) · `GITHUB_APP_PRIVATE_KEY`(PKCS#8 DER 의 한 줄 base64 · RSA 2048비트 이상) · `GITHUB_APP_SLUG` 가 맞을 때만 켜진다. 비거나 틀리면 깃 저장만 꺼지고 뜰 때 `git record: off(…)` 에 이름만 남는다.

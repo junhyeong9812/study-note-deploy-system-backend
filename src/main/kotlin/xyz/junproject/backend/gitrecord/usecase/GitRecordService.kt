@@ -2,6 +2,7 @@ package xyz.junproject.backend.gitrecord.usecase
 
 import org.springframework.dao.DataAccessException
 import xyz.junproject.backend.gitrecord.domain.GitHubApp
+import xyz.junproject.backend.progress.domain.AccountStatus
 import xyz.junproject.backend.progress.usecase.AccountSessions
 import xyz.junproject.backend.progress.usecase.StudyProgressService
 import xyz.junproject.backend.progress.usecase.VisitorLookup
@@ -98,7 +99,7 @@ class GitRecordService(
         var known = GitRecordLink(link.linkId, link.installationId, link.repositoryId, link.repositoryName, link.private, state = "linked", reason = null,
             claimedUntil = null, lastAttemptAt = before?.lastAttemptAt, lastSuccessAt = before?.lastSuccessAt)
         try {
-            when (val start = startSave(requestId, account)) {
+            when (val start = startSave(requestId, account, link.linkId)) {
                 is SaveStart.Started -> known = start.link
                 is SaveStart.NotStarted -> requestLog.log(requestId, "git record first save not started(${start.refusal.word}) account_id=${account.accountId}")
             }
@@ -108,8 +109,9 @@ class GitRecordService(
         return viewAfterWriting(requestId, account.accountId, known)
     }
 
-    fun save(requestId: String, sessionToken: String?): GitRecordOutcome<GitRecordLinkView?> = answering(requestId, "save", sessionToken) { account ->
-        when (val start = startSave(requestId, account)) {
+    /** 화면이 본 연결([linkId])에만 저장한다 — 다른 창에서 바뀐 연결은 화면에 보이지 않는 저장소라 시작하지 않는다 */
+    fun save(requestId: String, sessionToken: String?, linkId: UUID): GitRecordOutcome<GitRecordLinkView?> = answering(requestId, "save", sessionToken) { account ->
+        when (val start = startSave(requestId, account, linkId)) {
             is SaveStart.Started -> viewAfterWriting(requestId, account.accountId, start.link)
             is SaveStart.NotStarted -> throw Refused(start.refusal)
         }
@@ -188,17 +190,17 @@ class GitRecordService(
         throw Refused(if (failed.failure == GitHubFailure.APP_UNAUTHORIZED) GitRecordRefusal.GIT_RECORD_MISCONFIGURED else GitRecordRefusal.GITHUB_UNAVAILABLE, failed.status)
     }
 
-    /** 저장을 차지하고 뒤에서 돌린다. 자리를 먼저 잡아 자리가 없을 때 차지를 남기지 않는다 */
-    private fun startSave(requestId: String, account: GitRecordAccount): SaveStart {
+    /** 연결 [linkId] 의 저장을 차지하고 뒤에서 돌린다. 자리를 먼저 잡아 자리가 없을 때 차지를 남기지 않는다 */
+    private fun startSave(requestId: String, account: GitRecordAccount, linkId: UUID): SaveStart {
         val seen = records.linkOf(account.accountId)
-        obstacleIn(seen)?.let { return SaveStart.NotStarted(it) }
+        obstacleIn(seen, linkId, clock.instant())?.let { return SaveStart.NotStarted(it) }
         if (!saveSlots.tryAcquire()) return SaveStart.NotStarted(GitRecordRefusal.BUSY)
         var started = false
         try {
             val now = clock.instant()
-            val claim = records.claim(account.accountId, UUID.randomUUID(), sessions.permittedStatuses(account.githubId), now, now.plus(CLAIM_LIFETIME), now.minus(BETWEEN_SAVES))
-                // 본 뒤에 달라졌다 — 다시 보아도 걸리는 것이 없으면 계정이 허용되지 않게 된 것이다
-                ?: return SaveStart.NotStarted(obstacleIn(records.linkOf(account.accountId)) ?: GitRecordRefusal.LOGIN_REQUIRED)
+            val permitted = sessions.permittedStatuses(account.githubId)
+            val claim = records.claim(account.accountId, linkId, UUID.randomUUID(), permitted, now, now.plus(CLAIM_LIFETIME), now.minus(BETWEEN_SAVES))
+                ?: return SaveStart.NotStarted(whyNotClaimed(account.accountId, linkId, permitted, now))
             try {
                 executor.execute {
                     try {
@@ -218,10 +220,15 @@ class GitRecordService(
         }
     }
 
-    private fun obstacleIn(link: GitRecordLink?): GitRecordRefusal? {
+    /** 본 뒤에 달라져 [now] 에 차지하지 못한 까닭. 다시 보아도 걸리는 것이 없으면 그때 돌던 저장이 그 사이 끝난 것이다 — 번호는 되돌아오지 않고 시작한 시각은 [now] 로 견준다 */
+    private fun whyNotClaimed(accountId: Long, linkId: UUID, permitted: List<AccountStatus>, now: Instant): GitRecordRefusal =
+        if (records.accountOf(accountId)?.status !in permitted) GitRecordRefusal.LOGIN_REQUIRED
+        else obstacleIn(records.linkOf(accountId), linkId, now) ?: GitRecordRefusal.SAVING
+
+    private fun obstacleIn(link: GitRecordLink?, linkId: UUID, now: Instant): GitRecordRefusal? {
         if (link == null) return GitRecordRefusal.NOT_LINKED
-        val now = clock.instant()
         return when {
+            link.linkId != linkId -> GitRecordRefusal.LINK_CHANGED
             link.savingAt(now) -> GitRecordRefusal.SAVING
             nextManualSaveAt(link, now) != null -> GitRecordRefusal.TOO_SOON
             else -> null

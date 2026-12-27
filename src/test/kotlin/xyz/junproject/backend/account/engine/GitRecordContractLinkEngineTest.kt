@@ -363,7 +363,7 @@ class GitRecordContractLinkEngineTest {
         bed.database.jdbc.execute("ALTER TABLE git_record RENAME TO git_record_away")
         try {
             refused(503, "storage_unavailable", bed.application.gitRecord(person.cookie), "GET")
-            listOf("save", "unlink").forEach { refused(503, "storage_unavailable", person.post(it), it) }
+            listOf("save", "unlink").forEach { refused(503, "storage_unavailable", person.post(it, body = GIT_RECORD_POSTS.getValue(it)), it) }
         } finally {
             bed.database.jdbc.execute("ALTER TABLE git_record_away RENAME TO git_record")
         }

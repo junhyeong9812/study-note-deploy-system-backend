@@ -97,12 +97,12 @@ class GitRecordStore(private val jdbc: JdbcTemplate) : GitRecords {
         }
     }
 
-    override fun claim(accountId: Long, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, attemptedBefore: Instant): GitRecordClaim? = reach { database ->
+    override fun claim(accountId: Long, linkId: UUID, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, attemptedBefore: Instant): GitRecordClaim? = reach { database ->
         database.query(
             """
             $PERMITTED_ACCOUNT
             UPDATE git_record g SET claim_id = ?, claimed_until = ?, last_attempt_at = ?, next_save_at = ?
-            FROM permitted_account WHERE g.account_id = permitted_account.id
+            FROM permitted_account WHERE g.account_id = permitted_account.id AND g.link_id = ?
                 AND (g.claim_id IS NULL OR g.claimed_until <= ?) AND (g.last_attempt_at IS NULL OR g.last_attempt_at <= ?)
             RETURNING g.account_id, g.installation_id, g.repository_id, g.is_private, permitted_account.github_id,
                 (SELECT v.id FROM study_visitor v WHERE v.token_hash = ?) AS visitor_id
@@ -111,7 +111,7 @@ class GitRecordStore(private val jdbc: JdbcTemplate) : GitRecords {
                 GitRecordClaim(claimId, row.getLong("account_id"), row.getLong("github_id"), row.getObject("visitor_id") as Long?, row.getLong("installation_id"),
                     row.getLong("repository_id"), row.getBoolean("is_private"))
             },
-            accountId, words(permitted), claimId, timestamp(until), timestamp(now), timestamp(until), timestamp(now), timestamp(attemptedBefore),
+            accountId, words(permitted), claimId, timestamp(until), timestamp(now), timestamp(until), linkId, timestamp(now), timestamp(attemptedBefore),
             ProgressStore.accountTokenHash(accountId)).singleOrNull()
     }
 

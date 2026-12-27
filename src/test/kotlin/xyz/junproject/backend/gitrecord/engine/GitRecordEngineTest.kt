@@ -28,6 +28,7 @@ import xyz.junproject.backend.gitrecord.api.GitRecordController
 import xyz.junproject.backend.gitrecord.infra.GitRecordStore
 import xyz.junproject.backend.gitrecord.infra.RedisGitRecordCheckLimit
 import xyz.junproject.backend.gitrecord.usecase.GitRecordCheckLimit
+import xyz.junproject.backend.gitrecord.usecase.GitRecordClaim
 import xyz.junproject.backend.gitrecord.usecase.GitRecordSaver
 import xyz.junproject.backend.gitrecord.usecase.GitRecordService
 import xyz.junproject.backend.gitrecord.usecase.GitRecords
@@ -96,7 +97,9 @@ class GitRecordEngineTest {
     }
     private val web by lazy { mockMvc() }
 
-    private fun send(action: String, body: String = "{}", through: org.springframework.test.web.servlet.MockMvc = web): MockHttpServletResponse =
+    private fun saveBody(linkId: Any?) = """{"link_id":"$linkId"}"""
+    /** 저장은 따로 주지 않으면 지금 연결의 번호를 싣는다 */
+    private fun send(action: String, body: String = if (action == "save") saveBody(shown()?.get("link_id") ?: UUID.randomUUID()) else "{}", through: org.springframework.test.web.servlet.MockMvc = web): MockHttpServletResponse =
         through.perform(post("$PATH/$action").contentType("application/json").content(body).cookie(member)).andReturn().response
     private fun linkBody(id: Long = REPOSITORY_ID, confirmed: Boolean = false) = """{"repository_id":$id,"public_confirmed":$confirmed}"""
     @Suppress("UNCHECKED_CAST")
@@ -232,8 +235,8 @@ class GitRecordEngineTest {
             private fun broken(): Nothing = throw DataAccessResourceFailureException("DB")
             override fun writeLink(accountId: Long, expected: UUID?, link: NewGitRecordLink, permitted: List<AccountStatus>, now: Instant) =
                 written.writeLink(accountId, expected, link, permitted, now).also { wrote = true }
-            override fun claim(accountId: Long, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, attemptedBefore: Instant) =
-                if (failsClaim) broken() else written.claim(accountId, claimId, permitted, now, until, attemptedBefore).also { claimed = true }
+            override fun claim(accountId: Long, linkId: UUID, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, attemptedBefore: Instant) =
+                if (failsClaim) broken() else written.claim(accountId, linkId, claimId, permitted, now, until, attemptedBefore).also { claimed = true }
             override fun linkOf(accountId: Long) = if (wrote && claimed) broken() else written.linkOf(accountId)
         }
         listOf(true, false).forEach { failsClaim ->
@@ -254,8 +257,8 @@ class GitRecordEngineTest {
         /** 차지한 뒤의 읽기만 실패하는 저장소 */
         class FailingAfterClaim(private val written: GitRecords = store) : GitRecords by written {
             private var claimed = false
-            override fun claim(accountId: Long, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, attemptedBefore: Instant) =
-                written.claim(accountId, claimId, permitted, now, until, attemptedBefore).also { claimed = true }
+            override fun claim(accountId: Long, linkId: UUID, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, attemptedBefore: Instant) =
+                written.claim(accountId, linkId, claimId, permitted, now, until, attemptedBefore).also { claimed = true }
             override fun linkOf(accountId: Long) = if (claimed) throw DataAccessResourceFailureException("DB") else written.linkOf(accountId)
         }
         val response = send("save", through = mockMvc(FailingAfterClaim()))
@@ -283,16 +286,17 @@ class GitRecordEngineTest {
         val now = clock.instant()
         val gate = CountDownLatch(1)
         val permitted = listOf(AccountStatus.APPROVED)
-        val claims = (1..6).map { database.later { gate.await(); GitRecordStore(database.jdbc).claim(accountId, UUID.randomUUID(), permitted, now, now.plusSeconds(900), now.minusSeconds(300)) } }
+        val linkId = store.linkOf(accountId)!!.linkId
+        val claims = (1..6).map { database.later { gate.await(); GitRecordStore(database.jdbc).claim(accountId, linkId, UUID.randomUUID(), permitted, now, now.plusSeconds(900), now.minusSeconds(300)) } }
         gate.countDown()
         assertEquals(1, claims.count { database.resultOf(it) != null })
         // 5분은 지났지만 차지가 살아 있다
         val second = now.plusSeconds(600)
-        assertNull(store.claim(accountId, UUID.randomUUID(), permitted, second, second.plusSeconds(900), second.minusSeconds(300)))
+        assertNull(store.claim(accountId, linkId, UUID.randomUUID(), permitted, second, second.plusSeconds(900), second.minusSeconds(300)))
         clock.instant = now.plusSeconds(901)
         assertEquals(listOf(false, "interrupted"), shown()!!.let { listOf(it["saving"], it["reason"]) })
         assertEquals(202, send("save").status)
-        assertNull(store.claim(accountId, UUID.randomUUID(), emptyList(), clock.instant().plusSeconds(9999), clock.instant(), clock.instant().plusSeconds(9999)), "허용되지 않으면 얻지 못한다")
+        assertNull(store.claim(accountId, linkId, UUID.randomUUID(), emptyList(), clock.instant().plusSeconds(9999), clock.instant(), clock.instant().plusSeconds(9999)), "허용되지 않으면 얻지 못한다")
     }
 
     @Test
@@ -310,6 +314,91 @@ class GitRecordEngineTest {
         assertEquals(0, database.count("SELECT count(*) FROM git_record WHERE account_id = ? AND claim_id IS NOT NULL", accountId))
         finishSaves()
         assertEquals(202, send("save").status, "끝난 저장은 자리를 돌려준다")
+    }
+
+    /** 차지하는 문장의 바로 앞에 [before], 뒤에 [after] 가 끼어드는 저장소 */
+    private inner class AroundClaim(private val before: () -> Unit, private val after: () -> Unit = {}) : GitRecords by store {
+        override fun claim(accountId: Long, linkId: UUID, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, attemptedBefore: Instant): GitRecordClaim? {
+            before()
+            return store.claim(accountId, linkId, claimId, permitted, now, until, attemptedBefore).also { after() }
+        }
+    }
+    private fun row(): Map<String, Any?> = database.jdbc.queryForList("SELECT * FROM git_record").single()
+    private fun relink() { database.jdbc.update("UPDATE git_record SET link_id = gen_random_uuid(), repository_id = 5, claim_id = NULL, claimed_until = NULL") }
+
+    @Test
+    fun `화면이 본 연결이 아니면 저장을 시작하지 않고 줄과 자리와 저장소가 그대로다`() {
+        attempt()
+        linked()
+        val seen = shown()!!["link_id"]
+        attempt(minute = 2)
+        assertEquals(200, send("link", linkBody()).status)
+        later()
+        val before = row()
+        val asked = github.received.size
+        // 동시 저장의 자리(2)보다 많이 누른다
+        repeat(3) { assertError(409, "link_changed", send("save", saveBody(seen))) }
+        assertEquals(before, row())
+        assertEquals(0, waiting.size)
+        assertEquals(asked, github.received.size)
+        assertEquals(202, send("save", saveBody(before["link_id"])).status)
+        assertError(409, "link_changed", send("save", saveBody(seen)), "저장 중보다 먼저 본다")
+        finishSaves()
+        assertError(409, "link_changed", send("save", saveBody(seen)), "5분 제한보다 먼저 본다")
+        assertTrue(github.received.drop(asked).any { it.writes }, "맞는 번호의 저장은 올라간다")
+        removeLink()
+        assertError(409, "not_linked", send("save", saveBody(seen)))
+    }
+
+    @Test
+    fun `차지하기 직전에 다시 연결되면 저장을 시작하지 않는다`() {
+        attempt()
+        linked()
+        attempt(minute = 2)
+        later()
+        val asked = github.received.size
+        lateinit var relinked: Map<String, Any?>
+        val interrupted = mockMvc(AroundClaim(before = { relink(); relinked = row() }))
+        repeat(3) {
+            assertError(409, "link_changed", send("save", through = interrupted))
+            assertEquals(relinked, row())
+        }
+        // 차지하는 문장이 줄을 기다리는 동안
+        val seen = saveBody(row()["link_id"])
+        val replaced = UUID.randomUUID()
+        val waited = database.whileHolding("SELECT 1 FROM git_record WHERE account_id = $accountId FOR UPDATE") { held ->
+            database.later { send("save", seen) }.also {
+                database.rows.awaitBlocked()
+                held.update("UPDATE git_record SET link_id = ? WHERE account_id = ?", replaced, accountId)
+            }
+        }
+        assertError(409, "link_changed", database.resultOf(waited))
+        assertEquals(relinked + mapOf("link_id" to replaced), row())
+        assertError(409, "not_linked", send("save", through = mockMvc(AroundClaim(before = { removeLink() }))))
+        assertEquals(0, waiting.size)
+        assertEquals(asked, github.received.size)
+    }
+
+    @Test
+    fun `연결한 뒤 첫 저장을 차지하기 직전에 다른 창이 다시 연결하면 첫 저장은 시작하지 않고 연결은 성공이다`() {
+        attempt()
+        lateinit var relinked: Map<String, Any?>
+        val response = send("link", linkBody(), mockMvc(AroundClaim(before = { relink(); relinked = row() })))
+        assertEquals(200, response.status, response.contentAsString)
+        assertEquals(relinked, row())
+        assertEquals(0, waiting.size)
+        assertEquals(0, github.writes.size)
+    }
+
+    @Test
+    fun `차지하지 못한 까닭은 그 사이 돌던 저장이 끝나도 저장 중이고 허용이 풀렸으면 로그인이다`() {
+        linked(); later()
+        val busy = AroundClaim(
+            before = { database.jdbc.update("UPDATE git_record SET claim_id = gen_random_uuid(), claimed_until = ?", java.sql.Timestamp.from(clock.instant().plusSeconds(60))) },
+            after = { database.jdbc.update("UPDATE git_record SET claim_id = NULL, claimed_until = NULL") })
+        assertError(409, "saving", send("save", through = mockMvc(busy)))
+        assertError(401, "login_required", send("save", through = mockMvc(AroundClaim(before = { database.setStatus(OWNER_ID, "suspended") }))))
+        assertEquals(0, waiting.size)
     }
 
     // ── 올리기 직전 ───────────────────────────────────────

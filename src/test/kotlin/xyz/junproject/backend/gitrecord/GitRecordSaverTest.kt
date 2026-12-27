@@ -61,7 +61,7 @@ class GitRecordSaverTest {
         override fun linkOf(accountId: Long): GitRecordLink = error("저장이 부르지 않는다")
         override fun writeLink(accountId: Long, expected: UUID?, link: NewGitRecordLink, permitted: List<AccountStatus>, now: Instant): LinkWrite = error("저장이 부르지 않는다")
         override fun removeLink(accountId: Long, linkId: UUID): LinkRemoval = error("저장이 부르지 않는다")
-        override fun claim(accountId: Long, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, attemptedBefore: Instant): GitRecordClaim = error("저장이 부르지 않는다")
+        override fun claim(accountId: Long, linkId: UUID, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, attemptedBefore: Instant): GitRecordClaim = error("저장이 부르지 않는다")
     }
 
     private fun save(claim: GitRecordClaim = this.claim, callTimeout: Duration = Duration.ofSeconds(10)): Any {

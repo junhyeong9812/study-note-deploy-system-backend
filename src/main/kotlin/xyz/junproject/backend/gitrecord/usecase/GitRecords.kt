@@ -52,8 +52,8 @@ interface GitRecords {
     fun writeLink(accountId: Long, expected: UUID?, link: NewGitRecordLink, permitted: List<AccountStatus>, now: Instant): LinkWrite
     /** 연결의 번호가 [linkId] 일 때만 지운다 */
     fun removeLink(accountId: Long, linkId: UUID): LinkRemoval
-    /** 저장을 차지한다 — 살아 있는 차지가 있거나 [attemptedBefore] 보다 늦게 시작한 저장이 있거나 허용되지 않는 계정이면 null */
-    fun claim(accountId: Long, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, attemptedBefore: Instant): GitRecordClaim?
+    /** 저장을 차지한다 — 연결의 번호가 [linkId] 가 아니거나 살아 있는 차지가 있거나 [attemptedBefore] 보다 늦게 시작한 저장이 있거나 허용되지 않는 계정이면 null */
+    fun claim(accountId: Long, linkId: UUID, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, attemptedBefore: Instant): GitRecordClaim?
     /** 그 기록 주인의 파일이 생기는 주제 */
     fun topicsOf(visitorId: Long): List<String>
     fun recordOf(visitorId: Long, topic: String): TopicRecord

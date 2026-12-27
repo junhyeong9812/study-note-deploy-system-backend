@@ -17,7 +17,7 @@ import xyz.junproject.backend.progress.domain.VisitorToken
 class GitRecordSwitchTest {
     private val path = "/api/account/git-record"
     private val on = LOGIN + mapOf("GITHUB_APP_CLIENT_ID" to FakeGitHubRepositories.CLIENT_ID, "GITHUB_APP_PRIVATE_KEY" to FakeGitHubRepositories.privateKeyText, "GITHUB_APP_SLUG" to FakeGitHubRepositories.SLUG)
-    private val bodies = mapOf("check" to "{}", "link" to """{"repository_id":1,"public_confirmed":false}""", "save" to "{}", "unlink" to """{"confirm":"unlink","link_id":"00000000-0000-0000-0000-000000000001"}""")
+    private val bodies = mapOf("check" to "{}", "link" to """{"repository_id":1,"public_confirmed":false}""", "save" to """{"link_id":"00000000-0000-0000-0000-000000000001"}""", "unlink" to """{"confirm":"unlink","link_id":"00000000-0000-0000-0000-000000000001"}""")
 
     private fun SignupApplication.answer(request: MockHttpServletRequestBuilder): MockHttpServletResponse =
         mockMvc.perform(request).andReturn().response.also { SignupApplication.assertNotStored(it, "$path ${it.status}") }
@@ -52,6 +52,7 @@ class GitRecordSwitchTest {
         }
         listOf("{}", """{"confirm":"unlink"}""", """{"confirm":"yes","link_id":"00000000-0000-0000-0000-000000000001"}""", """{"confirm":"unlink","link_id":"1-1-1-1-1"}""",
             """{"confirm":"unlink","link_id":"x"}""", """{"confirm":"unlink","link_id":1}""").forEach { assertError(400, "invalid_request", application.send("unlink", it), it) }
+        listOf("{}", """{"link_id":null}""", """{"link_id":1}""", """{"link_id":"x"}""", """{"link_id":"1-1-1-1-1"}""").forEach { assertError(400, "invalid_request", application.send("save", it), it) }
         val session = Cookie(VISITOR_COOKIE, VisitorToken.issueSession())
         assertError(503, "storage_unavailable", application.answer(get(path).cookie(session)))
     }

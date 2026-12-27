@@ -28,7 +28,7 @@ import java.util.Base64
 const val SOME_LINK_ID = "00000000-0000-4000-8000-00000000abcd"
 
 /** 깃 저장의 요청 넷과 맞는 몸 */
-val GIT_RECORD_POSTS = linkedMapOf("check" to "{}", "link" to """{"repository_id":11,"public_confirmed":false}""", "save" to "{}", "unlink" to """{"confirm":"unlink","link_id":"$SOME_LINK_ID"}""")
+val GIT_RECORD_POSTS = linkedMapOf("check" to "{}", "link" to """{"repository_id":11,"public_confirmed":false}""", "save" to """{"link_id":"$SOME_LINK_ID"}""", "unlink" to """{"confirm":"unlink","link_id":"$SOME_LINK_ID"}""")
 
 fun SignupApplication.gitRecord(cookie: Cookie?): MockHttpServletResponse = perform(get("/api/account/git-record").apply { cookie?.let { cookie(it) } })
 fun SignupApplication.gitRecordPost(name: String, cookie: Cookie?, body: String? = GIT_RECORD_POSTS.getValue(name), contentType: String? = "application/json"): MockHttpServletResponse =
@@ -146,6 +146,8 @@ class GitRecordContractSettingsTest {
             (listOf("null", "true", "\"UNLINK\"", "\"unlink \"", "\"withdraw\"", "[\"unlink\"]").map { """{"confirm":$it,"link_id":"$SOME_LINK_ID"}""" } +
                 listOf("null", "1", "\"\"", "\"broken\"", "[\"$SOME_LINK_ID\"]", "\"${SOME_LINK_ID}0\"", "\" $SOME_LINK_ID\"", "\"1-1-1-1-1\"").map { """{"confirm":"unlink","link_id":$it}""" } +
                 listOf("{}", """{"confirm":"unlink"}""", """{"link_id":"$SOME_LINK_ID"}""")).forEach { refused(400, "invalid_request", application.gitRecordPost("unlink", session, it), "unlink 몸 $it") }
+            (listOf("null", "1", "\"\"", "\"broken\"", "[\"$SOME_LINK_ID\"]", "\"${SOME_LINK_ID}0\"", "\" $SOME_LINK_ID\"", "\"1-1-1-1-1\"").map { """{"link_id":$it}""" } + "{}")
+                .forEach { refused(400, "invalid_request", application.gitRecordPost("save", session, it), "save 몸 $it") }
         }
         assertEquals(0, github.received.size)
     }

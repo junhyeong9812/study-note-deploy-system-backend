@@ -80,8 +80,8 @@ class GitRecordController(private val gitRecordService: GitRecordService, privat
         request: HttpServletRequest,
         @CookieValue(VisitorCookie.NAME, required = false) visitorToken: String?,
         @RequestHeader("X-Request-Id", required = false) incomingId: String?,
-    ): ResponseEntity<Map<String, Any?>> = posted(request, incomingId) { requestId, _ ->
-        answer(gitRecordService.save(requestId, visitorToken), HttpStatus.ACCEPTED) { mapOf("link" to fieldsOf(it)) }
+    ): ResponseEntity<Map<String, Any?>> = posted(request, incomingId, { linkIdOf(it) != null }) { requestId, body ->
+        answer(gitRecordService.save(requestId, visitorToken, linkIdOf(body)!!), HttpStatus.ACCEPTED) { mapOf("link" to fieldsOf(it)) }
     }
 
     @PostMapping("/unlink")
