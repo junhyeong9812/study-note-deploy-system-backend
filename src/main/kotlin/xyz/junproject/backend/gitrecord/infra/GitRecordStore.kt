@@ -13,6 +13,7 @@ import xyz.junproject.backend.gitrecord.usecase.GitRecordClaim
 import xyz.junproject.backend.gitrecord.usecase.GitRecordLink
 import xyz.junproject.backend.gitrecord.usecase.GitRecordSaver
 import xyz.junproject.backend.gitrecord.usecase.GitRecords
+import xyz.junproject.backend.gitrecord.usecase.LinkRemoval
 import xyz.junproject.backend.gitrecord.usecase.LinkWrite
 import xyz.junproject.backend.gitrecord.usecase.NewGitRecordLink
 import xyz.junproject.backend.gitrecord.usecase.SaveFailure
@@ -88,7 +89,13 @@ class GitRecordStore(private val jdbc: JdbcTemplate) : GitRecords {
         }
     }
 
-    override fun removeLink(accountId: Long): Boolean = reach { database -> database.update("DELETE FROM git_record WHERE account_id = ?", accountId) == 1 }
+    override fun removeLink(accountId: Long, linkId: UUID): LinkRemoval = reach { database ->
+        when {
+            database.update("DELETE FROM git_record WHERE account_id = ? AND link_id = ?", accountId, linkId) == 1 -> LinkRemoval.REMOVED
+            linkOf(accountId) == null -> LinkRemoval.NOT_LINKED
+            else -> LinkRemoval.LINK_CHANGED
+        }
+    }
 
     override fun claim(accountId: Long, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, attemptedBefore: Instant): GitRecordClaim? = reach { database ->
         database.query(
@@ -184,6 +191,7 @@ class GitRecordStore(private val jdbc: JdbcTemplate) : GitRecords {
     }
 
     /**
+     * 이미 멈춘 연결의 까닭은 새로 멈추는 낱말로만 바뀐다 — 화면이 멈춘 까닭(공개로 바뀜 등)을 잃지 않게.
      * 모르는 거절(`rejected`)은 연달아 [GitRecordSaver.FAILURES_BEFORE_WAIT] 번이면 멈춘다
      * 단순화: 바로 앞의 까닭과 연달아 실패한 수만 본다(그보다 앞의 까닭은 남지 않는다), 다른 까닭 뒤에 두 번 만에 멈추는 것이 문제가 되면 까닭마다 센다
      */
@@ -191,12 +199,12 @@ class GitRecordStore(private val jdbc: JdbcTemplate) : GitRecords {
         reach { database ->
             database.update(
                 """
-                UPDATE git_record SET failures = failures + 1, reason = ?, claim_id = NULL, claimed_until = NULL,
+                UPDATE git_record SET failures = failures + 1, reason = CASE WHEN state = 'stopped' AND NOT ? THEN reason ELSE ? END, claim_id = NULL, claimed_until = NULL,
                     next_save_at = CASE WHEN failures + 1 >= ? THEN ?::timestamptz ELSE ?::timestamptz END,
                     state = CASE WHEN ? OR (? AND reason = ? AND failures + 1 >= ?) THEN 'stopped' ELSE state END
                 WHERE account_id = ? AND claim_id = ?
                 """.trimIndent(),
-                failure.word, GitRecordSaver.FAILURES_BEFORE_WAIT, timestamp(later), timestamp(soon),
+                failure.stops, failure.word, GitRecordSaver.FAILURES_BEFORE_WAIT, timestamp(later), timestamp(soon),
                 failure.stops, failure == SaveFailure.REJECTED, SaveFailure.REJECTED.word, GitRecordSaver.FAILURES_BEFORE_WAIT, claim.accountId, claim.claimId)
         }
     }

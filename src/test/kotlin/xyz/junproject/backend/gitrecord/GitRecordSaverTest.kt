@@ -15,6 +15,7 @@ import xyz.junproject.backend.gitrecord.usecase.GitRecordClaim
 import xyz.junproject.backend.gitrecord.usecase.GitRecordLink
 import xyz.junproject.backend.gitrecord.usecase.GitRecordSaver
 import xyz.junproject.backend.gitrecord.usecase.GitRecords
+import xyz.junproject.backend.gitrecord.usecase.LinkRemoval
 import xyz.junproject.backend.gitrecord.usecase.LinkWrite
 import xyz.junproject.backend.gitrecord.usecase.NewGitRecordLink
 import xyz.junproject.backend.gitrecord.usecase.SaveFailure
@@ -59,7 +60,7 @@ class GitRecordSaverTest {
         override fun accountOf(accountId: Long): GitRecordAccount = error("저장이 부르지 않는다")
         override fun linkOf(accountId: Long): GitRecordLink = error("저장이 부르지 않는다")
         override fun writeLink(accountId: Long, expected: UUID?, link: NewGitRecordLink, permitted: List<AccountStatus>, now: Instant): LinkWrite = error("저장이 부르지 않는다")
-        override fun removeLink(accountId: Long): Boolean = error("저장이 부르지 않는다")
+        override fun removeLink(accountId: Long, linkId: UUID): LinkRemoval = error("저장이 부르지 않는다")
         override fun claim(accountId: Long, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, attemptedBefore: Instant): GitRecordClaim = error("저장이 부르지 않는다")
     }
 

@@ -29,9 +29,9 @@ sealed interface GitRecordOutcome<out T> {
     data class Refused(val refusal: GitRecordRefusal) : GitRecordOutcome<Nothing>
 }
 
-/** 화면에 보일 연결 — 서버가 도중에 꺼져 끝나지 못한 저장은 [reason] 이 `interrupted` */
+/** 화면에 보일 연결 — 서버가 도중에 꺼져 끝나지 못한 저장은 [reason] 이 `interrupted`(이미 멈춘 연결이면 멈춘 까닭 그대로) */
 data class GitRecordLinkView(
-    val repositoryName: String, val private: Boolean, val state: String, val reason: String?, val saving: Boolean,
+    val linkId: UUID, val repositoryName: String, val private: Boolean, val state: String, val reason: String?, val saving: Boolean,
     val lastSuccessAt: Instant?, val lastAttemptAt: Instant?, val nextManualSaveAt: Instant?, val settingsUrl: String,
 )
 
@@ -113,9 +113,13 @@ class GitRecordService(
         viewOf(account.accountId)
     }
 
-    /** 연결이 있어 끊었는가 — 돌던 저장은 올리기 직전의 확인에서 그만둔다 */
-    fun unlink(requestId: String, sessionToken: String?): GitRecordOutcome<Boolean> = answering(requestId, "unlink", sessionToken) { account ->
-        records.removeLink(account.accountId).also { removed -> if (removed) requestLog.log(requestId, "git record unlinked account_id=${account.accountId}") }
+    /** 화면이 본 연결([linkId])이 있어 끊었는가 — 다른 창에서 바뀐 연결은 끊지 않는다. 돌던 저장은 올리기 직전의 확인에서 그만둔다 */
+    fun unlink(requestId: String, sessionToken: String?, linkId: UUID): GitRecordOutcome<Boolean> = answering(requestId, "unlink", sessionToken) { account ->
+        when (records.removeLink(account.accountId, linkId)) {
+            LinkRemoval.REMOVED -> true.also { requestLog.log(requestId, "git record unlinked account_id=${account.accountId}") }
+            LinkRemoval.NOT_LINKED -> false
+            LinkRemoval.LINK_CHANGED -> throw Refused(GitRecordRefusal.LINK_CHANGED)
+        }
     }
 
     private fun <T> answering(requestId: String, action: String, sessionToken: String?, work: (GitRecordAccount) -> T): GitRecordOutcome<T> = try {
@@ -219,13 +223,14 @@ class GitRecordService(
 
     private fun viewOf(link: GitRecordLink): GitRecordLinkView {
         val now = clock.instant()
-        return GitRecordLinkView(link.repositoryName, link.private, link.state, if (link.interruptedAt(now)) INTERRUPTED else link.reason, link.savingAt(now),
+        return GitRecordLinkView(link.linkId, link.repositoryName, link.private, link.state, if (link.interruptedAt(now) && link.state != STOPPED) INTERRUPTED else link.reason, link.savingAt(now),
             link.lastSuccessAt, link.lastAttemptAt, nextManualSaveAt(link, now), "https://github.com/settings/installations/${link.installationId}")
     }
 
     private companion object {
         const val CONCURRENT_SAVES = 2
         const val INTERRUPTED = "interrupted"
+        const val STOPPED = "stopped"
         val BETWEEN_SAVES: Duration = Duration.ofMinutes(5)
         /** 확인의 마지막 호출은 이 안에 시작한다 — 호출 하나의 기한 10초를 더해 45초를 넘지 않는다(front 의 중계는 55초에 끊는다) */
         val LAST_CALL_WITHIN: Duration = Duration.ofSeconds(35)

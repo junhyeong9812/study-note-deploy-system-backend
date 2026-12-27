@@ -32,7 +32,7 @@ class FakeGitHubRepositories : AutoCloseable {
         const val REPOSITORY_ID = 7001L
         const val REPOSITORY_NAME = "NAME-MARKER-record"
         const val BRANCH = "main/BRANCH-MARKER"
-        const val CLIENT_ID = "client-id"
+        const val CLIENT_ID = "Iv1.record-app"
         const val SLUG = "study-note-record"
         private val keys = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
         val privateKeyText: String = Base64.getEncoder().encodeToString(keys.private.encoded)

@@ -21,6 +21,7 @@ import xyz.junproject.backend.gitrecord.usecase.GitRecordService
 import xyz.junproject.backend.progress.api.VisitorCookie
 import xyz.junproject.backend.shared.api.Envelope
 import xyz.junproject.backend.shared.infra.RequestLog
+import java.util.UUID
 
 /**
  * 깃 저장 `/api/account/git-record…` — front 의 라우트가 중계한다. 모든 응답에 `Cache-Control: no-store` · `Vary: Cookie`.
@@ -88,18 +89,23 @@ class GitRecordController(private val gitRecordService: GitRecordService, privat
         request: HttpServletRequest,
         @CookieValue(VisitorCookie.NAME, required = false) visitorToken: String?,
         @RequestHeader("X-Request-Id", required = false) incomingId: String?,
-    ): ResponseEntity<Map<String, Any?>> = posted(request, incomingId, { AccountRequestBody.text(it, "confirm") == "unlink" }) { requestId, _ ->
-        answer(gitRecordService.unlink(requestId, visitorToken)) { mapOf("unlinked" to it) }
+    ): ResponseEntity<Map<String, Any?>> = posted(request, incomingId, { AccountRequestBody.text(it, "confirm") == "unlink" && linkIdOf(it) != null }) { requestId, body ->
+        answer(gitRecordService.unlink(requestId, visitorToken, linkIdOf(body)!!)) { mapOf("unlinked" to it) }
     }
 
     private fun repositoryIdOf(body: JsonNode): Long? =
         body.path("repository_id").takeIf { it.isIntegralNumber && it.canConvertToLong() }?.longValue()?.takeIf { it > 0 }
 
+    /** [UUID.fromString] 은 자리가 모자란 글도 받으므로 되돌린 글까지 견준다 */
+    private fun linkIdOf(body: JsonNode): UUID? = AccountRequestBody.text(body, "link_id")?.let { text ->
+        try { UUID.fromString(text) } catch (_: IllegalArgumentException) { null }?.takeIf { it.toString().equals(text, ignoreCase = true) }
+    }
+
     private fun fieldsOf(repository: GitHubRepository) =
         mapOf("id" to repository.id, "name" to repository.name, "private" to repository.private, "fork" to repository.fork)
 
     private fun fieldsOf(link: GitRecordLinkView?): Map<String, Any?>? = link?.let {
-        mapOf("repository_name" to it.repositoryName, "private" to it.private, "state" to it.state, "reason" to it.reason, "saving" to it.saving,
+        mapOf("link_id" to it.linkId.toString(), "repository_name" to it.repositoryName, "private" to it.private, "state" to it.state, "reason" to it.reason, "saving" to it.saving,
             "last_success_at" to it.lastSuccessAt?.toString(), "last_attempt_at" to it.lastAttemptAt?.toString(),
             "next_manual_save_at" to it.nextManualSaveAt?.toString(), "settings_url" to it.settingsUrl)
     }

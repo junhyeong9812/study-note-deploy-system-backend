@@ -101,6 +101,7 @@ class GitRecordEngineTest {
     private fun finishSaves() { while (true) (waiting.poll() ?: return).run() }
     private fun linked() { assertEquals(200, send("link", linkBody()).status); finishSaves() }
     private fun later(minutes: Long = 6) = clock.advance(Duration.ofMinutes(minutes))
+    private fun removeLink() { database.jdbc.update("DELETE FROM git_record WHERE account_id = ?", accountId) }
     private fun column(name: String): Any? = database.jdbc.queryForList("SELECT $name FROM git_record").single()[name]
     private fun attempt(githubId: Long = OWNER_ID, topic: String = TOPIC, minute: Long = 1) = database.rows.attempt(database.visitorIdOf(githubId), topic, 1, minute)
 
@@ -121,7 +122,7 @@ class GitRecordEngineTest {
         finishSaves()
         assertEquals(setOf(FILE), github.recordedPaths())
         val after = shown()!!
-        assertEquals(setOf("repository_name", "private", "state", "reason", "saving", "last_success_at", "last_attempt_at", "next_manual_save_at", "settings_url"), after.keys)
+        assertEquals(setOf("link_id", "repository_name", "private", "state", "reason", "saving", "last_success_at", "last_attempt_at", "next_manual_save_at", "settings_url"), after.keys)
         assertEquals(false, after["saving"])
         assertTrue(Duration.between(started.plusSeconds(300), Instant.parse(after["next_manual_save_at"] as String)).abs() < Duration.ofMillis(1))
         assertEquals(github.head, column("last_commit_sha"))
@@ -173,14 +174,14 @@ class GitRecordEngineTest {
         linked(); later()
         during(relink)
         assertError(409, "link_changed", send("link", linkBody()))
-        during { store.removeLink(accountId) }
+        during { removeLink() }
         assertError(409, "link_changed", send("link", linkBody()))
         assertNull(store.linkOf(accountId), "끊은 연결이 되살아났다")
         during { if (store.linkOf(accountId) == null) database.jdbc.update("INSERT INTO git_record (account_id, link_id, installation_id, repository_id, repository_name, is_private, state, next_save_at) " +
             "VALUES (?, gen_random_uuid(), 1, 5, '다른 창', true, 'linked', now())", accountId) }
         assertError(409, "link_changed", send("link", linkBody()))
         assertEquals(5L, column("repository_id"))
-        store.removeLink(accountId)
+        removeLink()
         during { database.setStatus(OWNER_ID, "suspended") }
         assertError(401, "login_required", send("link", linkBody()))
         assertNull(store.linkOf(accountId))
@@ -188,7 +189,9 @@ class GitRecordEngineTest {
 
     @Test
     fun `같은 저장소로 다시 연결하면 지난 저장이 남고 다른 저장소면 비운다`() {
+        attempt()
         linked()
+        assertNotNull(column("last_commit_sha"))
         val before = listOf(column("last_success_at"), column("last_attempt_at"), column("last_commit_sha"), column("link_id"))
         database.jdbc.update("UPDATE git_record SET state = 'stopped', reason = 'became_public', failures = 4")
         val body = dataOf(send("link", linkBody()))["link"] as Map<*, *>
@@ -291,7 +294,7 @@ class GitRecordEngineTest {
     @Test
     fun `올리기 전에 끝난 끊기 · 탈퇴 · 정지 · 기록 지우기 · 다시 연결이 있으면 브랜치는 그대로다`() {
         val changes = linkedMapOf<String, () -> Unit>(
-            "끊기" to { store.removeLink(accountId) },
+            "끊기" to { removeLink() },
             "정지" to { database.setStatus(OWNER_ID, "suspended") },
             "기록 지우기" to { database.jdbc.update("DELETE FROM study_visitor WHERE account_id = ?", accountId) },
             "지우고 다시 로그인" to { database.jdbc.update("DELETE FROM study_visitor WHERE account_id = ?", accountId); application.browser().signIn(OWNER_ID) },
@@ -354,6 +357,7 @@ class GitRecordEngineTest {
 
     @Test
     fun `실패가 이어지면 늦추고 모르는 거절은 세 번에 멈추며 성공하면 돌아온다`() {
+        attempt()
         linked()
         fun saveWith(status: Int): List<Any?> {
             later()
@@ -369,7 +373,13 @@ class GitRecordEngineTest {
         assertEquals(GitRecordSaver.nextMorning(clock.instant()), (column("next_save_at") as java.sql.Timestamp).toInstant())
         assertEquals(listOf("linked", "rejected", 4), saveWith(418).take(3))
         assertEquals(listOf("stopped", "rejected", 5), saveWith(418).take(3))
-        assertEquals("stopped", saveWith(500)[0], "멈춘 것은 다른 실패로 풀리지 않는다")
+        assertEquals(listOf("stopped", "rejected", 6), saveWith(500).take(3), "멈춘 것은 다른 실패로 풀리지도 까닭이 바뀌지도 않는다")
+        database.jdbc.update("UPDATE git_record SET claim_id = gen_random_uuid(), claimed_until = ?", java.sql.Timestamp.from(clock.instant().minusSeconds(1)))
+        assertEquals(listOf("stopped", "rejected", false), shown()!!.let { listOf(it["state"], it["reason"], it["saving"]) }, "도중에 끊겨도 멈춘 까닭을 보인다")
+        github.repository += "archived" to true
+        later(); send("save"); finishSaves()
+        assertEquals(listOf("stopped", "repository_gone"), listOf(column("state"), column("reason")), "새로 멈추는 까닭으로는 바뀐다")
+        github.repository += "archived" to false
         github.repository += "name" to "renamed"
         later()
         assertEquals(202, send("save").status)
@@ -382,10 +392,17 @@ class GitRecordEngineTest {
     }
 
     @Test
-    fun `끊으면 줄이 없어지고 두 번째는 없던 것이라고 답한다`() {
+    fun `화면이 본 연결만 끊고 두 번째는 없던 것이라고 답한다`() {
+        fun body(linkId: Any?) = """{"confirm":"unlink","link_id":"$linkId"}"""
         linked()
-        assertEquals(mapOf("unlinked" to true), dataOf(send("unlink", """{"confirm":"unlink"}""")))
-        assertEquals(mapOf("unlinked" to false), dataOf(send("unlink", """{"confirm":"unlink"}""")))
+        val seen = shown()!!["link_id"]
+        assertEquals(column("link_id").toString(), seen)
+        assertEquals(200, send("link", linkBody()).status)
+        assertError(409, "link_changed", send("unlink", body(seen)), "다른 창에서 다시 연결했다")
+        val now = shown()!!["link_id"]
+        assertNotEquals(seen, now)
+        assertEquals(mapOf("unlinked" to true), dataOf(send("unlink", body(now))))
+        assertEquals(mapOf("unlinked" to false), dataOf(send("unlink", body(now))))
         assertNull(shown())
     }
 }

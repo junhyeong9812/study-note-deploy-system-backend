@@ -22,6 +22,8 @@ data class NewGitRecordLink(val linkId: UUID, val installationId: Long, val repo
 
 enum class LinkWrite { WRITTEN, LINK_CHANGED, NOT_PERMITTED }
 
+enum class LinkRemoval { REMOVED, NOT_LINKED, LINK_CHANGED }
+
 /** 저장 하나가 쥔 것 — [visitorId] 는 차지할 때의 기록 주인(없으면 null) · [private] 는 연결할 때나 마지막 성공 때의 공개 여부 */
 data class GitRecordClaim(
     val claimId: UUID, val accountId: Long, val githubId: Long, val visitorId: Long?, val installationId: Long, val repositoryId: Long, val private: Boolean,
@@ -48,7 +50,8 @@ interface GitRecords {
     fun linkOf(accountId: Long): GitRecordLink?
     /** [expected](앞서 본 연결의 번호 · 없었으면 null)가 그대로일 때만 쓴다. 이미 연결돼 있으면 바꾸고 살아 있던 차지는 없어진다 */
     fun writeLink(accountId: Long, expected: UUID?, link: NewGitRecordLink, permitted: List<AccountStatus>, now: Instant): LinkWrite
-    fun removeLink(accountId: Long): Boolean
+    /** 연결의 번호가 [linkId] 일 때만 지운다 */
+    fun removeLink(accountId: Long, linkId: UUID): LinkRemoval
     /** 저장을 차지한다 — 살아 있는 차지가 있거나 [attemptedBefore] 보다 늦게 시작한 저장이 있거나 허용되지 않는 계정이면 null */
     fun claim(accountId: Long, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, attemptedBefore: Instant): GitRecordClaim?
     /** 그 기록 주인의 파일이 생기는 주제 */

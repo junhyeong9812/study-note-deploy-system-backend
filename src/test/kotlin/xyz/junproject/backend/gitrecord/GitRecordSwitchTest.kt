@@ -16,8 +16,8 @@ import xyz.junproject.backend.progress.domain.VisitorToken
 /** 실제 앱을 띄워 — 켜짐 · 요청의 꼴 · 다른 기능이 그대로인 것. DB 와 Redis 는 없다 */
 class GitRecordSwitchTest {
     private val path = "/api/account/git-record"
-    private val on = LOGIN + mapOf("GITHUB_APP_PRIVATE_KEY" to FakeGitHubRepositories.privateKeyText, "GITHUB_APP_SLUG" to FakeGitHubRepositories.SLUG)
-    private val bodies = mapOf("check" to "{}", "link" to """{"repository_id":1,"public_confirmed":false}""", "save" to "{}", "unlink" to """{"confirm":"unlink"}""")
+    private val on = LOGIN + mapOf("GITHUB_APP_CLIENT_ID" to FakeGitHubRepositories.CLIENT_ID, "GITHUB_APP_PRIVATE_KEY" to FakeGitHubRepositories.privateKeyText, "GITHUB_APP_SLUG" to FakeGitHubRepositories.SLUG)
+    private val bodies = mapOf("check" to "{}", "link" to """{"repository_id":1,"public_confirmed":false}""", "save" to "{}", "unlink" to """{"confirm":"unlink","link_id":"00000000-0000-0000-0000-000000000001"}""")
 
     private fun SignupApplication.answer(request: MockHttpServletRequestBuilder): MockHttpServletResponse =
         mockMvc.perform(request).andReturn().response.also { SignupApplication.assertNotStored(it, "$path ${it.status}") }
@@ -27,7 +27,7 @@ class GitRecordSwitchTest {
 
     @Test
     fun `꺼져 있으면 상태만 답하고 로그인은 그대로다`() {
-        listOf(LOGIN, on - "GITHUB_APP_SLUG", on + ("GITHUB_APP_PRIVATE_KEY" to "wrong"), on + ("GITHUB_OAUTH_CLIENT_SECRET" to "")).forEach { settings ->
+        listOf(LOGIN, on - "GITHUB_APP_SLUG", on - "GITHUB_APP_CLIENT_ID", on + ("GITHUB_APP_PRIVATE_KEY" to "wrong"), on + ("GITHUB_OAUTH_CLIENT_SECRET" to "")).forEach { settings ->
             SignupApplication(settings).use { application ->
                 assertEquals(mapOf("available" to false, "install_url" to null, "link" to null), SignupApplication.dataOf(application.answer(get(path))))
                 bodies.forEach { (action, body) -> assertError(404, "git_record_unavailable", application.send(action, body), action) }
@@ -50,7 +50,8 @@ class GitRecordSwitchTest {
             """{"repository_id":0,"public_confirmed":true}""", """{"repository_id":1,"public_confirmed":"true"}""").forEach {
             assertError(400, "invalid_request", application.send("link", it), it)
         }
-        listOf("{}", """{"confirm":"yes"}""").forEach { assertError(400, "invalid_request", application.send("unlink", it), it) }
+        listOf("{}", """{"confirm":"unlink"}""", """{"confirm":"yes","link_id":"00000000-0000-0000-0000-000000000001"}""", """{"confirm":"unlink","link_id":"1-1-1-1-1"}""",
+            """{"confirm":"unlink","link_id":"x"}""", """{"confirm":"unlink","link_id":1}""").forEach { assertError(400, "invalid_request", application.send("unlink", it), it) }
         val session = Cookie(VISITOR_COOKIE, VisitorToken.issueSession())
         assertError(503, "storage_unavailable", application.answer(get(path).cookie(session)))
     }
