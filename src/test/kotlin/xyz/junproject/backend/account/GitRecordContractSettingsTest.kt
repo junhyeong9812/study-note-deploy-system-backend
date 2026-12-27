@@ -11,6 +11,7 @@ import org.springframework.boot.test.system.OutputCaptureExtension
 import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
+import xyz.junproject.backend.account.GitRecordContractSettings.CLIENT_ID
 import xyz.junproject.backend.account.GitRecordContractSettings.ON
 import xyz.junproject.backend.account.GitRecordContractSettings.PRIVATE_KEY
 import xyz.junproject.backend.account.GitRecordContractSettings.SLUG
@@ -23,8 +24,11 @@ import xyz.junproject.backend.progress.domain.VisitorToken
 import java.security.KeyPairGenerator
 import java.util.Base64
 
+/** 꼴은 맞지만 어느 연결의 것도 아닌 번호 */
+const val SOME_LINK_ID = "00000000-0000-4000-8000-00000000abcd"
+
 /** 깃 저장의 요청 넷과 맞는 몸 */
-val GIT_RECORD_POSTS = linkedMapOf("check" to "{}", "link" to """{"repository_id":11,"public_confirmed":false}""", "save" to "{}", "unlink" to """{"confirm":"unlink"}""")
+val GIT_RECORD_POSTS = linkedMapOf("check" to "{}", "link" to """{"repository_id":11,"public_confirmed":false}""", "save" to "{}", "unlink" to """{"confirm":"unlink","link_id":"$SOME_LINK_ID"}""")
 
 fun SignupApplication.gitRecord(cookie: Cookie?): MockHttpServletResponse = perform(get("/api/account/git-record").apply { cookie?.let { cookie(it) } })
 fun SignupApplication.gitRecordPost(name: String, cookie: Cookie?, body: String? = GIT_RECORD_POSTS.getValue(name), contentType: String? = "application/json"): MockHttpServletResponse =
@@ -66,22 +70,25 @@ class GitRecordContractSettingsTest {
     fun `값이 비거나 틀리면 깃 저장만 꺼지고 로그에는 변수의 이름만 남는다`(output: CapturedOutput) {
         github.reset()
         val key = "GITHUB_APP_PRIVATE_KEY"
+        val client = "GITHUB_APP_CLIENT_ID"
         val slug = "GITHUB_APP_SLUG"
+        val right = mapOf(key to PRIVATE_KEY, client to CLIENT_ID, slug to SLUG)
         val elliptic = KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair()
         // 설정 · 로그에 나와야 하는 이름(비면 INFO 의 not configured)
         listOf(
-            Triple("둘 다 없음", emptyMap(), null),
-            Triple("둘 다 빈 값", mapOf(key to "", slug to ""), null),
-            Triple("열쇠만", mapOf(key to PRIVATE_KEY), slug),
-            Triple("이름만", mapOf(slug to SLUG), key),
-            Triple("base64 가 아닌 열쇠", mapOf(key to "KEY-VALUE-MARKER-%%%", slug to SLUG), key),
-            Triple("열쇠가 아닌 base64", mapOf(key to Base64.getEncoder().encodeToString("KEY-VALUE-MARKER-0123456789".toByteArray()), slug to SLUG), key),
-            Triple("1024비트", mapOf(key to GitRecordContractSettings.encoded(GitRecordContractSettings.rsa(1024)), slug to SLUG), key),
-            Triple("RSA 가 아님", mapOf(key to GitRecordContractSettings.encoded(elliptic), slug to SLUG), key),
-            Triple("이름의 대문자", mapOf(key to PRIVATE_KEY, slug to "SLUG-Marker"), slug),
-            Triple("이름 끝의 -", mapOf(key to PRIVATE_KEY, slug to "slug-marker-"), slug),
-            Triple("이름의 빗금", mapOf(key to PRIVATE_KEY, slug to "slug/marker"), slug),
-            Triple("101자의 이름", mapOf(key to PRIVATE_KEY, slug to "s".repeat(101)), slug),
+            Triple("모두 없음", emptyMap(), null),
+            Triple("모두 빈 값", right.mapValues { "" }, null),
+            Triple("열쇠만 없음", right - key, listOf(key)), Triple("client id 만 없음", right - client, listOf(client)), Triple("이름만 없음", right - slug, listOf(slug)),
+            Triple("client id 만 빈 값", right + (client to ""), listOf(client)),
+            Triple("열쇠만", mapOf(key to PRIVATE_KEY), listOf(client, slug)), Triple("client id 만", mapOf(client to CLIENT_ID), listOf(key, slug)), Triple("이름만", mapOf(slug to SLUG), listOf(key, client)),
+            Triple("base64 가 아닌 열쇠", right + (key to "KEY-VALUE-MARKER-%%%"), listOf(key)),
+            Triple("열쇠가 아닌 base64", right + (key to Base64.getEncoder().encodeToString("KEY-VALUE-MARKER-0123456789".toByteArray())), listOf(key)),
+            Triple("1024비트", right + (key to GitRecordContractSettings.encoded(GitRecordContractSettings.rsa(1024))), listOf(key)),
+            Triple("RSA 가 아님", right + (key to GitRecordContractSettings.encoded(elliptic)), listOf(key)),
+            Triple("client id 의 빈칸", right + (client to "client marker"), listOf(client)), Triple("client id 의 따옴표", right + (client to "client\"marker"), listOf(client)),
+            Triple("101자의 client id", right + (client to "c".repeat(101)), listOf(client)),
+            Triple("이름의 대문자", right + (slug to "SLUG-Marker"), listOf(slug)), Triple("이름 끝의 -", right + (slug to "slug-marker-"), listOf(slug)),
+            Triple("이름의 빗금", right + (slug to "slug/marker"), listOf(slug)), Triple("101자의 이름", right + (slug to "s".repeat(101)), listOf(slug)),
         ).forEach { (what, values, named) ->
             val before = output.all.length
             SignupApplication(LOGIN + values).use { application ->
@@ -93,7 +100,7 @@ class GitRecordContractSettingsTest {
                 assertEquals(1, lines.size, "$what $lines")
                 assertTrue(lines.single().contains("INFO") && lines.single().contains("git record: off(not configured)"), "$what $lines")
             } else {
-                assertTrue(lines.any { it.contains("WARN") && it.contains(named) }, "$what: $named 를 알리지 않았다 $lines")
+                assertEquals(named.toSet(), right.keys.filter { name -> lines.any { it.contains("WARN") && it.contains(name) } }.toSet(), "$what: 비거나 틀린 변수의 이름만 알려야 한다 $lines")
             }
             val said = output.all.substring(before)
             values.values.filter { it.length >= 8 }.forEach { value -> assertFalse(said.contains(value), "$what: 값이 로그에 있다") }
@@ -109,9 +116,9 @@ class GitRecordContractSettingsTest {
 
     @Test
     fun `맞는 값이면 켜졌다고 한 줄을 남기고 이름의 끝과 끝도 받는다`(output: CapturedOutput) {
-        listOf("a", "a".repeat(100), SLUG).forEach { slug ->
+        listOf("a" to "c", "a".repeat(100) to "C".repeat(100), SLUG to CLIENT_ID).forEach { (slug, client) ->
             val before = output.all.length
-            SignupApplication(ON + ("GITHUB_APP_SLUG" to slug)).close()
+            SignupApplication(ON + mapOf("GITHUB_APP_SLUG" to slug, "GITHUB_APP_CLIENT_ID" to client)).close()
             val lines = startLines(output, before)
             assertEquals(1, lines.size, "$slug $lines")
             assertTrue(lines.single().contains("INFO") && lines.single().trimEnd().endsWith("git record: on"), lines.toString())
@@ -136,8 +143,9 @@ class GitRecordContractSettingsTest {
                 """{"repository_id":1.5,"public_confirmed":true}""", """{"repository_id":99999999999999999999,"public_confirmed":true}""", """{"repository_id":[11],"public_confirmed":true}""",
                 """{"repository_id":11,"public_confirmed":"true"}""", """{"repository_id":11,"public_confirmed":null}""", """{"repository_id":11,"public_confirmed":1}""",
             ).forEach { refused(400, "invalid_request", application.gitRecordPost("link", session, it), "link 몸 $it") }
-            listOf("{}", """{"confirm":null}""", """{"confirm":true}""", """{"confirm":"UNLINK"}""", """{"confirm":"unlink "}""", """{"confirm":"withdraw"}""", """{"confirm":["unlink"]}""")
-                .forEach { refused(400, "invalid_request", application.gitRecordPost("unlink", session, it), "unlink 몸 $it") }
+            (listOf("null", "true", "\"UNLINK\"", "\"unlink \"", "\"withdraw\"", "[\"unlink\"]").map { """{"confirm":$it,"link_id":"$SOME_LINK_ID"}""" } +
+                listOf("null", "1", "\"\"", "\"broken\"", "[\"$SOME_LINK_ID\"]", "\"${SOME_LINK_ID}0\"", "\" $SOME_LINK_ID\"", "\"1-1-1-1-1\"").map { """{"confirm":"unlink","link_id":$it}""" } +
+                listOf("{}", """{"confirm":"unlink"}""", """{"link_id":"$SOME_LINK_ID"}""")).forEach { refused(400, "invalid_request", application.gitRecordPost("unlink", session, it), "unlink 몸 $it") }
         }
         assertEquals(0, github.received.size)
     }

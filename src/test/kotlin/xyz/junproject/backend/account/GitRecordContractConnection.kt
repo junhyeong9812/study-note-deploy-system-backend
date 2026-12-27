@@ -41,10 +41,12 @@ object GitRecordContractReading {
 /** 켜진 깃 저장의 환경 변수와 App 의 열쇠 */
 object GitRecordContractSettings {
     const val SLUG = "study-record-test"
+    /** 저장하는 GitHub App 의 것 — 로그인의 `GITHUB_OAUTH_CLIENT_ID`(`client-id`)와 일부러 다르다 */
+    const val CLIENT_ID = "Iv1.App_Client-MARKER"
     val APP_KEYS: KeyPair by lazy { rsa(2048) }
     /** PKCS#8 DER 의 한 줄 base64 */
     val PRIVATE_KEY: String by lazy { encoded(APP_KEYS) }
-    val ON: Map<String, String> by lazy { SignupApplication.LOGIN + mapOf("GITHUB_APP_PRIVATE_KEY" to PRIVATE_KEY, "GITHUB_APP_SLUG" to SLUG) }
+    val ON: Map<String, String> by lazy { SignupApplication.LOGIN + mapOf("GITHUB_APP_PRIVATE_KEY" to PRIVATE_KEY, "GITHUB_APP_CLIENT_ID" to CLIENT_ID, "GITHUB_APP_SLUG" to SLUG) }
 
     fun rsa(bits: Int): KeyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(bits) }.generateKeyPair()
     fun encoded(keys: KeyPair): String = Base64.getEncoder().encodeToString(keys.private.encoded)

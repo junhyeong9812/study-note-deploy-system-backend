@@ -36,7 +36,7 @@ class GitRecordContractGitHubTest {
         installation = GitRecordContractInstallation(3, "octo", 7, repository).also { github.installations += it }
     }
 
-    private fun jwt(signer: KeyPair = keys, issuer: String = "client-id", issued: Long = -60, expires: Long = 540): String {
+    private fun jwt(signer: KeyPair = keys, issuer: String = GitRecordContractSettings.CLIENT_ID, issued: Long = -60, expires: Long = 540): String {
         val encoder = Base64.getUrlEncoder().withoutPadding()
         val now = Instant.now().epochSecond
         val body = listOf("""{"alg":"RS256","typ":"JWT"}""", """{"iss":"$issuer","iat":${now + issued},"exp":${now + expires}}""").joinToString(".") { encoder.encodeToString(it.toByteArray()) }
@@ -65,7 +65,7 @@ class GitRecordContractGitHubTest {
     @Test
     fun `JWT 의 서명 · 발급자 · 때가 틀리면 401 이다`() {
         assertEquals(200, call("GET", "/users/octo/installation", jwt()).first)
-        listOf("다른 열쇠" to jwt(signer = GitRecordContractSettings.rsa(2048)), "다른 발급자" to jwt(issuer = "other"), "지난 때" to jwt(issued = -700, expires = -1),
+        listOf("다른 열쇠" to jwt(signer = GitRecordContractSettings.rsa(2048)), "로그인의 client id" to jwt(issuer = "client-id"), "지난 때" to jwt(issued = -700, expires = -1),
             "너무 긴 때" to jwt(expires = 700), "앞날의 발급" to jwt(issued = 60), "꼴이 아님" to "broken").forEach { (what, token) -> assertEquals(401, call("GET", "/users/octo/installation", token).first, what) }
         assertEquals(404, call("GET", "/users/nobody/installation", jwt()).first)
     }

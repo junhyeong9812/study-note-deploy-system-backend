@@ -131,7 +131,7 @@ class GitRecordContractInstallation(val id: Long, @Volatile var login: String, @
  * 상태를 가진 가짜 GitHub — 계약 3.1 · 5절이 부르는 REST 의 부분. JWT 의 서명 · 때와 토큰의 범위를 실제로 본다. 받은 요청을 모두 남긴다.
  * 끝 커밋을 읽는 길은 셋(`git/ref` · `branches` · `commits`)을 모두 받는다 — 어느 것을 쓰는지는 계약에 없다.
  */
-class GitRecordContractGitHub(private val appKey: PublicKey, private val clientId: String = "client-id") : AutoCloseable {
+class GitRecordContractGitHub(private val appKey: PublicKey, private val clientId: String = GitRecordContractSettings.CLIENT_ID) : AutoCloseable {
     companion object {
         /** GitHub 이 준 글 — 로그와 응답 어디에도 나오면 안 된다 */
         const val MESSAGE_MARKER = "GITHUB-MESSAGE-MARKER"
