@@ -138,6 +138,37 @@ class AccountApprovalEngineTest {
         assertEquals(listOf(PENDING), starting.listAccounts(10, SESSIONS).accounts.map { it.status })
     }
 
+    @Test
+    fun `깃 기록의 표가 없을 때 로그인과 표 준비가 겹쳐도 둘 다 성공한다`() {
+        rows.visitor(browserHash).also { rows.attempt(it, TOPIC, 1, 1) }
+        login(OWNER, "first")
+        jdbc.execute("DROP TABLE git_record")
+        lateinit var preparation: Future<Throwable?>
+        atMergeStage = { stage ->
+            if (stage == AccountTransactionStage.AFTER_FIRST_LOCK) {
+                preparation = later { runCatching { ProgressStore(jdbc).createSchema() }.exceptionOrNull() }
+                rows.awaitBlocked()
+            }
+        }
+        assertEquals(1, login(OWNER, "second", browserHash)!!.moved["quiz_attempt"])
+        assertNull(preparation.result())
+        assertEquals(0, rows.count("SELECT count(*) FROM git_record"))
+    }
+
+    @Test
+    fun `깃 기록의 표를 만들려다 계정 줄에 막히면 곧 실패하고 다음 사용이 다시 만든다`() {
+        account(MEMBER, APPROVED)
+        jdbc.execute("DROP TABLE git_record")
+        val starting = ProgressStore(jdbc)
+        withOpenTransaction { connection ->
+            connection.run("UPDATE account SET github_login = 'busy'")
+            val preparation = later { runCatching { starting.createSchema() }.exceptionOrNull() }
+            assertTrue(preparation.get(3, TimeUnit.SECONDS) is DataAccessException, "막혔는데 준비된 것으로 넘어갔다")
+        }
+        assertEquals(1, starting.listAccounts(10, SESSIONS).accounts.size)
+        assertEquals(0, rows.count("SELECT count(*) FROM git_record"))
+    }
+
     // ── 신청 ─────────────────────────────────────────────
 
     @Test

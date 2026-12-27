@@ -108,6 +108,15 @@ class ProgressStore(
             "ALTER TABLE account ADD COLUMN IF NOT EXISTS $STATUS_COLUMN, ADD COLUMN IF NOT EXISTS $STATUS_CHANGED_AT_COLUMN",
         )
 
+        /** 계정 표는 있는데 깃 기록의 표가 없는가 — 계정 표도 없으면 겹칠 로그인이 없다 */
+        private const val LACKS_GIT_RECORD = "SELECT to_regclass('account') IS NOT NULL AND to_regclass('git_record') IS NULL"
+
+        /**
+         * `git_record` 의 `REFERENCES account` 는 계정 표를 잠근다 — 다른 표를 쥔 뒤에 기다리면 계정 줄부터 잠그는 로그인과 교착한다(재현됨). 그래서 만들 때만 같은 잠금을 맨 앞에서 잡는다.
+         * 기다림의 상한은 [ADD_STATUS_COLUMNS] 와 같은 까닭이다
+         */
+        private val LOCK_ACCOUNT_FIRST = listOf("SET LOCAL lock_timeout = '1s'", "LOCK TABLE account IN SHARE ROW EXCLUSIVE MODE")
+
         val SCHEMA = listOf(
             // 계정 — GitHub 의 숫자 id 가 열쇠(login 은 바뀐다 — 표시용이고 꼴이 틀리면 NULL)
             """
@@ -1076,9 +1085,10 @@ class ProgressStore(
     private fun createTables() {
         underLock(jdbc, SCHEMA_LOCK) { connection ->
             connection.createStatement().use { statement ->
-                val lacksStatus = statement.executeQuery(LACKS_STATUS_COLUMNS).use { result -> result.next(); result.getBoolean(1) }
+                fun holds(condition: String) = statement.executeQuery(condition).use { result -> result.next(); result.getBoolean(1) }
                 // 계정 표를 맨 먼저 잠근다 — 계정 줄부터 잠그는 합치기 · 지우기와 같은 차례여야 서로 기다리지 않는다
-                if (lacksStatus) ADD_STATUS_COLUMNS.forEach { statement.execute(it) }
+                if (holds(LACKS_STATUS_COLUMNS)) ADD_STATUS_COLUMNS.forEach { statement.execute(it) }
+                if (holds(LACKS_GIT_RECORD)) LOCK_ACCOUNT_FIRST.forEach { statement.execute(it) }
                 SCHEMA.forEach { statement.execute(it.trimIndent()) }
             }
         }
