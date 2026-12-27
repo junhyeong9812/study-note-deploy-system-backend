@@ -191,7 +191,7 @@ class StudyService(
     private val gradingQuota: GradingQuotaPort = GradingQuotaPort.CLOSED,
     /** 채점 제안의 점유(S3b 고침 2 의 10 — 시도마다 · 인스턴스가 둘이어도 한 번) */
     private val gradingClaim: GradingClaimPort = GradingClaimPort.NONE,
-) : StudyChatPort, StudyContentKindPort {
+) : StudyChatPort, StudyContentKindPort, StudyQuestionPort {
     companion object {
         /** 공통의 "생각의 실마리"(명세 0절 — 모든 절 공통) */
         val THINKING_PROMPTS = listOf("내가 풀어야 한다면 가장 단순한 방법은?", "그 방법은 어디서 문제가 생길까?", "비슷한 문제를 어디서 봤나?")
@@ -1237,6 +1237,19 @@ class StudyService(
         readAt(head, "$topic/1-question.md")?.let { QuizSplitter.split(it, readAt(head, "$topic/3-answer.md") ?: "") }
     }
 
+    /** 학습 콘텐츠의 새 질문 — 저장 번호 `-k` · 글 · 해시는 읽는 도메인의 것 */
+    private fun newQuestionsOf(content: TopicContent.Available): List<QuizQuestion> =
+        (content.staged.flatMap { it.questions } + content.integration.questions).mapNotNull { question ->
+            StudyRetrieval.numberOf(question)?.takeIf(QuestionName::isNew)?.let { QuizQuestion(it, null, question.text, question.hash) }
+        }
+
+    /** 깃 저장이 싣는 질문 — 오늘의 복습과 달리 새 질문을 읽지 못한 장애도 던진다(빠진 채로 올리지 않게) */
+    override fun questionsAt(head: String, topic: String, withNew: Boolean): List<QuizQuestion> {
+        val split = reviewSplitOf(head, topic) as? QuizSplitResult.Split ?: return emptyList()
+        val content = if (withNew) contentOf(topic, head) as? TopicContent.Available else null
+        return split.questions + content?.let(::newQuestionsOf).orEmpty()
+    }
+
     /**
      * 오늘의 복습의 바탕 — 보이는 시도(채점 없는 복습 시도는 빠진다)를 지금 판의 질문마다 접은 일정([ReviewCalculation] — 위키의 오늘 복습할 것과 같은 계산).
      * [due] = 오늘 복습일인 지금 질문(다음 복습일 · 주제 · 번호의 차례). 글 저장소의 장애는 [ContentUnavailable]
@@ -1329,10 +1342,7 @@ class StudyService(
             val split = reviewSplitOf(head, topic)
             if (!withNew || split !is QuizSplitResult.Split) return split
             val content = readingOf(topic).getOrNull() ?: return split
-            val newQuestions = (content.staged.flatMap { it.questions } + content.integration.questions).mapNotNull { question ->
-                StudyRetrieval.numberOf(question)?.takeIf(QuestionName::isNew)?.let { QuizQuestion(it, null, question.text, question.hash) }
-            }
-            return split.copy(questions = split.questions + newQuestions)
+            return split.copy(questions = split.questions + newQuestionsOf(content))
         }
 
         /** 지금 판의 그 질문(오늘의 복습이 대는 질문 — 없으면 null) */
