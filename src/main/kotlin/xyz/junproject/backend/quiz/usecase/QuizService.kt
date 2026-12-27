@@ -13,6 +13,7 @@ import xyz.junproject.backend.progress.usecase.AttemptSummary
 import xyz.junproject.backend.progress.usecase.CountOutcome
 import xyz.junproject.backend.progress.usecase.DeleteOutcome
 import xyz.junproject.backend.progress.usecase.GradeOutcome
+import xyz.junproject.backend.progress.usecase.GradedQuestionAttempts
 import xyz.junproject.backend.progress.usecase.QuizOpinion
 import xyz.junproject.backend.progress.usecase.StoredAttempt
 import xyz.junproject.backend.progress.usecase.StudyProgressService
@@ -45,8 +46,18 @@ sealed interface QuizOutcome<out T> {
 /** 이 방문자의 기록을 불러왔나 — 없음(쿠키 없음 · 모르는 토큰) / 불러옴 / 불러올 수 없음(저장소 장애) */
 enum class ProgressLoad { NONE, LOADED, UNAVAILABLE }
 
-/** 질문 하나의 지금 상태 — 지금 질문(번호와 해시가 같은 것)의 시도로만 계산한다. 옛 질문의 기록은 있는지만 */
-data class QuestionStatus(val answered: Boolean, val progress: QuestionProgress, val due: Boolean, val hasOutdatedAttempts: Boolean)
+/**
+ * 질문 하나의 지금 상태 — 지금 질문(번호와 해시가 같은 것)의 시도로만 계산한다. 옛 질문의 기록은 있는지만.
+ * [lastGrade] = 채점된 시도 가운데 가장 나중에 낸 것의 채점([GradedQuestionAttempts.foldOf] 의 규칙 — 학습 경로와 같다). 뒤에 채점을 기다리는 시도가
+ * 있어도 그대로이고(기다리는지는 [QuestionProgress.awaitingGrade]), 채점된 시도가 없으면 null
+ */
+data class QuestionStatus(
+    val answered: Boolean,
+    val progress: QuestionProgress,
+    val due: Boolean,
+    val hasOutdatedAttempts: Boolean,
+    val lastGrade: Grade?,
+)
 
 data class QuestionWithStatus(val question: QuizQuestion, val status: QuestionStatus?)
 
@@ -339,7 +350,9 @@ class QuizService(
     private fun statusOf(question: QuizQuestion, topicAttempts: List<AttemptSummary>): QuestionStatus {
         val (current, outdated) = topicAttempts.filter { it.questionNumber == question.number }.partition { isCurrentAttempt(question, it.questionNumber, it.questionHash) }
         val questionProgress = ReviewSchedule.progressOf(current.map { it.reviewed() })
-        return QuestionStatus(current.isNotEmpty(), questionProgress, questionProgress.isDueOn(today()), outdated.isNotEmpty())
+        // 지금 질문의 시도는 주제 · 번호 · 해시가 모두 같아 많아야 한 줄로 접힌다
+        val lastGrade = GradedQuestionAttempts.foldOf(current).singleOrNull()?.question?.lastGrade
+        return QuestionStatus(current.isNotEmpty(), questionProgress, questionProgress.isDueOn(today()), outdated.isNotEmpty(), lastGrade)
     }
 
     /** 질문 목록 — 정답은 싣지 않는다. 쿠키가 있으면 그 주제의 시도만 읽어 상태를 붙인다(방문자를 만들지 않는다) */

@@ -519,6 +519,39 @@ class AccountFlowEngineTest {
         assertEquals(7 to 0, records["quiz_attempts"] to records["reading_marks"])
     }
 
+    @Test
+    fun `로그인한 계정의 마지막 채점은 어느 기기에서 받았든 가장 나중의 것이고 다른 계정과 섞이지 않는다`() {
+        fun answerAndGrade(number: Int, grade: String, cookie: Cookie) {
+            engine.clock.advance(Duration.ofMinutes(1))
+            val attemptId = UUID.randomUUID()
+            client.ok(client.quizAnswer(PLAIN, number, cookie, attemptId), "답")
+            client.ok(client.quizGrade(attemptId, grade, cookie), "채점")
+        }
+        @Suppress("UNCHECKED_CAST")
+        fun lastGrades(cookie: Cookie): Map<Int, Any?> =
+            (client.data(client.get("/api/quiz/questions", cookie, "topic" to PLAIN))["questions"] as List<Map<String, Any?>>)
+                .associate { (it["number"] as Number).toInt() to (it["status"] as Map<String, Any?>).also { status -> assertTrue("last_grade" in status) }["last_grade"] }
+                .filterValues { it != null }
+
+        val laptopVisitor = anonymous(PLAIN_OTHER, 1)
+        val phoneVisitor = anonymous(PLAIN_OTHER, 2)
+        answerAndGrade(1, "CORRECT", laptopVisitor)
+        answerAndGrade(1, "WRONG", phoneVisitor)                          // 로그인 전, 전화가 나중
+        val laptop = bed.browser(laptopVisitor).signIn(ALICE)
+        assertEquals(mapOf<Int, Any?>(1 to "CORRECT"), lastGrades(laptop), "전화가 로그인하기 전")
+        val phone = bed.browser(phoneVisitor).signIn(ALICE)
+        assertEquals(mapOf<Int, Any?>(1 to "WRONG"), lastGrades(laptop))
+
+        answerAndGrade(1, "PARTIAL", laptop)
+        answerAndGrade(2, "CORRECT", phone)
+        val bora = bed.browser(anonymous(PLAIN_OTHER, 1)).signIn(BORA)
+        answerAndGrade(1, "CORRECT", bora)
+        val expected = mapOf<Int, Any?>(1 to "PARTIAL", 2 to "CORRECT")
+        assertEquals(expected, lastGrades(laptop))
+        assertEquals(expected, lastGrades(phone))
+        assertEquals(mapOf<Int, Any?>(1 to "CORRECT"), lastGrades(bora))
+    }
+
     /** ALPHA 절의 퀴즈가 Q1 · Q2 둘인 학습 콘텐츠 */
     private fun twoQuestionSection(topic: String): String = RetrieveFixture.study(topic).replace("- 퀴즈: Q2\n", "").replaceFirst("- 퀴즈: Q1\n", "- 퀴즈: Q1, Q2\n")
 

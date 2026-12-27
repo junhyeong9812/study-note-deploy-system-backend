@@ -80,7 +80,9 @@ class QuizFlowEngineTest {
             assertEquals(1, count("quiz_grade"))
             val afterGrade = statusesOf(bed, bed.questions(TOPIC, cookie))
             assertEquals(mapOf("answered" to true, "awaiting_grade" to false, "stage" to "ONE_DAY", "next_review_on" to "2026-11-26",
-                "due" to false, "has_outdated_attempts" to false), afterGrade[1])
+                "due" to false, "has_outdated_attempts" to false, "last_grade" to "CORRECT"), afterGrade[1])
+            assertEquals(null, pending[1]!!["last_grade"], "채점 전인데 채점이 있다")
+            assertEquals(listOf(null, null), listOf(afterGrade[2]!!["last_grade"], afterGrade[3]!!["last_grade"]))
 
             // 4. 복습 목록 — 오늘은 없고, 다음 날 1번이 나온다
             assertEquals(emptyList<Any>(), itemsOf(bed, bed.review(cookie)))
@@ -113,6 +115,59 @@ class QuizFlowEngineTest {
 
             // 지운 뒤의 옛 쿠키는 모르는 방문자다
             assertEquals("none", bed.data(bed.questions(TOPIC, cookie))["progress"])
+        }
+    }
+
+    private fun answerAndGrade(bed: QuizTestBed, number: Int, grade: String?, vararg cookies: Cookie, body: Map<String, Any?> = bed.answerBody(number = number)) {
+        bed.clock.advance(Duration.ofMinutes(1))
+        val answered = bed.submit(body, *cookies)
+        assertEquals(true, bed.data(answered)["saved"], "준비: ${answered.contentAsString}")
+        if (grade != null) {
+            val graded = bed.grade(mapOf("attempt_id" to body["attempt_id"], "grade" to grade), bed.visitorCookie(if (cookies.isEmpty()) bed.issuedTokens.last() else cookies.single().value))
+            assertEquals(200, graded.status, "준비: ${graded.contentAsString}")
+        }
+    }
+
+    @Test
+    fun `마지막 채점은 가장 나중에 낸 채점된 답의 것이고 채점을 기다리는 답과 옛 질문의 답은 바꾸지 않는다`() {
+        EngineSupport.recreateSchema(administrationJdbc, schema)
+        QuizTestBed(records = ProgressStore(jdbc)).use { bed ->
+            // 1: 맞음 뒤 틀림
+            answerAndGrade(bed, 1, "CORRECT")
+            val cookie = bed.visitorCookie(bed.issuedTokens.last())
+            answerAndGrade(bed, 1, "WRONG", cookie)
+            // 2: 옛 판의 질문에 받은 맞음뿐 — 지금 질문은 글이 다르다
+            answerAndGrade(bed, 2, "CORRECT", cookie, body = bed.answerBody(number = 2, contentSha = QuizContent.OLD_SHA, questionHash = QuizContent.oldQuestionTwoHash))
+            // 3: 부분 뒤 채점을 기다림
+            answerAndGrade(bed, 3, "PARTIAL", cookie)
+            answerAndGrade(bed, 3, null, cookie)
+
+            val statuses = statusesOf(bed, bed.questions(TOPIC, cookie))
+            assertEquals(listOf("WRONG", null, "PARTIAL"), (1..3).map { statuses[it]!!["last_grade"] })
+            assertEquals(listOf(true, false, true), (1..3).map { statuses[it]!!["answered"] })
+            assertEquals(listOf(false, false, true), (1..3).map { statuses[it]!!["awaiting_grade"] })
+            assertEquals(listOf(false, true, false), (1..3).map { statuses[it]!!["has_outdated_attempts"] })
+
+            // 지금 질문에 받은 채점이 생기면 그것이다
+            answerAndGrade(bed, 2, "PARTIAL", cookie)
+            assertEquals("PARTIAL", statusesOf(bed, bed.questions(TOPIC, cookie))[2]!!["last_grade"])
+        }
+    }
+
+    @Test
+    fun `두 방문자의 마지막 채점은 서로 섞이지 않는다`() {
+        EngineSupport.recreateSchema(administrationJdbc, schema)
+        QuizTestBed(records = ProgressStore(jdbc)).use { bed ->
+            answerAndGrade(bed, 1, "CORRECT")
+            val first = bed.visitorCookie(bed.issuedTokens.last())
+            answerAndGrade(bed, 1, "WRONG")                                   // 쿠키 없이 — 새 방문자
+            val second = bed.visitorCookie(bed.issuedTokens.last())
+            assertNotEquals(first.value, second.value)
+            answerAndGrade(bed, 2, "PARTIAL", second)
+
+            fun lastGrades(cookie: Cookie) = statusesOf(bed, bed.questions(TOPIC, cookie)).let { statuses -> (1..3).map { statuses[it]!!["last_grade"] } }
+            assertEquals(listOf("CORRECT", null, null), lastGrades(first))
+            assertEquals(listOf("WRONG", "PARTIAL", null), lastGrades(second))
         }
     }
 }
