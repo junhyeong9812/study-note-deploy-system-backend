@@ -139,7 +139,8 @@ class GitRecordStore(private val jdbc: JdbcTemplate) : GitRecords {
             attempts = database.query(
                 """
                 SELECT a.attempt_id, a.question_number, a.question_hash, a.answer, a.submitted_at, g.grade, ${ProgressStore.ASSISTED} AS assisted,
-                    r.attempt_id IS NOT NULL AS reviewed, r.variant IS NOT NULL AS has_variant, s.attempt_id IS NOT NULL AS studied, s.kind
+                    r.attempt_id IS NOT NULL AS reviewed, r.variant IS NOT NULL AS has_variant, s.attempt_id IS NOT NULL AS studied,
+                    s.kind IS NOT DISTINCT FROM 'GIVE_UP' OR r.give_up_id IS NOT NULL AS gave_up
                 FROM quiz_attempt a LEFT JOIN quiz_grade g ON g.attempt_id = a.attempt_id ${ProgressStore.VISIBILITY_JOIN}
                 WHERE a.visitor_id = ? AND a.topic_path = ? AND ${ProgressStore.VISIBLE}
                 """.trimIndent(),
@@ -162,7 +163,7 @@ class GitRecordStore(private val jdbc: JdbcTemplate) : GitRecords {
         submittedAt = instantOf(row, "submitted_at")!!,
         source = if (row.getBoolean("reviewed")) AttemptSource.REVIEW else if (row.getBoolean("studied")) AttemptSource.STUDY else AttemptSource.QUIZ,
         grade = row.getString("grade")?.let(Grade::valueOf),
-        gaveUp = row.getString("kind") == "GIVE_UP",
+        gaveUp = row.getBoolean("gave_up"),
         variant = row.getBoolean("has_variant"),
         assisted = row.getBoolean("assisted"),
     )

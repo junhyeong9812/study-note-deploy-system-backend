@@ -366,6 +366,18 @@ class GitRecordEngineTest {
     }
 
     @Test
+    fun `답을 낸 뒤 포기한 복습도 포기라고 적는다`() {
+        val visitor = database.visitorIdOf(OWNER_ID)
+        val rows = database.rows
+        val gaveUp = rows.reviewAttempt(visitor, TOPIC, 1, 1).also { rows.grade(it, 2, "WRONG") }
+        database.jdbc.update("UPDATE review_attempt SET give_up_id = gen_random_uuid() WHERE attempt_id = ?", gaveUp)
+        rows.reviewAttempt(visitor, TOPIC, 1, 3).also { rows.grade(it, 4, "WRONG") }
+        linked()
+        val titles = github.textAt(github.head!!, FILE)!!.lines().filter { it.startsWith("### ") }.map { it.substringAfter(" · ") }
+        assertEquals(listOf("복습 · 틀림 · 바꾼 질문", "복습 · 틀림 · 포기 · 바꾼 질문"), titles)
+    }
+
+    @Test
     fun `기록을 지워도 연결은 남고 계정이 지워지면 함께 지워진다`() {
         linked()
         database.jdbc.update("DELETE FROM study_visitor WHERE account_id = ?", accountId)
