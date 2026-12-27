@@ -93,24 +93,34 @@ class GitRecordService(
             startFirstSave(requestId, account, link, seen?.takeIf { it.repositoryId == link.repositoryId })
         }
 
-    /** 연결은 이미 되었으므로 무엇이 실패해도 던지지 않는다 — 다시 읽지 못하면 쓴 값으로 답한다. [before] = 같은 저장소의 앞 연결(지난 저장의 시각이 남는다) */
+    /** 연결은 이미 되었으므로 무엇이 실패해도 던지지 않는다. [before] = 같은 저장소의 앞 연결(지난 저장의 시각이 남는다) */
     private fun startFirstSave(requestId: String, account: GitRecordAccount, link: NewGitRecordLink, before: GitRecordLink?): GitRecordLinkView? {
-        var startedAt: Instant? = null
-        return try {
-            val obstacle = startSave(requestId, account)
-            if (obstacle == null) startedAt = clock.instant()
-            else requestLog.log(requestId, "git record first save not started(${obstacle.word}) account_id=${account.accountId}")
-            viewOf(account.accountId)
+        var known = GitRecordLink(link.linkId, link.installationId, link.repositoryId, link.repositoryName, link.private, state = "linked", reason = null,
+            claimedUntil = null, lastAttemptAt = before?.lastAttemptAt, lastSuccessAt = before?.lastSuccessAt)
+        try {
+            when (val start = startSave(requestId, account)) {
+                is SaveStart.Started -> known = start.link
+                is SaveStart.NotStarted -> requestLog.log(requestId, "git record first save not started(${start.refusal.word}) account_id=${account.accountId}")
+            }
         } catch (error: Exception) {
-            requestLog.log(requestId, "git record link written but follow-up failed: ${error.javaClass.simpleName} account_id=${account.accountId}", "error")
-            viewOf(GitRecordLink(link.linkId, link.installationId, link.repositoryId, link.repositoryName, link.private, state = "linked", reason = null,
-                claimedUntil = startedAt?.plus(CLAIM_LIFETIME), lastAttemptAt = startedAt ?: before?.lastAttemptAt, lastSuccessAt = before?.lastSuccessAt))
+            requestLog.log(requestId, "git record first save not started(${error.javaClass.simpleName}) account_id=${account.accountId}", "error")
         }
+        return viewAfterWriting(requestId, account.accountId, known)
     }
 
     fun save(requestId: String, sessionToken: String?): GitRecordOutcome<GitRecordLinkView?> = answering(requestId, "save", sessionToken) { account ->
-        startSave(requestId, account)?.let { throw Refused(it) }
-        viewOf(account.accountId)
+        when (val start = startSave(requestId, account)) {
+            is SaveStart.Started -> viewAfterWriting(requestId, account.accountId, start.link)
+            is SaveStart.NotStarted -> throw Refused(start.refusal)
+        }
+    }
+
+    /** 이미 쓴 일(연결 · 차지)은 다시 읽지 못해도 바뀌지 않는다 — 그때는 쓴 값([known])으로 답한다 */
+    private fun viewAfterWriting(requestId: String, accountId: Long, known: GitRecordLink): GitRecordLinkView? = try {
+        viewOf(accountId)
+    } catch (error: Exception) {
+        requestLog.log(requestId, "git record written but reading back failed: ${error.javaClass.simpleName} account_id=$accountId", "error")
+        viewOf(known)
     }
 
     /** 화면이 본 연결([linkId])이 있어 끊었는가 — 다른 창에서 바뀐 연결은 끊지 않는다. 돌던 저장은 올리기 직전의 확인에서 그만둔다 */
@@ -178,16 +188,17 @@ class GitRecordService(
         throw Refused(if (failed.failure == GitHubFailure.APP_UNAUTHORIZED) GitRecordRefusal.GIT_RECORD_MISCONFIGURED else GitRecordRefusal.GITHUB_UNAVAILABLE, failed.status)
     }
 
-    /** 저장을 차지하고 뒤에서 돌린다 — 시작했으면 null, 아니면 그 까닭. 자리를 먼저 잡아 자리가 없을 때 차지를 남기지 않는다 */
-    private fun startSave(requestId: String, account: GitRecordAccount): GitRecordRefusal? {
-        obstacleTo(account.accountId)?.let { return it }
-        if (!saveSlots.tryAcquire()) return GitRecordRefusal.BUSY
+    /** 저장을 차지하고 뒤에서 돌린다. 자리를 먼저 잡아 자리가 없을 때 차지를 남기지 않는다 */
+    private fun startSave(requestId: String, account: GitRecordAccount): SaveStart {
+        val seen = records.linkOf(account.accountId)
+        obstacleIn(seen)?.let { return SaveStart.NotStarted(it) }
+        if (!saveSlots.tryAcquire()) return SaveStart.NotStarted(GitRecordRefusal.BUSY)
         var started = false
         try {
             val now = clock.instant()
             val claim = records.claim(account.accountId, UUID.randomUUID(), sessions.permittedStatuses(account.githubId), now, now.plus(CLAIM_LIFETIME), now.minus(BETWEEN_SAVES))
                 // 본 뒤에 달라졌다 — 다시 보아도 걸리는 것이 없으면 계정이 허용되지 않게 된 것이다
-                ?: return obstacleTo(account.accountId) ?: GitRecordRefusal.LOGIN_REQUIRED
+                ?: return SaveStart.NotStarted(obstacleIn(records.linkOf(account.accountId)) ?: GitRecordRefusal.LOGIN_REQUIRED)
             try {
                 executor.execute {
                     try {
@@ -201,14 +212,14 @@ class GitRecordService(
                 records.release(claim)
                 throw failure
             }
-            return null
+            return SaveStart.Started(seen!!.copy(claimedUntil = now.plus(CLAIM_LIFETIME), lastAttemptAt = now))
         } finally {
             if (!started) saveSlots.release()
         }
     }
 
-    private fun obstacleTo(accountId: Long): GitRecordRefusal? {
-        val link = records.linkOf(accountId) ?: return GitRecordRefusal.NOT_LINKED
+    private fun obstacleIn(link: GitRecordLink?): GitRecordRefusal? {
+        if (link == null) return GitRecordRefusal.NOT_LINKED
         val now = clock.instant()
         return when {
             link.savingAt(now) -> GitRecordRefusal.SAVING
@@ -225,6 +236,12 @@ class GitRecordService(
         val now = clock.instant()
         return GitRecordLinkView(link.linkId, link.repositoryName, link.private, link.state, if (link.interruptedAt(now) && link.state != STOPPED) INTERRUPTED else link.reason, link.savingAt(now),
             link.lastSuccessAt, link.lastAttemptAt, nextManualSaveAt(link, now), "https://github.com/settings/installations/${link.installationId}")
+    }
+
+    private sealed interface SaveStart {
+        /** [link] = 차지한 값까지 든 연결 */
+        data class Started(val link: GitRecordLink) : SaveStart
+        data class NotStarted(val refusal: GitRecordRefusal) : SaveStart
     }
 
     private companion object {

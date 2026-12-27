@@ -16,6 +16,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders
 import xyz.junproject.backend.account.SignupApplication
 import xyz.junproject.backend.account.SignupApplication.Companion.LOGIN
 import xyz.junproject.backend.account.SignupApplication.Companion.assertError
+import xyz.junproject.backend.account.SignupApplication.Companion.bodyOf
 import xyz.junproject.backend.account.SignupApplication.Companion.dataOf
 import xyz.junproject.backend.account.engine.SignupDatabase
 import xyz.junproject.backend.gitrecord.FakeGitHubRepositories
@@ -240,6 +241,26 @@ class GitRecordEngineTest {
                 listOf(link["saving"], link["state"], link["reason"], link["repository_name"], link["last_success_at"]))
             assertNotNull(store.linkOf(accountId))
         }
+    }
+
+    @Test
+    fun `저장을 시작한 뒤의 읽기 실패는 저장의 시작을 바꾸지 않는다`() {
+        attempt()
+        linked()
+        later()
+        val before = shown()!!
+        /** 차지한 뒤의 읽기만 실패하는 저장소 */
+        class FailingAfterClaim(private val written: GitRecords = store) : GitRecords by written {
+            private var claimed = false
+            override fun claim(accountId: Long, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, attemptedBefore: Instant) =
+                written.claim(accountId, claimId, permitted, now, until, attemptedBefore).also { claimed = true }
+            override fun linkOf(accountId: Long) = if (claimed) throw DataAccessResourceFailureException("DB") else written.linkOf(accountId)
+        }
+        val response = send("save", through = mockMvc(FailingAfterClaim()))
+        assertEquals(202, response.status)
+        val link = (bodyOf(response)["data"] as Map<*, *>)["link"]
+        assertEquals(before + mapOf("saving" to true, "last_attempt_at" to clock.instant().toString(), "next_manual_save_at" to clock.instant().plusSeconds(300).toString()), link)
+        assertEquals(1, waiting.size)
     }
 
     @Test
