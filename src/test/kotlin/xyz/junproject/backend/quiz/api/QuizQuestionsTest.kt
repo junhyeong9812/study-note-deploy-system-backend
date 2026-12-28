@@ -105,12 +105,56 @@ class QuizQuestionsTest {
         val statuses = questionsOf(data).associate { it["number"] to statusOf(it)!! }
 
         assertEquals(mapOf("answered" to true, "awaiting_grade" to false, "stage" to "ONE_DAY", "next_review_on" to "2026-11-25",
-            "due" to true, "has_outdated_attempts" to false), statuses[1])
+            "due" to true, "has_outdated_attempts" to false, "last_grade" to "CORRECT"), statuses[1])
         assertEquals(mapOf("answered" to true, "awaiting_grade" to true, "stage" to "ONE_DAY", "next_review_on" to "2026-11-26",
-            "due" to false, "has_outdated_attempts" to false), statuses[2])
+            "due" to false, "has_outdated_attempts" to false, "last_grade" to null), statuses[2])
         assertEquals(mapOf("answered" to false, "awaiting_grade" to false, "stage" to null, "next_review_on" to null,
-            "due" to false, "has_outdated_attempts" to true), statuses[3])
+            "due" to false, "has_outdated_attempts" to true, "last_grade" to null), statuses[3])
         assertEquals(emptyList<String>(), response.getHeaders("Set-Cookie"), "읽기 경로는 쿠키를 놓지 않는다")
+    }
+
+    @Test
+    fun `마지막 채점은 지금 질문의 채점된 시도 가운데 가장 나중에 낸 것이고 있던 칸의 차례 뒤에 붙는다`() {
+        val (token, visitor) = bed.knownVisitor()
+        val (_, other) = bed.knownVisitor()
+        val earlier = Instant.parse("2026-11-20T01:00:00Z")
+        val later = Instant.parse("2026-11-22T01:00:00Z")
+        // 1: 맞음 뒤 틀림 — 넣은 차례는 거꾸로. 그 뒤 옛 질문에 받은 맞음과 남의 맞음은 섞이지 않는다
+        bed.putAttempt(visitor, TOPIC, 1, later, Grade.WRONG)
+        bed.putAttempt(visitor, TOPIC, 1, earlier, Grade.CORRECT)
+        bed.putAttempt(visitor, TOPIC, 1, QuizTestBed.NOW, Grade.CORRECT, questionHash = QuizContent.UNKNOWN_HASH)
+        bed.putAttempt(other, TOPIC, 1, QuizTestBed.NOW, Grade.CORRECT)
+        // 2: 부분 뒤 채점을 기다림 — 받은 채점이 남는다
+        bed.putAttempt(visitor, TOPIC, 2, earlier, Grade.PARTIAL)
+        bed.putAttempt(visitor, TOPIC, 2, later)
+        // 3: 남의 채점뿐
+        bed.putAttempt(other, TOPIC, 3, later, Grade.WRONG)
+
+        val response = bed.questions(TOPIC, bed.visitorCookie(token))
+        val statuses = questionsOf(bed.data(response)).associate { it["number"] to statusOf(it)!! }
+
+        assertEquals(mapOf<Any?, Any?>(1 to "WRONG", 2 to "PARTIAL", 3 to null), statuses.mapValues { it.value["last_grade"] })
+        assertEquals(mapOf<Any?, Any?>(1 to false, 2 to true, 3 to false), statuses.mapValues { it.value["awaiting_grade"] })
+        assertEquals(mapOf<Any?, Any?>(1 to true, 2 to false, 3 to false), statuses.mapValues { it.value["has_outdated_attempts"] })
+        statuses.values.forEach { status ->
+            assertEquals(listOf("answered", "awaiting_grade", "stage", "next_review_on", "due", "has_outdated_attempts", "last_grade"), status.keys.toList())
+        }
+    }
+
+    @Test
+    fun `저장소를 읽는 횟수는 푼 질문과 채점의 수가 늘어도 그대로다`() {
+        val (token, visitor) = bed.knownVisitor()
+        fun callsOfOneRequest(): List<String> {
+            bed.fake.calls.clear()
+            assertEquals("loaded", bed.data(bed.questions(TOPIC, bed.visitorCookie(token)))["progress"])
+            return bed.fake.calls.toList()
+        }
+        val withoutAttempts = callsOfOneRequest()
+        (1..3).forEach { number -> repeat(4) { day -> bed.putAttempt(visitor, TOPIC, number, Instant.parse("2026-11-1${day}T01:00:00Z"), Grade.PARTIAL) } }
+        val withAttempts = callsOfOneRequest()
+
+        assertEquals(1, withoutAttempts.count { it == "attemptsOfTopic" }, withoutAttempts.toString())
+        assertEquals(withoutAttempts, withAttempts)
     }
 
     @Test
@@ -142,7 +186,7 @@ class QuizQuestionsTest {
         assertEquals("loaded", data["progress"])
         assertEquals(listOf(1, 2, 3), questionsOf(data).map { it["number"] })
         val unanswered = mapOf("answered" to false, "awaiting_grade" to false, "stage" to null, "next_review_on" to null,
-            "due" to false, "has_outdated_attempts" to false)
+            "due" to false, "has_outdated_attempts" to false, "last_grade" to null)
         questionsOf(data).forEach { question -> assertEquals(unanswered, statusOf(question), "질문 ${question["number"]}") }
     }
 

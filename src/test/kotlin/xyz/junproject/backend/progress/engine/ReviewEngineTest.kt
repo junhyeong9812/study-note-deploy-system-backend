@@ -31,6 +31,7 @@ import xyz.junproject.backend.study.finishReview
 import xyz.junproject.backend.study.installReview
 import xyz.junproject.backend.study.reviewConfirm
 import xyz.junproject.backend.study.reviewGiveUp
+import xyz.junproject.backend.study.reviewGrade
 import xyz.junproject.backend.study.seedAttempt
 import xyz.junproject.backend.study.reviewItem
 import xyz.junproject.backend.study.reviewItems
@@ -152,6 +153,17 @@ class ReviewEngineTest {
 
         assertEquals(200, bed.reviewConfirm(stagedId, listOf(true, true, true), cookie).status)
         assertEquals("THREE_DAYS", bed.wikiStatus(cookie, STAGED_TOPIC, 1)?.get("stage"), "채점한 복습 시도가 보이지 않는다")
+    }
+
+    @Test
+    fun `마지막 채점은 복습에서 받은 채점을 세고 채점하지 않은 복습 시도로는 바뀌지 않는다`() {
+        val cookie = bed.knownVisitor()
+        bed.dueToday(cookie, PLAIN_TOPIC, 1)                              // 어제 위키에서 맞음
+        val attemptId = UUID.randomUUID()
+        assertEquals(200, bed.answerItem(reviewItem(bed.todayData(cookie), PLAIN_TOPIC, "Q1"), cookie, attemptId = attemptId).status, "준비: 복습 답")
+        assertEquals("CORRECT", bed.wikiStatus(cookie, PLAIN_TOPIC, 1)!!["last_grade"])
+        assertEquals(200, bed.reviewGrade(attemptId, "PARTIAL", cookie).status, "준비: 복습 채점")
+        assertEquals("PARTIAL", bed.wikiStatus(cookie, PLAIN_TOPIC, 1)!!["last_grade"])
     }
 
     @Test

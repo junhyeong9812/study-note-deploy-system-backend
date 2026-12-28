@@ -30,6 +30,7 @@ import xyz.junproject.backend.study.installRetrieve
 import xyz.junproject.backend.study.passQuestion
 import xyz.junproject.backend.study.suggest
 import xyz.junproject.backend.study.visitorAtAlphaQuiz
+import xyz.junproject.backend.study.wikiStatus
 import java.time.ZoneOffset
 import java.util.UUID
 import java.util.concurrent.Callable
@@ -187,6 +188,21 @@ class StudyRetrieveEngineTest {
         assertEquals(questions(plain), questions(cookie), "확정 전의 학습 시도가 질문 상태에 들었다")
         bed.confirm(attemptId, listOf(true, true, true), cookie)
         assertNotEquals(questions(plain), questions(cookie), "확정된 학습 시도가 질문 상태에 없다")
+    }
+
+    @Test
+    fun `마지막 채점은 힌트를 쓴 답의 확정과 포기의 틀림을 세고 확정 전의 답은 세지 않는다`() {
+        val hinted = bed.visitorAtAlphaQuiz()
+        assertEquals(200, bed.hint("Q1", RetrieveFixture.draft(1), hinted).status, "준비: 힌트")
+        val attemptId = UUID.randomUUID()
+        assertEquals(200, bed.answer("Q1", hinted, attemptId = attemptId).status, "준비: 답")
+        assertNull(bed.wikiStatus(hinted, TOPIC, 1)!!["last_grade"], "확정 전")
+        assertEquals(200, bed.confirm(attemptId, listOf(true, true, true), hinted).status, "준비: 확정")
+        assertEquals("CORRECT", bed.wikiStatus(hinted, TOPIC, 1)!!["last_grade"])
+
+        val gaveUp = bed.visitorAtAlphaQuiz()
+        assertEquals(200, bed.giveUp("Q1", gaveUp).status, "준비: 포기")
+        assertEquals("WRONG", bed.wikiStatus(gaveUp, TOPIC, 1)!!["last_grade"])
     }
 
     // ── 하루 상한(고침 1 의 15) ──────────────────────────

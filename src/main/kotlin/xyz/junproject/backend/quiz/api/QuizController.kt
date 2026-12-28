@@ -75,6 +75,7 @@ class QuizController(
         mapOf(
             "answered" to it.answered, "awaiting_grade" to it.progress.awaitingGrade, "stage" to it.progress.stage?.name,
             "next_review_on" to it.progress.nextReviewOn?.toString(), "due" to it.due, "has_outdated_attempts" to it.hasOutdatedAttempts,
+            "last_grade" to it.lastGrade?.name,
         )
     }
 
