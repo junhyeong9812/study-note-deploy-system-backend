@@ -342,8 +342,7 @@ class ProgressStore(
             "CREATE INDEX IF NOT EXISTS account_session_visitor ON account_session (visitor_id)",
             "CREATE INDEX IF NOT EXISTS account_session_expires ON account_session (expires_at)",
             // 깃 저장의 연결 — 방문자가 아니라 계정에 붙는다(내 기록 지우기 뒤에도 남고 [RECORD_TABLES] 에 들지 않는다). 토큰은 두지 않는다.
-            // link_id = 연결할 때마다 새 번호 · last_attempt_at = 마지막 저장을 시작한 때
-            // 단순화: 자동 저장이 아직 없어도 next_save_at 을 적는다, 자동 저장을 만들 때 이 칸을 읽는다
+            // link_id = 연결할 때마다 새 번호 · last_attempt_at = 마지막 저장을 시작한 때 · next_save_at = 자동 저장이 다음에 할 때
             """
             CREATE TABLE IF NOT EXISTS git_record (
                 account_id      BIGINT PRIMARY KEY REFERENCES account (id) ON DELETE CASCADE,

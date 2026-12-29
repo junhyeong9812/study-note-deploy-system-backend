@@ -13,6 +13,7 @@ import org.springframework.context.support.GenericApplicationContext
 import org.springframework.core.type.classreading.MetadataReader
 import org.springframework.core.type.classreading.MetadataReaderFactory
 import org.springframework.mock.web.MockHttpServletResponse
+import org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProcessor
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete
@@ -26,6 +27,7 @@ import xyz.junproject.backend.BackendApplication
 import xyz.junproject.backend.account.usecase.GitHubIdentity
 import xyz.junproject.backend.account.usecase.GitHubIdentityPort
 import xyz.junproject.backend.content.usecase.NoteSourcePort
+import xyz.junproject.backend.gitrecord.GitRecordSchedule
 import xyz.junproject.backend.quiz.FakeNoteSource
 import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
@@ -119,6 +121,8 @@ class SignupApplication(
 
     init {
         assertTrue(replaceGitHub(github) > 0, "준비: GitHub 을 부르는 자리를 찾지 못했다 — 진짜 GitHub 에 요청하지 않게 멈춘다")
+        // 앱이 1분 넘게 떠 있어도 하루 한 번 저장의 살핌이 시험이 만든 연결을 집지 않게 — 예약은 남아 시험이 보거나 손으로 부를 수 있다
+        context.getBean(ScheduledAnnotationBeanPostProcessor::class.java).scheduledTasks.single { GitRecordSchedule::class.java.name in it.toString() }.cancel(false)
     }
 
     /**

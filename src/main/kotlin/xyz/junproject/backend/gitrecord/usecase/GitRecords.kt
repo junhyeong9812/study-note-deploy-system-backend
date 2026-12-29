@@ -8,10 +8,10 @@ import java.util.UUID
 /** 깃 저장이 보는 계정 줄 */
 data class GitRecordAccount(val accountId: Long, val githubId: Long, val githubLogin: String?, val status: AccountStatus)
 
-/** 연결 줄 — [reason] 은 마지막 저장이 실패한 까닭의 낱말 */
+/** 연결 줄 — [reason] 은 마지막 저장이 실패한 까닭의 낱말 · [nextSaveAt] 은 자동 저장이 다음에 할 때 */
 data class GitRecordLink(
     val linkId: UUID, val installationId: Long, val repositoryId: Long, val repositoryName: String, val private: Boolean, val state: String, val reason: String?,
-    val claimedUntil: Instant?, val lastAttemptAt: Instant?, val lastSuccessAt: Instant?,
+    val claimedUntil: Instant?, val lastAttemptAt: Instant?, val lastSuccessAt: Instant?, val nextSaveAt: Instant,
 ) {
     /** 저장이 돌고 있는가 — 차지의 기한이 지났으면 도중에 끊긴 것이다 */
     fun savingAt(now: Instant): Boolean = claimedUntil != null && claimedUntil.isAfter(now)
@@ -28,6 +28,12 @@ enum class LinkRemoval { REMOVED, NOT_LINKED, LINK_CHANGED }
 data class GitRecordClaim(
     val claimId: UUID, val accountId: Long, val githubId: Long, val visitorId: Long?, val installationId: Long, val repositoryId: Long, val private: Boolean,
 )
+
+/** 자동 저장의 때가 된 연결 — 계정이 허용되는지는 읽은 쪽이 [githubId] 와 [status] 로 본다 */
+data class DueGitRecord(val accountId: Long, val githubId: Long, val status: AccountStatus, val linkId: UUID)
+
+/** 자동 저장이 차지한 것 — [interrupted] 면 앞의 저장이 끝을 적지 못하고 끊긴 것을 이어받았다 */
+data class DueGitRecordClaim(val claim: GitRecordClaim, val interrupted: Boolean)
 
 /** [repository] 는 저장소에 닿지 않고 끝났으면 null · [commitSha] 는 커밋하지 않았으면 null */
 data class SavedRecord(val topics: Int, val skipped: Int, val repository: GitHubRepository?, val commitSha: String?)
@@ -54,6 +60,13 @@ interface GitRecords {
     fun removeLink(accountId: Long, linkId: UUID): LinkRemoval
     /** 저장을 차지한다 — 연결의 번호가 [linkId] 가 아니거나 살아 있는 차지가 있거나 [attemptedBefore] 보다 늦게 시작한 저장이 있거나 허용되지 않는 계정이면 null */
     fun claim(accountId: Long, linkId: UUID, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, attemptedBefore: Instant): GitRecordClaim?
+    /** 자동 저장의 때가 된 연결 전부 — 이른 것부터. 허용되지 않는 계정의 것도 든다 */
+    fun dueLinks(now: Instant): List<DueGitRecord>
+    /**
+     * 자동 저장을 차지한다 — 연결의 번호가 [linkId] 가 아니거나 멈췄거나 때가 아니거나 살아 있는 차지가 있거나 허용되지 않는 계정이면 null.
+     * 끊긴 저장을 이어받으면 실패로 세고, 연달아 [GitRecordSaver.FAILURES_BEFORE_WAIT] 번부터는 이번 것도 끊겼을 때의 다음이 [until] 이 아니라 [later] 다
+     */
+    fun claimDue(accountId: Long, linkId: UUID, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, later: Instant): DueGitRecordClaim?
     /** 그 기록 주인의 파일이 생기는 주제 */
     fun topicsOf(visitorId: Long): List<String>
     fun recordOf(visitorId: Long, topic: String): TopicRecord
