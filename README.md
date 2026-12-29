@@ -405,6 +405,100 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
   - 증상: 이미 떠 있는 서버 프로세스는 GPU 로 계속 돌고(`/health/deep` 도 healthy) 컨테이너 안의 **새 프로세스**만 GPU 를 못 잡는다 — `docker exec backend-embedding nvidia-smi` 가 `Failed to initialize NVML: Unknown Error`. 서버 프로세스가 죽어 같은 컨테이너 안에서 다시 뜨면 임베딩이 죽는다. 허용 목록은 `systemctl show docker-<컨테이너 id>.scope -p DeviceAllow` 로 보고, 주 번호 195(`/dev/char/195:0` · `195:255`)와 234(`234:0` · `234:1`)가 있어야 한다.
   - 되살리기: `docker compose up -d --force-recreate embedding` — 컨테이너를 다시 만든다(다시 시작만으로는 되살아나지 않는다). 모델을 다시 올리는 몇 분 동안 검색은 글자 맞춤으로 물러난다.
 
+## 학습 DB 의 하루 백업
+
+`study-db-backup` 이 날마다 04:10(KST)에 학습 DB 를 떠 `./data/study-db-backup/study-<YYYYMMDD-HHMMSS>.dump`(뜨기 시작한 한국 시각)로 두고, `study-db-backup-watch` 가 한 시간마다 그것이 새것인지 로그 스트림에 알린다. 다른 서버가 하루 한 번 사본을 당겨 간다(켠 때만). 백업에는 가입한 사람의 답과 GitHub 이름이 들어 있다 — 파일은 주인만 읽는다(0600).
+
+- **성공한 것만 이름을 얻는다**: 임시 이름(`.study-….dump.tmp`)에 `pg_dump -Fc` 로 뜨고, 종료 코드가 0 이고 `pg_restore -f /dev/null` 이 내용을 끝까지 읽어야 이름을 바꾼다(`--list` 는 목차만 읽어 뒤가 잘린 파일도 지난다). 실패하면 `docker logs backend-study-db-backup` 에 `study-db-backup: FAILED <dump|empty|unreadable|rename> …` 한 줄이 남고 10분 뒤 다시, 그날 세 번까지 한다(컨테이너를 다시 띄우면 다시 센다).
+- **14일**: 새 백업이 성공했을 때만, 그보다 14일 넘게 앞선 자기 이름 꼴의 파일을 지운다. 백업이 실패하는 동안에는 옛 것을 지우지 않는다 — 그동안은 14일보다 오래 남는다.
+- 04:10 이 지났는데 오늘 몫이 없으면 뜨자마자 뜬다. 04:10 앞에 띄우면 그때까지 기다린다.
+- **배포**: 에이전트는 이 둘을 띄우지도 다시 만들지도 않는다. `scripts/study-db-backup*.sh` 나 compose 의 두 서비스를 바꾼 배포 뒤에는 손으로 `docker compose up -d --no-deps --force-recreate study-db-backup study-db-backup-watch`. 배포는 `git reset --hard` 만 하고 `git clean` 을 하지 않으므로 git 이 무시하는 `data/` 는 그대로 남는다.
+- 확인: `scripts/study-db-backup-check.sh`(임시 컨테이너로 · 1분 안쪽 · 운영에 닿지 않는다).
+
+### 알림
+
+감시의 줄은 `-:study-db-backup-watch:<글>` 이고 글은 셋이다.
+
+| 글 | 수준 | 뜻 |
+|---|---|---|
+| `study-db-backup: OK age=<시간>h size=<바이트> copy=<off \| none \| 시간h>` | info | 가장 새 백업이 26시간 안이다 |
+| `study-db-backup: STALE …` | error | 26시간을 넘었거나 백업이 없다(`age=none`) |
+| `study-db-backup: COPY-STALE …` | error | 사본을 켰는데(`STUDY_DB_BACKUP_COPY=on`) 다른 서버가 받은 지 50시간을 넘었다. 한 번도 받은 적이 없으면 감시가 뜬 때부터 잰다 |
+
+관측 서버의 `.env`(다시 띄워야 반영된다). `<노드>` 는 이 서버의 ci-cd agent 의 `SERVER_NAME` 이고 `METRICS_EXPECTED_SERVERS` 에 있는 이름이다. 감시를 띄운 뒤에 넣는다 — 줄이 한 번도 없었으면 곧바로 끊김으로 알린다.
+
+- `LOG_ALERT_PATTERNS` 의 끝에: `;study_backup_stale|study-db-backup-watch|critical|study-db-backup: STALE;study_backup_copy_stale|study-db-backup-watch|warning|study-db-backup: COPY-STALE`(규칙은 모두 20개까지)
+- `LOG_ALERT_SERVICES` 의 끝에: `,study-db-backup-watch@<노드>=180`
+
+### 처음 켜는 차례
+
+배포 디렉터리에서, 서버의 일반 사용자로(번호가 1000 이 아니면 먼저 `.env` 에 `STUDY_DB_BACKUP_UID` · `STUDY_DB_BACKUP_GID`).
+
+1. 폴더를 그 사용자의 것으로 만든다(`data/` 는 root 의 것일 수 있어 컨테이너로 만든다. 만들지 않고 띄우면 도커가 root 의 폴더를 만들어 `FAILED dump … Permission denied` 가 난다 — 그때도 이 명령으로 고친다):
+   `docker run --rm -v "$PWD/data:/data" postgres:17-alpine install -d -o "$(id -u)" -g "$(id -g)" -m 700 /data/study-db-backup`
+2. 백업: `docker compose up -d --no-deps study-db-backup` → 04:10 이 지난 때면 곧 `docker logs backend-study-db-backup` 에 `written study-….dump size=…`, 앞이면 04:10 을 기다린다. `ls -l data/study-db-backup`.
+3. 되살려 본다: `scripts/study-db-backup-drill.sh` — 표마다 줄 수가 나온다.
+4. 첫 백업이 있는 것을 본 뒤 감시: `docker compose up -d --no-deps study-db-backup-watch` → `docker logs backend-study-db-backup-watch` 에 `OK …`(백업보다 먼저 띄우면 `STALE age=none` 이 나간다).
+5. 관측 서버에 위의 두 설정을 넣고 다시 띄운다.
+
+**다른 서버의 사본**
+
+6. 당기는 서버에서: `mkdir -p ~/study-db-backup` 에 이 저장소의 `scripts/study-db-backup-pull.sh` · `scripts/study-db-backup-common.sh` 를 복사하고(둘을 고치면 다시 복사한다), 이 일에만 쓰는 키를 만든다: `ssh-keygen -t ed25519 -N '' -C study-db-backup -f ~/.ssh/study-db-backup`
+7. 뜨는 서버의 `~/.ssh/authorized_keys` 에 한 줄(그 공개 키로):
+   `restrict,command="<배포 디렉터리의 절대 경로>/scripts/study-db-backup-serve.sh" ssh-ed25519 AAAA… study-db-backup`
+   이 키로 되는 것은 가장 새 백업 내기(`fetch`)와 받은 것의 확인(`confirm <이름> <sha256>` — 실제 파일과 같을 때만 백업 폴더의 `last-pulled` 를 고친다) 둘뿐이다. 다른 말 · 터미널 · 포워딩 · sftp 는 거절된다.
+8. 당기는 서버에서 호스트 키를 한 번 확인해 받아 두고(`ssh -i ~/.ssh/study-db-backup -o IdentitiesOnly=yes <user@뜨는 서버>` → 지문을 견주고 yes → `거절` 이 나오면 맞다), 손으로 한 번 당긴다:
+   `~/study-db-backup/study-db-backup-pull.sh <user@뜨는 서버> ~/.ssh/study-db-backup ~/study-db-backup/copies` → `pulled study-….dump size=…`
+9. crontab(서버의 시간대로 적는다 — 아래는 KST. 04:10 의 세 번째 시도까지 끝난 뒤):
+   `30 5 * * * "$HOME/study-db-backup/study-db-backup-pull.sh" <user@뜨는 서버> "$HOME/.ssh/study-db-backup" "$HOME/study-db-backup/copies" >> "$HOME/study-db-backup/pull.log" 2>&1`
+10. 뜨는 서버의 `.env` 에 `STUDY_DB_BACKUP_COPY=on` → `docker compose up -d --no-deps study-db-backup-watch` → 줄에 `copy=0h`.
+
+### 끄는 법
+
+알림부터 끈다(관측 서버의 두 설정에서 뺀다 — 먼저 끄지 않으면 세 시간 뒤 끊김 알림이 온다). 그 뒤 `docker compose stop study-db-backup study-db-backup-watch` — 이름 없이 `docker compose up -d` 하면 다시 뜬다. 사본만 끄려면 `STUDY_DB_BACKUP_COPY=off` 로 감시를 다시 만들고, crontab 의 줄과 `authorized_keys` 의 줄을 지운다. 남은 백업과 사본은 저절로 지워지지 않는다 — 두 서버에서 손으로 지운다.
+
+### 되살리는 차례
+
+배포가 없는 때 한다. 백업 뒤에 쌓인 기록은 잃는다. 아래에서 `<파일>` 은 고른 백업이고, 옛 DB 는 확인이 끝날 때까지 이름만 바꿔 둔다.
+
+1. **연습**: `scripts/study-db-backup-drill.sh data/study-db-backup/<파일>` — 임시 컨테이너에 되살려 표마다 줄 수를 찍는다. 지금 DB 의 줄 수와 견준다:
+   `docker exec -i backend-postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -AtX -F " "' < scripts/study-db-table-counts.sql`
+2. **멈춘다**: 떠 있는 자리를 적어 두고(`docker ps --filter name=backend-app`) `docker compose stop app-blue app-green study-db-backup`.
+3. **지금 남아 있는 사람을 뽑아 둔다**(지금 DB 를 읽을 수 있을 때 — 누가 지웠는지는 DB 에 남지 않아 되살린 뒤에는 알 수 없다):
+   ```
+   now() { docker exec backend-postgres sh -c "psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -AtXc '$1'" | sort; }
+   now 'SELECT id FROM account' > accounts-now.txt
+   now 'SELECT id FROM study_visitor' > visitors-now.txt
+   ```
+4. **새 DB 에 되살린다**(운영의 이름은 아직 그대로다):
+   ```
+   docker exec backend-postgres sh -c 'createdb -U "$POSTGRES_USER" study_restored'
+   docker exec -i backend-postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d study_restored --no-owner --exit-on-error' < data/study-db-backup/<파일>
+   ```
+5. **백업 뒤에 탈퇴하거나 삭제된 사람 · 기록을 지운 사람을 다시 지운다**. 지금 DB 에 없는 번호를 찾는다:
+   ```
+   restored() { docker exec backend-postgres sh -c "psql -U \"\$POSTGRES_USER\" -d study_restored -v ON_ERROR_STOP=1 -AtXc '$1'"; }
+   restored 'SELECT id FROM account' | sort | comm -13 accounts-now.txt - | paste -sd, -      # 탈퇴 · 어드민의 삭제
+   restored 'SELECT id FROM study_visitor' | sort | comm -13 visitors-now.txt - | paste -sd, -   # 위의 사람 + "내 기록 지우기"를 누른 사람
+   ```
+   나온 번호를 넣어 지운다(빈 줄이면 그 줄은 건너뛴다. 딸린 기록 · 세션 · 깃 연결은 함께 지워진다). 번호가 뜻밖에 많으면 지금 DB 가 상한 것이니 멈추고 아래의 로그로 찾는다:
+   ```
+   restored 'DELETE FROM study_visitor WHERE id IN (<방문자 번호들>)'
+   restored 'DELETE FROM account WHERE id IN (<계정 번호들>)'
+   ```
+   방문자의 번호에는 백업 뒤에 로그인해 계정에 합쳐진 익명 기록과 1년 정리로 지워진 것도 든다 — 합쳐진 것은 가를 수 없어 함께 지운다(그 사람의 백업 앞 익명 기록을 잃는다).
+   - **지금 DB 를 읽을 수 없으면** 관측 서버의 로그(30일 보관)에서 백업의 때부터 지금까지를 찾는다: `GET /logs?service=backend&q=account deleted&from=<백업의 때>&to=<지금>` → `account deleted account_id=<번호> by=<self|admin>`. 그 번호로
+     `restored 'DELETE FROM study_visitor WHERE account_id IN (<계정 번호들>)'` 다음 `restored 'DELETE FROM account WHERE id IN (<계정 번호들>)'`.
+     **"내 기록 지우기"는 이 길로 찾을 수 없다** — 그 로그(`quiz my records deleted …`)에는 누구인지 알아볼 번호가 없다. `q=quiz my records deleted` 의 건수만 알 수 있다.
+   - 정지 · 거절한 계정은 백업 때의 상태로 돌아온다. `q=account status changed` 로 그 사이의 것을 찾아 어드민에서 다시 한다.
+   - 로그아웃했거나 끊은 세션도 되살아난다 — 모두 다시 로그인하게 한다: `restored 'DELETE FROM account_session'`.
+6. **맞바꾼다**(옛 DB 는 `study_before_restore` 로 남는다):
+   `docker exec backend-postgres sh -c 'psql -U "$POSTGRES_USER" -d postgres -X -v ON_ERROR_STOP=1 -1 -c "ALTER DATABASE \"$POSTGRES_DB\" RENAME TO study_before_restore" -c "ALTER DATABASE study_restored RENAME TO \"$POSTGRES_DB\""'`
+7. 2 에서 멈춘 그 자리만 다시 시작한다(`docker compose start app-blue` 처럼 — `up -d` 는 `IMAGE_TAG` 없이 부르면 다른 이미지로 다시 만들 수 있다). `docker compose start study-db-backup`. 화면과 1 의 줄 수로 확인한다.
+8. 확인이 끝나면 옛 DB 와 뽑아 둔 파일을 지운다(지운 사람의 기록이 거기 남아 있지 않게): `docker exec backend-postgres sh -c 'dropdb -U "$POSTGRES_USER" study_before_restore'` · `rm accounts-now.txt visitors-now.txt`.
+
+DB 의 폴더까지 잃었으면 빈 `postgres` 를 먼저 띄우고(`docker compose up -d --no-deps postgres`) 4 부터 한다. 이 서버를 잃었으면 당기는 서버의 `copies/` 에서 파일을 가져온다.
+
 ## 한계 — Redis 의 디스크 저장
 
 `redis` 는 디스크 저장(AOF — `--appendonly yes` · `--appendfsync everysec`)을 켜 두었다. 데이터는 이름 있는 볼륨 `backend-redis-data`(`/data/appendonlydir`)에 있고, 컨테이너를 다시 만들어도 남는다. RDB 스냅숏은 켜지 않는다(`--save ""`).
