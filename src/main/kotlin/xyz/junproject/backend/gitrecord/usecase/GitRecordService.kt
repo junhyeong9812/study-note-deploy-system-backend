@@ -14,7 +14,6 @@ import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 
 /** 깃 저장의 요청이 거절되는 까닭 — 응답의 code 는 이름의 소문자 */
 enum class GitRecordRefusal {
@@ -69,8 +68,8 @@ class GitRecordService(
 ) {
     val available: Boolean get() = app != null && github != null && saver != null
     private val saveSlots = Semaphore(CONCURRENT_SAVES)
-    /** 이 자리에서 도는 자동 저장의 살핌 — 없으면 null */
-    private val dailyPass = AtomicReference<DailyPass?>()
+    /** 이 자리에서 자동 저장의 살핌이 도는가 — 저장이 부르는 것마다 기한이 있어 끝나지 않는 살핌은 없다 */
+    private val savingDue = AtomicBoolean()
 
     private class Refused(val refusal: GitRecordRefusal, val status: Int? = null) : RuntimeException(null, null, false, false)
 
@@ -246,37 +245,20 @@ class GitRecordService(
 
     private fun nextManualSaveAt(link: GitRecordLink, now: Instant): Instant? = link.lastAttemptAt?.plus(BETWEEN_SAVES)?.takeIf { it.isAfter(now) }
 
-    /** 자동 저장의 살핌 하나 — [heldSince] 부터 지금의 연결에 매여 있다. 버려지면 자리를 새 살핌이 대신 돌려주므로 한 번만 돌려준다 */
-    private inner class DailyPass(@Volatile var heldSince: Instant) {
-        private val holdsSlot = AtomicBoolean()
-        fun abandonedAt(now: Instant): Boolean = Duration.between(heldSince, now) > CLAIM_LIFETIME
-        fun takeSlot(): Boolean = saveSlots.tryAcquire().also { if (it) holdsSlot.set(true) }
-        fun returnSlot() { if (holdsSlot.compareAndSet(true, false)) saveSlots.release() }
-    }
-
-    /**
-     * 때가 된 연결을 뒤에서 하나씩 저장한다 — 던지지 않고 곧바로 돌아온다. 이 자리의 앞 살핌이 돌고 있으면 하지 않는다.
-     * 앞 살핌이 한 연결에 차지의 수명보다 오래 매여 있으면 버리고 새로 시작한다(돌아오지 않는 읽기 하나가 자동 저장을 세우지 않게)
-     */
+    /** 때가 된 연결을 뒤에서 하나씩 저장한다 — 던지지 않고 곧바로 돌아온다. 이 자리의 앞 살핌이 돌고 있으면 하지 않는다 */
     fun saveDue() {
-        if (!available) return
-        val now = clock.instant()
-        val running = dailyPass.get()
-        if (running != null && !running.abandonedAt(now)) return
-        val pass = DailyPass(now)
-        if (!dailyPass.compareAndSet(running, pass)) return
-        running?.returnSlot()
+        if (!available || !savingDue.compareAndSet(false, true)) return
         try {
             executor.execute {
-                try { saveAllDue(pass) } finally { dailyPass.compareAndSet(pass, null) }
+                try { saveAllDue() } finally { savingDue.set(false) }
             }
         } catch (failure: Throwable) {
-            dailyPass.compareAndSet(pass, null)
+            savingDue.set(false)
             logPassFailure(requestLog.newRequestId(), failure)
         }
     }
 
-    private fun saveAllDue(pass: DailyPass) {
+    private fun saveAllDue() {
         val requestId = requestLog.newRequestId()
         val due = try {
             records.dueLinks(clock.instant()).filter { sessions.permits(it.githubId, it.status) }
@@ -285,8 +267,7 @@ class GitRecordService(
         }
         var claimed = 0
         for (link in due) {
-            pass.heldSince = clock.instant()
-            if (dailyPass.get() !== pass || !pass.takeSlot()) break
+            if (!saveSlots.tryAcquire()) break
             val saveId = requestLog.newRequestId()
             try {
                 val claim = claimDue(saveId, link) ?: continue
@@ -295,7 +276,7 @@ class GitRecordService(
             } catch (failure: Throwable) {
                 logPassFailure(saveId, failure)
             } finally {
-                pass.returnSlot()
+                saveSlots.release()
             }
         }
         if (claimed > 0) requestLog.log(requestId, "git record daily pass: claimed=$claimed")

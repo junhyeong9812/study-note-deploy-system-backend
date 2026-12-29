@@ -1,5 +1,6 @@
 package xyz.junproject.backend.gitrecord.engine
 
+import com.zaxxer.hikari.HikariDataSource
 import io.mockk.mockk
 import jakarta.servlet.http.Cookie
 import org.junit.jupiter.api.AfterAll
@@ -9,6 +10,7 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
+import org.springframework.jdbc.core.JdbcTemplate
 import xyz.junproject.backend.account.SignupApplication
 import xyz.junproject.backend.account.SignupApplication.Companion.LOGIN
 import xyz.junproject.backend.account.engine.SignupDatabase
@@ -28,22 +30,32 @@ import xyz.junproject.backend.gitrecord.usecase.GitRecords
 import xyz.junproject.backend.gitrecord.usecase.SaveFailure
 import xyz.junproject.backend.gitrecord.usecase.SavedRecord
 import xyz.junproject.backend.progress.LogCapture
+import xyz.junproject.backend.progress.ProgressConfiguration
 import xyz.junproject.backend.progress.domain.AccountStatus
+import xyz.junproject.backend.progress.engine.EngineSupport
 import xyz.junproject.backend.progress.infra.ProgressStore
 import xyz.junproject.backend.progress.usecase.AccountSessions
 import xyz.junproject.backend.progress.usecase.StudyProgressService
 import xyz.junproject.backend.quiz.FakeNoteSource
 import xyz.junproject.backend.quiz.MutableClock
 import xyz.junproject.backend.quiz.domain.QuizQuestion
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URI
 import java.sql.Timestamp
 import java.time.Duration
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /** 하루 한 번 저장 — 진짜 PostgreSQL 과 가짜 GitHub 위에서 살핌부터 커밋까지 */
 @Tag("engine")
@@ -254,6 +266,81 @@ class GitRecordDailyEngineTest {
         assertEquals(listOf("linked", "github_unavailable", 1), listOf("state", "reason", "failures").map { row(failed)[it] })
         assertEquals(clock.instant().plus(Duration.ofHours(1)), instant(failed, "next_save_at"))
         assertTrue(recordLines().last().endsWith("git record daily pass: claimed=3"))
+    }
+
+    @Test
+    fun `DB 가 답 없이 멈추면 소켓의 기한에 실패로 돌아오고 다음 살핌이 돈다`() {
+        val early = link(6001, dueIn = Duration.ofDays(-1))
+        val last = link(6002)
+        StallingRelay(URI(EngineSupport.databaseUrl.removePrefix("jdbc:"))).use { relay ->
+            HikariDataSource(ProgressConfiguration.poolSettings("jdbc:postgresql://127.0.0.1:${relay.port}/study?currentSchema=git_record_daily_engine",
+                EngineSupport.databaseUser, EngineSupport.databasePassword, socketTimeout = Duration.ofSeconds(2))).use { pool ->
+                val service = service(GitRecordStore(JdbcTemplate(pool)))
+                fun pass() = database.resultOf(database.later { service.saveDue() })
+                relay.stallOn = "ORDER BY g.next_save_at"
+                pass()
+                assertEquals(1, relay.stalled.get(), "준비: 할 것을 읽는 답이 멎었다")
+                assertTrue(recordLines().single().contains("ERROR") && recordLines().single().contains("git record daily pass failed: "), recordLines().toString())
+                assertEquals(emptySet<Long>(), saved())
+                // 첫 연결을 차지하는 답이 멎어도 다음 연결은 저장한다
+                relay.stallOn = "FOR UPDATE OF g"
+                pass()
+                assertEquals(2, relay.stalled.get(), "준비: 차지의 답이 멎었다")
+                assertEquals(setOf(last), saved())
+                clock.advance(Duration.ofMinutes(15))
+                pass()
+                assertEquals(setOf(early, last), saved(), "차지는 DB 에 남았으므로 기한이 지난 뒤 이어받는다")
+            }
+        }
+    }
+
+    @Test
+    fun `운영 풀의 연결은 30초에 끊는다`() {
+        val configuration = ProgressConfiguration()
+        try {
+            configuration.studyJdbc(EngineSupport.databaseUrl, EngineSupport.databaseUser, EngineSupport.databasePassword).dataSource!!.connection.use { assertEquals(30_000, it.networkTimeout) }
+        } finally {
+            configuration.closePool()
+        }
+    }
+
+    /** DB 앞의 TCP 중계 — [stallOn] 이 든 문장을 보낸 연결 하나는 그 뒤로 답을 전하지 않는다(문장은 DB 에 닿는다) */
+    private class StallingRelay(private val target: URI) : AutoCloseable {
+        @Volatile var stallOn: String? = null
+        val stalled = AtomicInteger()
+        private val listener = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+        private val sockets = CopyOnWriteArrayList<Socket>()
+        val port: Int get() = listener.localPort
+
+        init { Thread.ofVirtual().start { while (true) { val client = try { listener.accept() } catch (_: IOException) { break }; relay(client) } } }
+
+        private fun relay(client: Socket) {
+            val server = Socket(target.host, target.port)
+            sockets += listOf(client, server)
+            val silent = AtomicBoolean()
+            pump(client, server) { sent ->
+                val word = stallOn
+                if (word != null && word in sent) { silent.set(true); stallOn = null; stalled.incrementAndGet() }
+                true
+            }
+            pump(server, client) { !silent.get() }
+        }
+
+        private fun pump(from: Socket, to: Socket, passes: (String) -> Boolean) = Thread.ofVirtual().start {
+            val bytes = ByteArray(65_536)
+            try {
+                while (true) {
+                    val count = from.getInputStream().read(bytes)
+                    if (count < 0) break
+                    if (passes(String(bytes, 0, count, Charsets.ISO_8859_1))) to.getOutputStream().write(bytes, 0, count)
+                }
+            } catch (_: IOException) {
+                // 한쪽이 끊었다
+            }
+            runCatching { to.close() }
+        }
+
+        override fun close() { listener.close(); sockets.forEach { runCatching { it.close() } } }
     }
 
     /** 저장하다 서버가 꺼진다 — 끝을 적지 못한다 */

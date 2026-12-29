@@ -19,15 +19,13 @@ import xyz.junproject.backend.progress.domain.AccountStatus
 import xyz.junproject.backend.progress.usecase.AccountSessions
 import xyz.junproject.backend.quiz.FakeNoteSource
 import xyz.junproject.backend.quiz.MutableClock
-import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.Semaphore
 
 /** 하루 한 번 저장의 살핌이 어떻게 돌고 끝나는가 — 표의 조건은 엔진 시험이 본다 */
 class GitRecordDailyTest {
@@ -120,80 +118,33 @@ class GitRecordDailyTest {
         assertEquals(listOf(1L), succeeded)
     }
 
-    /** 살핌마다 스레드 하나 — 돌아오지 않는 읽기를 [Held.release] 로 놓는다 */
-    private inner class Held(private val accountId: Long) {
-        private val arrived = CountDownLatch(1)
-        private val released = CountDownLatch(1)
-        init { onRead[accountId] = { arrived.countDown(); check(released.await(20, TimeUnit.SECONDS)) } }
-        fun awaitArrived() { assertTrue(arrived.await(20, TimeUnit.SECONDS)); onRead.remove(accountId) }
-        fun release() = released.countDown()
-    }
-    private val passes = CopyOnWriteArrayList<Thread>()
-    private fun Thread.finish() { join(20_000); assertFalse(isAlive) }
-    private val threads = Executor { work -> passes += Thread.ofVirtual().start(work) }
-
     @Test
-    fun `앞 살핌이 도는 동안은 하지 않고 한 연결에 15분 넘게 매이면 버리고 새로 시작한다`() {
-        val service = service(threads)
-        val first = Held(1)
+    fun `앞 살핌이 도는 동안은 하지 않고 끝나면 다시 돈다`() {
+        val waiting = mutableListOf<Runnable>()
+        val service = service(Executor(waiting::add))
         service.saveDue()
-        first.awaitArrived()
-        clock.advance(Duration.ofMinutes(15))
         service.saveDue()
-        assertEquals(1, passes.size, "꼭 15분은 아직 버리지 않는다")
-        clock.advance(Duration.ofSeconds(1))
-        due(2, 3)
-        val second = Held(2)
+        assertEquals(1, waiting.size)
+        var during = -1
+        onRead[2] = { service.saveDue(); during = waiting.size }
+        waiting[0].run()
+        assertEquals(1, during)
         service.saveDue()
-        second.awaitArrived()
-        assertEquals(listOf(1L, 2L), claimed)
-        // 버려진 살핌이 깨어난다 — 다음 연결로 가지 않고 새 살핌의 표시를 지우지 않는다
-        first.release()
-        passes[0].finish()
-        assertEquals(listOf(1L, 2L), claimed)
-        service.saveDue()
-        assertEquals(2, passes.size, "새 살핌이 아직 돌고 있다")
-        second.release()
-        passes[1].finish()
-        assertEquals(listOf(1L, 2L, 3L), claimed)
-        service.saveDue()
-        assertEquals(3, passes.size)
-        passes[2].finish()
+        assertEquals(2, waiting.size)
     }
 
     @Test
-    fun `여러 연결을 합쳐 15분이 넘은 살핌은 버리지 않는다`() {
-        val service = service(threads)
-        onRead[1] = { clock.advance(Duration.ofMinutes(9)) }
-        val second = Held(2)
-        service.saveDue()
-        second.awaitArrived()
-        clock.advance(Duration.ofMinutes(9))
-        service.saveDue()
-        assertEquals(1, passes.size)
-        second.release()
-        passes[0].finish()
-        assertEquals(listOf(1L, 2L, 3L), succeeded)
+    fun `어떻게 끝나도 자리를 돌려주고 저장마다 자리를 하나만 쓴다`() {
+        val service = service()
+        val during = mutableListOf<Int>()
+        onRead[1] = { during += freeSlots(service); throw StackOverflowError() }
+        every { records.claimDue(2, any(), any(), any(), any(), any(), any()) } returns null
+        every { records.claimDue(3, any(), any(), any(), any(), any(), any()) } throws DataAccessResourceFailureException("DB")
+        repeat(3) { service.saveDue() }
+        assertEquals(listOf(1, 1, 1), during)
+        assertEquals(2, freeSlots(service))
     }
 
-    @Test
-    fun `버려진 살핌이 거듭돼도 자동 저장이 이어지고 자리는 한 번만 돌려준다`() {
-        val service = service(threads)
-        // 동시 저장의 자리(2)보다 많이 버린다
-        val stuck = (1L..3L).map { accountId ->
-            due(accountId)
-            Held(accountId).also { service.saveDue(); it.awaitArrived(); clock.advance(Duration.ofMinutes(16)) }
-        }
-        assertEquals(listOf(1L, 2L, 3L), claimed)
-        due(4)
-        service.saveDue()
-        passes[3].finish()
-        assertTrue(4L in succeeded)
-        stuck.forEach { it.release() }
-        passes.forEach { it.finish() }
-        assertEquals(2, slotsOf(service))
-    }
-
-    private fun slotsOf(service: GitRecordService): Int =
-        (GitRecordService::class.java.getDeclaredField("saveSlots").apply { isAccessible = true }.get(service) as java.util.concurrent.Semaphore).availablePermits()
+    private fun freeSlots(service: GitRecordService): Int =
+        (GitRecordService::class.java.getDeclaredField("saveSlots").apply { isAccessible = true }.get(service) as Semaphore).availablePermits()
 }

@@ -16,6 +16,7 @@ import xyz.junproject.backend.progress.usecase.AccountSessions
 import xyz.junproject.backend.progress.usecase.StudyProgressService
 import xyz.junproject.backend.shared.infra.RequestLog
 import java.time.Clock
+import java.time.Duration
 
 /**
  * 공부 기록 DB 의 조립 — 연결 풀은 직접 만든다(`spring-boot-starter-jdbc` 를 쓰지 않는다: 기본 헬스가 DB 에 매이면 DB 가 죽었을 때
@@ -24,16 +25,9 @@ import java.time.Clock
 @Configuration
 @EnableScheduling
 class ProgressConfiguration {
-    @Volatile private var pool: HikariDataSource? = null
-
-    /** 공부 기록 DB — 의존 서비스 헬스도 이것으로 DB 를 본다. 값은 환경 변수 STUDY_DB_URL · STUDY_DB_USER · STUDY_DB_PASSWORD */
-    @Bean
-    fun studyJdbc(
-        @Value("\${study.db.url:jdbc:postgresql://postgres:5432/study}") url: String,
-        @Value("\${study.db.user:study}") user: String,
-        @Value("\${study.db.password:}") password: String,
-    ): JdbcTemplate {
-        val created = HikariDataSource(HikariConfig().apply {
+    internal companion object {
+        /** [socketTimeout] 은 시험만 짧게 바꾼다 */
+        fun poolSettings(url: String, user: String, password: String, socketTimeout: Duration = Duration.ofSeconds(30)) = HikariConfig().apply {
             poolName = "study-db"
             jdbcUrl = url
             username = user
@@ -45,7 +39,21 @@ class ProgressConfiguration {
             // 뜰 때 DB 가 아직 없어도 앱은 뜬다 — 첫 사용이 다시 닿는다
             initializationFailTimeout = -1
             connectionInitSql = "SET statement_timeout = 5000"
-        })
+            // 문장 기한은 DB 가 끊는 것이라 DB 가 답 없이 멈추면 듣지 않는다 — 그때도 호출이 돌아오게 받는 쪽에서 끊는다(드라이버의 단위는 초)
+            addDataSourceProperty("socketTimeout", socketTimeout.toSeconds().toString())
+        }
+    }
+
+    @Volatile private var pool: HikariDataSource? = null
+
+    /** 공부 기록 DB — 의존 서비스 헬스도 이것으로 DB 를 본다. 값은 환경 변수 STUDY_DB_URL · STUDY_DB_USER · STUDY_DB_PASSWORD */
+    @Bean
+    fun studyJdbc(
+        @Value("\${study.db.url:jdbc:postgresql://postgres:5432/study}") url: String,
+        @Value("\${study.db.user:study}") user: String,
+        @Value("\${study.db.password:}") password: String,
+    ): JdbcTemplate {
+        val created = HikariDataSource(poolSettings(url, user, password))
         pool = created
         return JdbcTemplate(created)
     }
