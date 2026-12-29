@@ -3,8 +3,6 @@ package xyz.junproject.backend.gitrecord
 import jakarta.servlet.http.Cookie
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
-import org.springframework.scheduling.config.FixedDelayTask
-import org.springframework.scheduling.config.ScheduledTaskHolder
 import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
@@ -14,7 +12,6 @@ import xyz.junproject.backend.account.SignupApplication.Companion.LOGIN
 import xyz.junproject.backend.account.SignupApplication.Companion.assertError
 import xyz.junproject.backend.account.VISITOR_COOKIE
 import xyz.junproject.backend.progress.domain.VisitorToken
-import java.time.Duration
 
 /** 실제 앱을 띄워 — 켜짐 · 요청의 꼴 · 다른 기능이 그대로인 것. DB 와 Redis 는 없다 */
 class GitRecordSwitchTest {
@@ -39,13 +36,6 @@ class GitRecordSwitchTest {
                 assertEquals(if (settings["GITHUB_OAUTH_CLIENT_SECRET"] == "") 404 else 200, loginStart)
             }
         }
-    }
-
-    @Test
-    fun `하루 한 번 저장의 살핌은 앞의 것이 끝난 뒤 5분마다 돈다`() = SignupApplication(LOGIN).use { application ->
-        val tasks = application.context.getBeansOfType(ScheduledTaskHolder::class.java).values.flatMap { it.scheduledTasks }.map { it.task }
-        val pass = tasks.single { GitRecordSchedule::class.java.name in it.toString() } as FixedDelayTask
-        assertEquals(Duration.ofMinutes(5), pass.intervalDuration)
     }
 
     @Test

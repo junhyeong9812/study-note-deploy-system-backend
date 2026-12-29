@@ -9,7 +9,7 @@ import java.util.concurrent.TimeUnit
 @Component
 class GitRecordSchedule(private val gitRecordService: GitRecordService) {
     // 예약 스레드는 다른 일과 함께 쓴다 — 저장은 서비스가 뒤로 넘기고 곧바로 돌아온다
-    @Scheduled(initialDelayString = "\${git-record.daily.initial-delay:PT1M}", fixedDelay = 5, timeUnit = TimeUnit.MINUTES)
+    @Scheduled(initialDelay = 1, fixedDelay = 5, timeUnit = TimeUnit.MINUTES)
     fun saveDue() {
         gitRecordService.saveDue()
     }
