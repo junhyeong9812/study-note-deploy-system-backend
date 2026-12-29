@@ -307,7 +307,7 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 
 ## 깃 저장 — 학습 기록을 사용자의 GitHub 저장소에
 
-`/api/account/git-record…` — 로그인한 사람이 GitHub App 을 설치한 저장소 하나를 연결하고 "지금 저장"을 누르면 기록을 `study-record/<주제 경로>.md` 로 올린다. 응답은 봉투이고 모든 응답에 `Cache-Control: no-store` · `Vary: Cookie`. POST 는 JSON 만(415), 꼴이 틀리면 400 `invalid_request`, 세션이 없으면 401 `login_required`, DB 장애면 503 `storage_unavailable`.
+`/api/account/git-record…` — 로그인한 사람이 GitHub App 을 설치한 저장소 하나를 연결하면 하루 한 번(05:00 KST 무렵)과 "지금 저장"을 누른 때 기록을 `study-record/<주제 경로>.md` 로 올린다. 응답은 봉투이고 모든 응답에 `Cache-Control: no-store` · `Vary: Cookie`. POST 는 JSON 만(415), 꼴이 틀리면 400 `invalid_request`, 세션이 없으면 401 `login_required`, DB 장애면 503 `storage_unavailable`.
 
 | 요청 | 성공 |
 |---|---|
@@ -319,8 +319,9 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 
 - **설정**: 로그인이 켜져 있고 `GITHUB_APP_CLIENT_ID`(로그인의 `GITHUB_OAUTH_CLIENT_ID` 와 따로다) · `GITHUB_APP_PRIVATE_KEY`(PKCS#8 DER 의 한 줄 base64 · RSA 2048비트 이상) · `GITHUB_APP_SLUG` 가 맞을 때만 켜진다. 비거나 틀리면 깃 저장만 꺼지고 뜰 때 `git record: off(…)` 에 이름만 남는다.
 - **저장**: 연결마다 하나씩 차지해 뒤에서 돈다(기한 10분). 기록이 그대로면 쓰기 요청도 커밋도 없다. `study-record/` 밖은 바꾸지 않고 브랜치는 앞으로만 옮긴다. 올리기 직전에 연결 · 허용 · 기록 주인 · 공개 여부를 다시 본다.
+- **하루 한 번**: 5분마다의 살핌이 `next_save_at` 이 지난 연결(`linked` 이고 허용된 계정)을 하나씩 차지해 저장한다. 성공하면 이튿날 05:00 KST, 실패하면 한 시간 뒤(연달아 세 번째부터 이튿날)다. 저장하다 서버가 꺼져 끊긴 것도 이어받을 때 실패로 센다. `link` 의 `next_auto_save_at` 이 다음 때(멈췄거나 저장 중이면 null), `overdue` 는 마지막 성공이 48시간을 넘었는지다.
 - **표**: `git_record`(계정마다 한 줄) — "내 기록 지우기" 뒤에도 남고 탈퇴하면 함께 지워진다. 토큰은 두지 않는다.
-- **로그**: `git record saved account_id= topics= skipped=` · `git record save failed reason= stage= status=`. 토큰 · 답 · 저장소와 브랜치의 이름 · GitHub 의 글은 싣지 않는다.
+- **로그**: `git record saved account_id= topics= skipped=` · `git record save failed reason= stage= status=` · `git record daily pass: claimed=`(차지한 것이 있을 때만) · `git record daily pass failed: <예외의 이름>`. 토큰 · 답 · 저장소와 브랜치의 이름 · GitHub 의 글은 싣지 않는다.
 
 ## Claude 로 넘김
 
