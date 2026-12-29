@@ -102,7 +102,7 @@ class StudyProgressEngineTest {
             val intruderVisitor = (service.identify("req-3", intruderToken) as VisitorLookup.Found).visitor
             assertEquals(listOf("침입자의 답"), store.attemptsOf(intruderVisitor.id).map { store.findAttempt(intruderVisitor.id, it.attemptId)?.answer })
             assertEquals(GradeOutcome.AttemptNotFound, service.grade("req-4", intruderToken, owner.attempt.attemptId, Grade.WRONG))
-            assertEquals(DeleteOutcome.Deleted(1), service.deleteMine("req-5", intruderToken))
+            assertEquals(DeleteOutcome.Deleted(1, visitorId = intruderVisitor.id), service.deleteMine("req-5", intruderToken))
 
             val ownerVisitor = (service.identify("req-6", owner.cookieToken) as VisitorLookup.Found).visitor
             assertEquals(listOf("주인의 답" to null), store.attemptsOf(ownerVisitor.id).map { store.findAttempt(ownerVisitor.id, it.attemptId)?.answer to it.grade })

@@ -74,9 +74,9 @@ sealed interface CountOutcome {
     data object StorageUnavailable : CountOutcome
 }
 
-/** [readingMarks] = 지우기 전에 지금 "읽음"이던 서로 다른 주제의 수 */
+/** [readingMarks] = 지우기 전에 지금 "읽음"이던 서로 다른 주제의 수 · [visitorId] = 지운 방문자 줄의 DB 번호(쿠키로 쓸 수 있는 값이 아니다 · 모르는 방문자면 null) */
 sealed interface DeleteOutcome {
-    data class Deleted(val attempts: Int, val readingMarks: Int = 0) : DeleteOutcome
+    data class Deleted(val attempts: Int, val readingMarks: Int = 0, val visitorId: Long? = null) : DeleteOutcome
     data object StorageUnavailable : DeleteOutcome
 }
 
@@ -718,7 +718,7 @@ class StudyProgressService(
             val readingMarks = records.readingMarksOf(visitor.id).size
             val deleted = if (account == null) records.deleteVisitor(visitor.id) else records.deleteAccountRecords(account.accountId)
             requestLog.log(requestId, "progress visitor deleted attempts=$deleted readingMarks=$readingMarks")
-            DeleteOutcome.Deleted(deleted, readingMarks)
+            DeleteOutcome.Deleted(deleted, readingMarks, visitor.id)
         } catch (error: DataAccessException) {
             logStorageFailure(requestId, "delete", error)
             DeleteOutcome.StorageUnavailable
