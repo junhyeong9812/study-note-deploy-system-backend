@@ -269,12 +269,15 @@ class GitRecordService(
         for (link in due) {
             if (!saveSlots.tryAcquire()) break
             val saveId = requestLog.newRequestId()
+            var stage = "claim"
             try {
                 val claim = claimDue(saveId, link) ?: continue
                 claimed++
+                // 그 앞의 실패는 저장이 스스로 적는다 — 여기까지 오는 것은 끝을 적다 난 것뿐이다
+                stage = "finish"
                 saver!!.run(saveId, claim)
             } catch (failure: Throwable) {
-                logPassFailure(saveId, failure)
+                logSaveFailure(saveId, (if (failure is DataAccessException) SaveFailure.STORAGE_UNAVAILABLE else SaveFailure.INTERNAL).word, stage)
             } finally {
                 saveSlots.release()
             }
@@ -286,10 +289,13 @@ class GitRecordService(
     private fun claimDue(requestId: String, link: DueGitRecord): GitRecordClaim? {
         val now = clock.instant()
         val due = records.claimDue(link.accountId, link.linkId, UUID.randomUUID(), sessions.permittedStatuses(link.githubId), now, now.plus(CLAIM_LIFETIME), GitRecordSaver.nextMorning(now))
-        if (due?.interrupted == true) requestLog.log(requestId, "git record save failed reason=$INTERRUPTED stage=claim status=-", "warning")
+        if (due?.interrupted == true) logSaveFailure(requestId, INTERRUPTED, stage = "claim")
         return due?.claim
     }
 
+    private fun logSaveFailure(requestId: String, reason: String, stage: String) = requestLog.log(requestId, "git record save failed reason=$reason stage=$stage status=-", "warning")
+
+    /** 살핌을 시작하지 못했거나 할 것을 읽지 못했다 */
     private fun logPassFailure(requestId: String, failure: Throwable) = requestLog.log(requestId, "git record daily pass failed: ${failure.javaClass.simpleName}", "error")
 
     private fun viewOf(accountId: Long): GitRecordLinkView? = records.linkOf(accountId)?.let(::viewOf)

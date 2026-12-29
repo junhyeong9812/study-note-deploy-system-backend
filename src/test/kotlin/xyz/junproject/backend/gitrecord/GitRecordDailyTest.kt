@@ -99,7 +99,10 @@ class GitRecordDailyTest {
         every { records.claimDue(2, any(), any(), any(), any(), any(), any()) } throws DataAccessResourceFailureException("SECRET")
         service.saveDue()
         assertEquals(listOf(1L, 3L, 1L, 3L, 1L, 3L), succeeded)
-        assertEquals(listOf("StackOverflowError", "DataAccessResourceFailureException"), recordLines().filter { "daily pass failed: " in it }.map { it.substringAfter("failed: ") })
+        // 저장 하나의 실패로 남긴다 — 살핌은 실패하지 않았다
+        assertEquals(listOf("reason=storage_unavailable stage=records status=-", "reason=internal stage=finish status=-", "reason=storage_unavailable stage=claim status=-"),
+            recordLines().filter { "git record save failed " in it }.map { assertTrue(it.startsWith("WARN"), it); it.substringAfter("save failed ") })
+        assertTrue(recordLines().none { "daily pass failed" in it })
         assertTrue(recordLines().last().endsWith("claimed=2"))
         assertTrue(logs.lines.none { "SECRET" in it })
     }
