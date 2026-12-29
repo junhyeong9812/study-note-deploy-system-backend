@@ -81,6 +81,9 @@ data class AnswerSubmission(
     val questionHash: String,
 )
 
+/** 질문 하나의 지난 답을 다시 볼 때 본문을 읽는 수 — 바뀌기 전 질문의 답까지 합쳐 센다 */
+const val QUESTION_ANSWERS = 100
+
 /** 저장된 시도 + 그 채점(없으면 null) */
 data class StoredAttempt(
     val attemptId: UUID,
@@ -492,7 +495,10 @@ interface ProgressRecords {
      * 낸 시각 오름차순 — 답 본문 없이(명세 16). 질문 목록의 상태 계산이 쓴다.
      */
     fun attemptsOfTopic(visitorId: Long, topicPath: String): List<AttemptSummary>
-    /** 이 방문자의 그 질문 하나의 시도 — 답 본문 포함(쓴 답의 본문은 질문 하나 단위로만 읽는다, 명세 16). 낸 시각 오름차순 */
+    /**
+     * 이 방문자의 그 질문 하나의 시도 가운데 최근 [QUESTION_ANSWERS]개 — 답 본문 포함(쓴 답의 본문은 질문 하나 단위로만 읽는다, 명세 16).
+     * 낸 시각 오름차순. 질문이 바뀌기 전의 답도 함께 센다 — 지금 질문에 답한 적이 있는지는 줄이지 않는 [attemptsOfTopic] 으로 본다
+     */
     fun attemptsOfQuestion(visitorId: Long, topicPath: String, questionNumber: Int): List<StoredAttempt>
     /** 이 방문자의 고른 시도들 — 답 본문 포함 · 한 번의 조회(진행을 아는 채팅의 "내 답" — 고른 것만 읽는다). 남의 시도 번호는 빠진다 */
     fun answersOf(visitorId: Long, attemptIds: Collection<UUID>): List<StoredAttempt>

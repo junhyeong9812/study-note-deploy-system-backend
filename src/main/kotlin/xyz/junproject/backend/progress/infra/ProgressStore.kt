@@ -23,6 +23,7 @@ import xyz.junproject.backend.progress.usecase.DroppedUnits
 import xyz.junproject.backend.progress.usecase.GradedQuestionAttempts
 import xyz.junproject.backend.progress.usecase.OpinionSource
 import xyz.junproject.backend.progress.usecase.ProgressRecords
+import xyz.junproject.backend.progress.usecase.QUESTION_ANSWERS
 import xyz.junproject.backend.progress.usecase.QuestionAttempts
 import xyz.junproject.backend.progress.usecase.QuizOpinion
 import xyz.junproject.backend.progress.usecase.ReadingMark
@@ -1346,11 +1347,12 @@ class ProgressStore(
             "SELECT $SUMMARY_COLUMNS WHERE a.visitor_id = ? AND a.topic_path = ? AND $VISIBLE ORDER BY a.submitted_at, a.attempt_id",
             summaryRow, visitorId, topicPath) }
 
-    /** 답 본문은 질문 하나 단위(이것) · 시도 하나 · 고른 시도([answersOf])로만 읽는다(명세 16) */
+    /** 답 본문은 질문 하나 단위(이것) · 시도 하나 · 고른 시도([answersOf])로만 읽는다(명세 16). 한 질문에 수없이 낸 답을 한 번에 메모리에 올리지 않게 최근 것만 */
     override fun attemptsOfQuestion(visitorId: Long, topicPath: String, questionNumber: Int): List<StoredAttempt> =
         reach { database -> database.query(
-            "SELECT $ATTEMPT_COLUMNS WHERE a.visitor_id = ? AND a.topic_path = ? AND a.question_number = ? AND $VISIBLE ORDER BY a.submitted_at, a.attempt_id",
-            attemptRow, visitorId, topicPath, questionNumber) }
+            "SELECT $ATTEMPT_COLUMNS WHERE a.visitor_id = ? AND a.topic_path = ? AND a.question_number = ? AND $VISIBLE " +
+                "ORDER BY a.submitted_at DESC, a.attempt_id DESC LIMIT ?",
+            attemptRow, visitorId, topicPath, questionNumber, QUESTION_ANSWERS).asReversed() }
 
     /** 시도 번호의 배열 하나로 한 번에 — 방문자 조건을 함께 건다(남의 시도는 빠진다) */
     override fun answersOf(visitorId: Long, attemptIds: Collection<UUID>): List<StoredAttempt> {

@@ -561,7 +561,7 @@ class StudyProgressService(
     fun attemptsOfTopic(requestId: String, presentedToken: String?, topicPath: String): VisitorRead<List<AttemptSummary>> =
         readFor(requestId, presentedToken, "list topic attempts") { visitor -> records.attemptsOfTopic(visitor.id, topicPath) }
 
-    /** 그 질문 하나의 시도(답 본문 포함, 낸 시각 차례) — 다시 보기(명세 16 · 18.1) */
+    /** 그 질문 하나의 최근 시도 [QUESTION_ANSWERS]개(답 본문 포함, 낸 시각 차례) — 다시 보기(명세 16 · 18.1) */
     fun attemptsOfQuestion(requestId: String, presentedToken: String?, topicPath: String, questionNumber: Int): VisitorRead<List<StoredAttempt>> =
         readFor(requestId, presentedToken, "list question attempts") { visitor -> records.attemptsOfQuestion(visitor.id, topicPath, questionNumber) }
 

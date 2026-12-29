@@ -466,7 +466,10 @@ class QuizService(
 
     // ── 다시 보기 ──────────────────────────────────────────
 
-    /** 답을 낸 지금 질문의 정답과 내 답들 — 이 방문자의 지금 질문 시도가 없으면 정답을 내주지 않는다(명세 18.2 · 19) */
+    /**
+     * 답을 낸 지금 질문의 정답과 내 최근 답들 — 이 방문자의 지금 질문 시도가 없으면 정답을 내주지 않는다(명세 18.2 · 19).
+     * 답은 최근 것만 읽으므로 지금 질문에 답한 적이 있는지는 본문 없는 모든 시도로 본다 — 질문이 되돌아오면 지금 질문의 답이 더 오래된 쪽에 있을 수 있다
+     */
     fun revisit(requestId: String, presentedToken: String?, topicValue: String?, numberValue: String?): QuizOutcome<Revisit> {
         val action = "revisit"
         val topic = topicValue?.takeIf(::isTopicPath) ?: return rejected(requestId, action, QuizRejection.INVALID_REQUEST, "topic")
@@ -487,10 +490,15 @@ class QuizService(
             VisitorRead.StorageUnavailable -> return QuizOutcome.Rejected(QuizRejection.STORAGE_UNAVAILABLE)
         }
         if (attempts.isEmpty()) return QuizOutcome.Rejected(QuizRejection.NOT_ANSWERED)
+        val answeredCurrent = when (val read = progress.attemptsOfTopic(requestId, presentedToken, topic)) {
+            is VisitorRead.Read -> read.value.any { isCurrentAttempt(question, it.questionNumber, it.questionHash) }
+            VisitorRead.NoVisitor -> return QuizOutcome.Rejected(QuizRejection.NOT_ANSWERED)
+            VisitorRead.StorageUnavailable -> return QuizOutcome.Rejected(QuizRejection.STORAGE_UNAVAILABLE)
+        }
         // 두 목록의 시도 번호를 모아 한 번의 조회로 의견을 붙인다 — 이 방문자의 시도 번호만 넘긴다
         val opinions = progress.opinionsOf(requestId, attempts.map { it.attemptId }) ?: return QuizOutcome.Rejected(QuizRejection.STORAGE_UNAVAILABLE)
         val (current, outdated) = attempts.partition { it.questionHash == question.hash }
-        val correctAnswer = if (current.isNotEmpty()) split.answerOf(number) else null
+        val correctAnswer = if (answeredCurrent) split.answerOf(number) else null
         requestLog.log(requestId, "quiz revisit topic=$topic question=$number attempts=${current.size} outdated=${outdated.size} opinions=${opinions.size}")
         return QuizOutcome.Done(Revisit(topic, number, correctAnswer, current, outdated, opinions))
     }

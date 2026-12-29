@@ -245,7 +245,7 @@ class FakeProgressRecords : ProgressRecords {
     override fun attemptsOfQuestion(visitorId: Long, topicPath: String, questionNumber: Int): List<StoredAttempt> {
         call("attemptsOfQuestion")
         questionReads += Triple(visitorId, topicPath, questionNumber)
-        return visibleOf(visitorId).filter { it.topicPath == topicPath && it.questionNumber == questionNumber }.sortedBy { it.submittedAt }
+        return visibleOf(visitorId).filter { it.topicPath == topicPath && it.questionNumber == questionNumber }.sortedBy { it.submittedAt }.takeLast(QUESTION_ANSWERS)
     }
 
     /** 고른 시도 읽기가 받은 시도 번호들 — 진행 조각이 본문을 몇 개 읽는지 본다 */
