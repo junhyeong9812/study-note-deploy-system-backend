@@ -74,7 +74,9 @@ class FakeProgressRecords : ProgressRecords {
 
     override fun findSessionVisitor(tokenHash: String, now: Instant): SessionVisitor? {
         call("findSessionVisitor")
-        return sessions[tokenHash]?.takeIf { it.expiresAt.isAfter(now) }?.let { session -> session.copy(status = accounts[session.githubId]?.status ?: session.status) }
+        return sessions[tokenHash]?.takeIf { it.expiresAt.isAfter(now) }?.let { session ->
+            session.copy(status = accounts[session.githubId]?.status ?: session.status, visitor = visitorsByHash["account:${session.accountId}"] ?: session.visitor)
+        }
     }
 
     override fun extendSession(tokenHash: String, expiresAt: Instant, onlyIfBefore: Instant): Int {

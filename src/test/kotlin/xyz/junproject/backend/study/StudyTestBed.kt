@@ -13,6 +13,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders
 import tools.jackson.databind.json.JsonMapper
 import xyz.junproject.backend.content.domain.DocumentSection
 import xyz.junproject.backend.content.domain.DocumentSections
+import xyz.junproject.backend.progress.AccountLoginSupport
 import xyz.junproject.backend.progress.LogCapture
 import xyz.junproject.backend.progress.domain.VisitorToken
 import xyz.junproject.backend.progress.usecase.FakeProgressRecords
@@ -221,7 +222,7 @@ class StudyTestBed(
     val issuedTokens: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
     private val tokenCounter = java.util.concurrent.atomic.AtomicInteger()
 
-    val progress = StudyProgressService(records, clock, logs.requestLog, issueToken = {
+    val progress = StudyProgressService(records, clock, logs.requestLog, accountSessions = AccountLoginSupport.SESSIONS, issueToken = {
         ("T".repeat(37) + "%06d".format(tokenCounter.incrementAndGet())).also { issuedTokens += it }
     })
     val newVisitorLimit = NewVisitorLimit(clock, newVisitorsPerMinute)
@@ -304,6 +305,9 @@ class StudyTestBed(
         if (records is FakeProgressRecords) records.calls.clear()
         return Cookie(VISITOR_COOKIE, token)
     }
+
+    /** [cookie] 의 익명 방문자가 로그인한 것 — 기록이 그대로 계정의 것이 된다. [owner] 가 거짓이면 승인된 가입자 */
+    fun loggedIn(cookie: Cookie, owner: Boolean = true): Cookie = AccountLoginSupport.logIn(records, cookie, clock.instant(), owner)
 
     /** 그 절(차례)을 HTTP 로 예측하고 대조한다 — 대조는 같았다(SAME) · 둘 다 200 이어야 한다 */
     fun predictAndContrast(order: Int, cookie: Cookie, topic: String = StudyFixture.TOPIC) {

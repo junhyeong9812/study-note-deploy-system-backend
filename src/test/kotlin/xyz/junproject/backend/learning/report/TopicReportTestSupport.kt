@@ -11,6 +11,7 @@ import org.springframework.test.web.servlet.request.MockMvcRequestBuilders
 import tools.jackson.databind.json.JsonMapper
 import xyz.junproject.backend.content.domain.DocumentSections
 import xyz.junproject.backend.content.usecase.TreeService
+import xyz.junproject.backend.progress.AccountLoginSupport
 import xyz.junproject.backend.progress.LogCapture
 import xyz.junproject.backend.progress.domain.Grade
 import xyz.junproject.backend.progress.domain.VisitorToken
@@ -197,7 +198,7 @@ class ReportWorld(start: Instant = NOW) {
     val grader = FakeGrader()
     val gradingQuota = FakeGradingQuota()
     val gradingClaim = FakeGradingClaim()
-    val progress by lazy { StudyProgressService(records, clock, logs.requestLog) }
+    val progress by lazy { StudyProgressService(records, clock, logs.requestLog, accountSessions = AccountLoginSupport.SESSIONS) }
     private val tokenCounter = AtomicInteger()
 
     /** 문맥이 만든 단계 학습 서비스 — 보고 계산을 바꾸는 시험(T-I3c ①)이 쓴다 */
@@ -216,12 +217,18 @@ class ReportWorld(start: Instant = NOW) {
         records.afterFoldedRead = null
         records.beforeTopicRead = null
         records.afterTopicRead = null
-        fake.visitorsByHash.values.map { it.id }.forEach { fake.deleteVisitor(it) }
+        fake.visitorsByHash.values.map { it.id }.forEach(::deleteRecordsOf)
         fake.calls.clear()
         notes.failingPaths.clear()
         notes.failingAt.clear()
         notes.currentHeadFails = false
         clock.instant = start
+    }
+
+    /** "내 기록 지우기"가 하는 것 — 로그인한 사람이면 계정의 기록과 세션을, 아니면 방문자를 지운다 */
+    fun deleteRecordsOf(visitorId: Long) {
+        val hash = fake.visitorsByHash.entries.first { it.value.id == visitorId }.key
+        if (hash.startsWith("account:")) fake.deleteAccountRecords(hash.removePrefix("account:").toLong()) else fake.deleteVisitor(visitorId)
     }
 
     /** 새 판 [sha] 에 [files] 를 둔다(작업 트리 · 판별 글 · 지금 판) 그리고 트리를 그 판으로 다시 만든다 */
@@ -248,6 +255,9 @@ class ReportWorld(start: Instant = NOW) {
         val visitor = fake.createVisitor(VisitorToken.hash(token), today(), clock.instant())
         return Cookie(VISITOR_COOKIE, token) to visitor
     }
+
+    /** [cookie] 의 익명 방문자가 로그인한 것 — 기록이 그대로 계정의 것이 된다. [owner] 가 거짓이면 승인된 가입자 */
+    fun loggedIn(cookie: Cookie, owner: Boolean = true): Cookie = AccountLoginSupport.logIn(fake, cookie, clock.instant(), owner)
 
     /** 방문자 표지(설계 6절 — 토큰 해시의 앞 6자) */
     fun visitorLabelOf(cookie: Cookie): String = VisitorToken.hash(cookie.value).take(StudyProgressService.VISITOR_LABEL_CHARS)

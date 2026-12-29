@@ -7,6 +7,9 @@ import org.junit.jupiter.api.Test
 import org.springframework.mock.web.MockHttpServletResponse
 import xyz.junproject.backend.chat.usecase.EscalateRefusal
 import xyz.junproject.backend.chat.usecase.EscalateResult
+import xyz.junproject.backend.progress.usecase.ElementCheckSource
+import xyz.junproject.backend.progress.usecase.SessionAccount
+import xyz.junproject.backend.progress.usecase.StudyElementCheck
 import xyz.junproject.backend.study.RetrieveFixture
 import xyz.junproject.backend.study.RetrieveFixture.ALPHA
 import xyz.junproject.backend.study.StudyFixture
@@ -17,6 +20,7 @@ import xyz.junproject.backend.study.installRetrieve
 import xyz.junproject.backend.study.questionOf
 import xyz.junproject.backend.study.retrieveTopic
 import xyz.junproject.backend.study.suggest
+import xyz.junproject.backend.study.usecase.QuotaUse
 import xyz.junproject.backend.study.visitorAtAlphaQuiz
 import java.util.UUID
 import java.util.concurrent.Callable
@@ -26,13 +30,13 @@ import java.util.concurrent.TimeUnit
 
 /**
  * 채점 제안 `POST /api/study/suggestions {attempt_id}` — 명세 "조각 3b 의 계약" backend 2 · 4 와 "고침 1"의 5 · 11 · 12 · 13 · 18.
- * - CONFIRM 에서만 · 시도마다 Claude 를 한 번(실패도 저장 — 다시 부르면 저장된 결과 `manual: true` · 자리가 찬 `busy` 만 저장하지 않는다) · 진행 중이면 409 `in_progress` ·
+ * - CONFIRM 에서만 · 시도마다 Claude 를 한 번(실패도 저장 — 다시 부르면 저장된 결과 `manual: true` · 자리가 찬 `busy` 와 한도에 걸린 것은 저장하지 않는다) · 진행 중이면 409 `in_progress` ·
  *   확정 뒤에 도착한 제안은 저장하되 응답 · 화면에 쓰지 않는다 · 제안만으로는 채점하지 않는다.
  * - Claude 의 출력 꼴(측정 판 B): 요소마다 한 줄 `<번호>. 있음 | "<구절>"` 또는 `<번호>. 없음 | -`.
  * - 근거 구절: 학습자 답의 원문과 유니코드 공백을 모두 지우고 NFC 로 맞춘 부분 문자열(대소문자 구별) · 공백을 뺀 2 ~ 40 코드 포인트 ·
  *   아니면 그 요소는 제안하지 않는다(present · quote 모두 null) · 요소 수가 다르거나 줄의 꼴이 틀리면 전체가 manual.
  * - 재료: 질문 · 요소(번호) · 학습자 답(표지 안 · 무력화) — 정리 글 · 정답 글 · 예측을 싣지 않는다.
- * - 한도: 방문자 하루 60(가짜 [xyz.junproject.backend.study.FakeGradingQuota] — 닫히면 Claude 를 부르지 않고 429 · manual).
+ * - 로그인한 사람만(403 `login_required` · manual) · 하루 한도(가짜 [xyz.junproject.backend.study.FakeGradingQuota] — 닫히면 Claude 를 부르지 않고 429 · manual).
  * 실패 응답의 꼴: 429(한도 · busy · 러너 한도) 또는 503(시간 초과 · 못 씀 · 거절 · 꼴 실패)과 `error.code` · `error.manual: true`.
  */
 class StudySuggestionTest {
@@ -42,7 +46,7 @@ class StudySuggestionTest {
     fun close() = bed.close()
 
     private fun answered(answer: String = RetrieveFixture.ANSWER_TEXT): Pair<Cookie, UUID> {
-        val cookie = bed.visitorAtAlphaQuiz()
+        val cookie = bed.loggedIn(bed.visitorAtAlphaQuiz())
         val attemptId = UUID.randomUUID()
         assertEquals(200, bed.answer("Q1", cookie, answer = answer, attemptId = attemptId).status, "준비: 답이 저장되지 않았다")
         return cookie to attemptId
@@ -87,7 +91,7 @@ class StudySuggestionTest {
 
     @Test
     fun `Claude 가 실패하면 manual 이고 실패도 저장되어 다시 불러도 Claude 를 부르지 않는다`() {
-        listOf(EscalateRefusal.LIMIT_REACHED to 429, EscalateRefusal.DISABLED to 503, EscalateRefusal.TIMEOUT to 503, EscalateRefusal.UNAVAILABLE to 503,
+        listOf(EscalateRefusal.DISABLED to 503, EscalateRefusal.TIMEOUT to 503, EscalateRefusal.UNAVAILABLE to 503,
             EscalateRefusal.REJECTED to 503)
             .forEach { (refusal, status) ->
                 val (cookie, attemptId) = answered()
@@ -107,12 +111,19 @@ class StudySuggestionTest {
     }
 
     @Test
-    fun `Claude 의 자리가 차 busy 면 표지 줄 없는 429 manual 이고 다시 부르면 Claude 를 다시 불러 제안을 받는다`() {
+    fun `실행 자리가 부르지 않고 거절하면 표지 줄 없는 429 manual 이고 센 수를 돌려주며 다시 부르면 제안을 받는다`() =
+        listOf(EscalateRefusal.BUSY to "busy", EscalateRefusal.LIMIT_REACHED to "limit_reached").forEach { (refusal, code) -> refusedThenSuggested(refusal, code) }
+
+    private fun refusedThenSuggested(refusal: EscalateRefusal, code: String) {
         val (cookie, attemptId) = answered()
-        bed.grader.answer = { EscalateResult.Refused(EscalateRefusal.BUSY) }
+        bed.grader.calls.set(0)
+        bed.gradingQuota.givenBack.set(0)
+        bed.gradingClaim.released.clear()
+        bed.grader.answer = { EscalateResult.Refused(refusal) }
         val busy = bed.suggest(attemptId, cookie)
         assertEquals(429, busy.status, bed.text(busy))
-        assertEquals("busy", bed.errorCode(busy))
+        assertEquals(code, bed.errorCode(busy))
+        assertEquals(1, bed.gradingQuota.givenBack.get(), "($code) 센 수를 돌려주지 않았다")
         assertEquals(true, errorManual(busy))
         assertFalse(bed.questionOf(bed.data(bed.retrieveTopic(cookie)), ALPHA.order, "Q1").containsKey("suggestion"), "busy 가 실패로 저장되었다(표지 줄)")
         assertEquals(listOf(attemptId), bed.gradingClaim.released, "busy 뒤 점유를 풀지 않았다")
@@ -122,6 +133,7 @@ class StudySuggestionTest {
         assertEquals(200, again.status, "자리가 난 뒤 다시 부르지 못했다: ${bed.text(again)}")
         assertEquals(listOf(true to "둘로 나눠 지키고", false to null, false to null), suggested(again))
         assertEquals(2, bed.grader.calls.get())
+        assertEquals(1, bed.gradingQuota.givenBack.get(), "부른 것까지 돌려주었다")
     }
 
     @Test
@@ -161,14 +173,57 @@ class StudySuggestionTest {
     }
 
     @Test
-    fun `방문자의 제안 한도가 닫히면 Claude 를 부르지 않고 429 manual 이다`() {
-        val (cookie, attemptId) = answered()
-        bed.gradingQuota.allow = false
-        val limited = bed.suggest(attemptId, cookie)
-        assertEquals(429, limited.status, bed.text(limited))
-        assertEquals(true, errorManual(limited))
-        assertEquals(0, bed.grader.calls.get(), "한도가 닫혔는데 Claude 를 불렀다")
-        assertEquals(1, bed.gradingQuota.asked.size, "한도를 방문자로 묻지 않았다")
+    fun `한도에 걸리면 Claude 를 부르지 않고 표지 줄 없는 429 manual 이며 한도가 풀리면 다시 청해 제안을 받는다`() {
+        mapOf(QuotaUse.PersonLimit to "daily_limit", QuotaUse.EveryoneLimit to "daily_limit_all").forEach { (closed, code) ->
+            val (cookie, attemptId) = answered()
+            bed.grader.calls.set(0)
+            bed.gradingQuota.answer = closed
+            val limited = bed.suggest(attemptId, cookie)
+            assertEquals(429, limited.status, bed.text(limited))
+            assertEquals(code, bed.errorCode(limited))
+            assertEquals(true, errorManual(limited))
+            assertEquals(0, bed.grader.calls.get(), "한도가 닫혔는데 Claude 를 불렀다")
+            assertEquals(0, bed.gradingQuota.givenBack.get(), "쓰지 못한 것을 돌려주었다")
+            assertFalse(bed.questionOf(bed.data(bed.retrieveTopic(cookie)), ALPHA.order, "Q1").containsKey("suggestion"), "($code) 한도가 실패로 저장되었다")
+
+            bed.gradingQuota.answer = QuotaUse.Granted()
+            claudeSays("1. 있음 | \"둘로 나눠 지키고\"", "2. 없음 | -", "3. 없음 | -")
+            assertEquals(listOf(true, false, false), suggested(bed.suggest(attemptId, cookie)).map { it.first }, "($code) 한도가 풀렸는데 제안을 받지 못했다")
+        }
+    }
+
+    // ── 로그인한 사람만 ───────────────────────────────────
+
+    @Test
+    fun `로그인하지 않았으면 403 login_required manual 이고 점유도 한도도 Claude 도 표지 줄도 쓰지 않으며 스스로 확정할 수 있다`() {
+        val cookie = bed.visitorAtAlphaQuiz()
+        val attemptId = UUID.randomUUID()
+        assertEquals(200, bed.answer("Q1", cookie, attemptId = attemptId).status, "준비")
+        val refused = bed.suggest(attemptId, cookie)
+        assertEquals(403, refused.status, bed.text(refused))
+        assertEquals("login_required", bed.errorCode(refused))
+        assertEquals(true, errorManual(refused))
+        assertEquals(listOf(0, 0, 0), listOf(bed.grader.calls.get(), bed.gradingQuota.asked.size, bed.gradingClaim.asked.size))
+        assertFalse(bed.questionOf(bed.data(bed.retrieveTopic(cookie)), ALPHA.order, "Q1").containsKey("suggestion"), "표지 줄을 남겼다")
+
+        // 로그인하면 같은 시도에 제안을 받고, 가입자로 센다
+        claudeSays("1. 없음 | -", "2. 없음 | -", "3. 없음 | -")
+        val member = bed.loggedIn(cookie, owner = false)
+        assertEquals(200, bed.suggest(attemptId, member).status)
+        assertEquals(listOf(false), bed.gradingQuota.asked.map { it.owner })
+        assertEquals(200, bed.confirm(attemptId, listOf(true, true, true), member).status)
+    }
+
+    @Test
+    fun `로그인하지 않아도 저장된 제안은 돌려주고 확정 중이 아니라는 거절이 로그인보다 앞선다`() {
+        val cookie = bed.visitorAtAlphaQuiz()
+        val attemptId = UUID.randomUUID()
+        bed.answer("Q1", cookie, attemptId = attemptId)
+        bed.fake.studyChecks += (1..3).map { StudyElementCheck(attemptId, ElementCheckSource.CLAUDE, it, false, null, bed.clock.instant()) }
+        assertEquals(listOf(false, false, false), suggested(bed.suggest(attemptId, cookie)).map { it.first })
+        bed.confirm(attemptId, listOf(true, true, true), cookie)
+        assertEquals("not_current", bed.errorCode(bed.suggest(attemptId, cookie)))
+        assertEquals("not_current", bed.errorCode(bed.suggest(UUID.randomUUID(), cookie)))
     }
 
     // ── 근거 구절의 검사(고침 1 의 13) ───────────────────
@@ -255,7 +310,7 @@ class StudySuggestionTest {
         assertEquals(409, bed.suggest(attemptId, cookie).status)
         assertEquals(409, bed.suggest(UUID.randomUUID(), cookie).status)
         assertEquals(0, bed.grader.calls.get())
-        assertEquals(emptyList<Long>(), bed.gradingQuota.asked, "CONFIRM 이 아닌데 방문자 한도를 썼다")
+        assertEquals(emptyList<SessionAccount>(), bed.gradingQuota.asked, "CONFIRM 이 아닌데 방문자 한도를 썼다")
     }
 
     @Test
@@ -264,7 +319,7 @@ class StudySuggestionTest {
         bed.grader.available = false
         val response = bed.suggest(attemptId, cookie)
         assertEquals(true, manualOf(response), "러너가 없는데 manual 이 아니다: ${bed.text(response)}")
-        assertEquals(emptyList<Long>(), bed.gradingQuota.asked, "러너가 없는데 방문자 한도를 썼다")
+        assertEquals(emptyList<SessionAccount>(), bed.gradingQuota.asked, "러너가 없는데 방문자 한도를 썼다")
         assertEquals(0, bed.grader.calls.get())
     }
 
@@ -278,20 +333,6 @@ class StudySuggestionTest {
         assertEquals("in_progress", bed.errorCode(response))
         assertEquals(0, bed.grader.calls.get(), "다른 인스턴스가 쥐고 있는데 Claude 를 불렀다")
         assertEquals(listOf(attemptId), bed.gradingClaim.asked, "점유를 그 시도로 묻지 않았다")
-    }
-
-    @Test
-    fun `방문자 한도에 걸린 것도 실패로 저장되어 다음 날 한도가 풀려도 manual 이고 Claude 를 부르지 않는다`() {
-        val (cookie, attemptId) = answered()
-        bed.gradingQuota.allow = false
-        assertEquals(429, bed.suggest(attemptId, cookie).status, "준비")
-        bed.gradingQuota.allow = true
-        bed.clock.advance(java.time.Duration.ofDays(1))
-        val nextDay = bed.suggest(attemptId, cookie)
-        assertEquals(200, nextDay.status, "저장된 한도 실패를 다시 부를 때: ${bed.text(nextDay)}")
-        assertEquals(true, suggestionOf(nextDay)["manual"])
-        assertEquals(true, suggestionOf(bed.retrieveTopic(cookie))["manual"])
-        assertEquals(0, bed.grader.calls.get(), "한도에 걸린 시도에 다음 날 Claude 를 불렀다")
     }
 
     @Test
@@ -353,7 +394,7 @@ class StudySuggestionTest {
         try {
             val first = executor.submit(Callable { bed.suggest(attemptId, cookie) })
             assertTrue(bed.grader.entered.await(10, TimeUnit.SECONDS), "준비: 첫 탭이 Claude 에 닿지 않았다")
-            bed.gradingQuota.allow = false                       // 첫 탭이 그날의 마지막 한도를 썼다
+            bed.gradingQuota.answer = QuotaUse.PersonLimit      // 첫 탭이 그날의 마지막 한도를 썼다
             val second = bed.suggest(attemptId, cookie)
             assertNotEquals(200, second.status, "준비: 둘째 탭이 제안을 받았다: ${bed.text(second)}")
             bed.grader.release()
@@ -382,7 +423,7 @@ class StudySuggestionTest {
         val response = try { bed.suggest(attemptId, cookie) } finally { other.shutdownNow() }
         assertFalse(bed.text(response).contains("\"present\""), "확정된 시도에 제안이 실렸다: ${bed.text(response)}")
         assertEquals(0, bed.grader.calls.get(), "점유 뒤 확정된 시도에 Claude 를 불렀다")
-        assertEquals(emptyList<Long>(), bed.gradingQuota.asked, "점유 뒤 확정된 시도에 방문자 한도를 썼다")
+        assertEquals(emptyList<SessionAccount>(), bed.gradingQuota.asked, "점유 뒤 확정된 시도에 방문자 한도를 썼다")
         assertEquals("PARTIAL", bed.questionOf(bed.data(bed.retrieveTopic(cookie)), ALPHA.order, "Q1")["grade"])
     }
 
@@ -390,7 +431,7 @@ class StudySuggestionTest {
     fun `방문자 한도의 장애는 한도 초과가 아니라 표지 줄 없는 503 unavailable 이고 풀리면 다시 부를 수 있다`() {
         val (cookie, attemptId) = answered()
         claudeSays("1. 있음 | \"둘로 나눠 지키고\"", "2. 없음 | -", "3. 없음 | -")
-        bed.gradingQuota.outage = true
+        bed.gradingQuota.answer = QuotaUse.Unavailable
         val failed = bed.suggest(attemptId, cookie)
         assertEquals(503, failed.status, bed.text(failed))
         assertEquals("unavailable", bed.errorCode(failed))
@@ -399,7 +440,7 @@ class StudySuggestionTest {
         assertFalse(bed.questionOf(bed.data(bed.retrieveTopic(cookie)), ALPHA.order, "Q1").containsKey("suggestion"), "장애가 실패로 저장되었다(표지 줄)")
         assertEquals(listOf(attemptId), bed.gradingClaim.released, "한도 장애 뒤 점유를 풀지 않았다")
 
-        bed.gradingQuota.outage = false
+        bed.gradingQuota.answer = QuotaUse.Granted()
         val again = bed.suggest(attemptId, cookie)
         assertEquals(200, again.status, "장애가 풀린 뒤 다시 부르지 못했다: ${bed.text(again)}")
         assertEquals(listOf(true to "둘로 나눠 지키고", false to null, false to null), suggested(again))
@@ -416,7 +457,7 @@ class StudySuggestionTest {
         assertEquals("unavailable", bed.errorCode(failed))
         assertEquals(true, errorManual(failed))
         assertEquals(0, bed.grader.calls.get())
-        assertEquals(emptyList<Long>(), bed.gradingQuota.asked, "점유를 못 쥐었는데 방문자 한도를 썼다")
+        assertEquals(emptyList<SessionAccount>(), bed.gradingQuota.asked, "점유를 못 쥐었는데 방문자 한도를 썼다")
         assertFalse(bed.questionOf(bed.data(bed.retrieveTopic(cookie)), ALPHA.order, "Q1").containsKey("suggestion"), "장애가 실패로 저장되었다(표지 줄)")
 
         bed.gradingClaim.outage = false
@@ -438,13 +479,13 @@ class StudySuggestionTest {
     fun `점유는 주인만 푼다 - 기한이 지나 다른 요청이 쥔 점유는 일찍 끝난 요청의 풀기로 지워지지 않는다`() {
         val (cookie, attemptId) = answered()
         claudeSays("1. 없음 | -", "2. 없음 | -", "3. 없음 | -")
-        bed.gradingQuota.outage = true                               // 점유 뒤 일찍 끝나는 길(한도 장애 — 점유를 푼다)
+        bed.gradingQuota.answer = QuotaUse.Unavailable                               // 점유 뒤 일찍 끝나는 길(한도 장애 — 점유를 푼다)
         bed.gradingClaim.afterClaim = { claimed -> bed.gradingClaim.afterClaim = {}; bed.gradingClaim.takenOverElsewhere(claimed) }
         assertEquals(503, bed.suggest(attemptId, cookie).status, "준비: 한도 장애")
         assertEquals(listOf(attemptId), bed.gradingClaim.released, "준비: 일찍 끝난 요청이 풀기를 부르지 않았다")
         assertEquals("OTHER-INSTANCE-TOKEN", bed.gradingClaim.holders[attemptId], "다른 요청의 점유를 풀기로 지웠다(값이 같을 때만 지워야 한다)")
 
-        bed.gradingQuota.outage = false
+        bed.gradingQuota.answer = QuotaUse.Granted()
         val again = bed.suggest(attemptId, cookie)
         assertEquals(409, again.status, "다른 요청이 쥔 시도를 다시 쥐었다: ${bed.text(again)}")
         assertEquals("in_progress", bed.errorCode(again))
@@ -464,24 +505,6 @@ class StudySuggestionTest {
         val again = bed.suggest(attemptId, cookie)
         assertEquals(200, again.status, "점유가 남아 바로 다시 부르지 못했다: ${bed.text(again)}")
         assertEquals(listOf(true to "둘로 나눠 지키고", false to null, false to null), suggested(again))
-        assertEquals(1, bed.grader.calls.get())
-    }
-
-    @Test
-    fun `한도 거절 뒤 표지 줄을 남기지 못하면 점유를 풀어 바로 다시 부를 수 있다`() {
-        val (cookie, attemptId) = answered()
-        claudeSays("1. 있음 | \"둘로 나눠 지키고\"", "2. 없음 | -", "3. 없음 | -")
-        bed.gradingQuota.allow = false
-        bed.gradingQuota.onUse = { bed.gradingQuota.onUse = {}; bed.fake.failingAll = true }     // 한도 뒤 표지 줄의 쓰기가 실패한다
-        val failed = try { bed.suggest(attemptId, cookie) } finally { bed.fake.failingAll = false }
-        assertNotEquals(200, failed.status, "준비: 표지 줄의 쓰기 실패가 실패가 아니다: ${bed.text(failed)}")
-        assertEquals(1, bed.gradingQuota.asked.size, "준비: 한도를 묻지 않았다")
-        assertEquals(listOf(attemptId), bed.gradingClaim.released, "표지 줄을 남기지 못했는데 점유를 풀지 않았다")
-
-        bed.gradingQuota.allow = true
-        val again = bed.suggest(attemptId, cookie)
-        assertEquals(200, again.status, "점유가 남아 바로 다시 부르지 못했다: ${bed.text(again)}")
-        assertEquals(listOf(true to "둘로 나눠 지키고", false to null, false to null), suggested(again), "남기지 못한 한도 실패가 저장된 것으로 보인다")
         assertEquals(1, bed.grader.calls.get())
     }
 

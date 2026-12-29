@@ -13,8 +13,8 @@ import java.time.Instant
 import java.time.Period
 import java.util.UUID
 
-/** 로그인한 요청의 계정 — [githubLogin] 은 표시용(없으면 null) */
-data class SessionAccount(val accountId: Long, val githubLogin: String?)
+/** 로그인한 요청의 계정 — [githubLogin] 은 표시용(없으면 null) · [owner] 는 주인(설정의 허용 목록에 있는 계정) */
+data class SessionAccount(val accountId: Long, val githubLogin: String?, val owner: Boolean = false)
 
 /** 지금 듣는 계정 세션의 범위 — [allowedGithubIds] = 설정의 허용 목록(GitHub 숫자 id). 비면 로그인 기능이 꺼진 것이라 세션 표를 보지 않는다 */
 data class AccountSessions(val allowedGithubIds: Set<Long>) {
@@ -238,7 +238,7 @@ class StudyProgressService(
                 logStorageFailure(requestId, "extend session", error)
             }
         }
-        return VisitorLookup.Found(session.visitor, SessionAccount(session.accountId, session.githubLogin))
+        return VisitorLookup.Found(session.visitor, SessionAccount(session.accountId, session.githubLogin, accountSessions.allowedByConfiguration(session.githubId)))
     }
 
     /**

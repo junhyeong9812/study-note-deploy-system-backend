@@ -94,13 +94,15 @@ class TopicReportPathCompletedTest {
     @Test
     fun `T-I7e 채점 · 학습 경로 조회 · 제안 · 읽음 표시는 보고를 만들지 않는다 — 학습 콘텐츠가 없는 주제를 위키로 끝낸 직후에도 보고는 조회 때 생긴다`() {
         // 고장 내기: 채점 경로(QuizService.grade)나 학습 경로 조회에 채우기를 붙이면 조회 전에 study report saved 가 찍히고 created_at 이 조회 시각이 아니어서 빨강
-        val (cookie, _) = world.knownVisitor()
+        val cookie = world.loggedIn(world.knownVisitor().first)
         val mark = world.logMark()
         // 단계 학습의 제안(채점 제안의 저장 — 가짜 Claude) — 위키 채점보다 먼저(밀린 복습이 새 절의 예측을 잠근다)
         client.predictAndContrast(RetrieveFixture.TOPIC, RetrieveFixture.ALPHA.order, cookie)
         val studyAttempt = UUID.randomUUID()
         client.ok(client.answer(RetrieveFixture.TOPIC, "Q1", cookie, studyAttempt), "Q1 의 답")
+        val suggestionsBefore = world.grader.calls.get()
         client.suggest(studyAttempt, cookie)
+        assertEquals(suggestionsBefore + 1, world.grader.calls.get(), "준비: 채점 제안이 Claude 를 부르지 않았다")
         listOf(1, 2).forEach { number ->
             val attemptId = UUID.randomUUID()
             client.ok(client.quizAnswer(PLAIN, number, cookie, attemptId), "위키 답 $number")

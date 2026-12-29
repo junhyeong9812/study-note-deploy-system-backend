@@ -475,7 +475,7 @@ class TopicReportStudyDoneTest {
         assertEquals(1, client.studyDone(cookie).size, "준비")
         assertEquals(before, world.grader.calls.get(), "보고를 만드는 동안 모델을 불렀다")
         // 그린 위장 막기: 이 문맥의 StudyService 가 실제로 그 가짜를 쓰는지 — 채점 제안은 부른다
-        val (other, _) = world.knownVisitor()
+        val other = world.loggedIn(world.knownVisitor().first)
         client.predictAndContrast(topic, ALPHA.order, other)
         val attemptId = UUID.randomUUID()
         client.ok(client.answer(topic, "Q1", other, attemptId), "준비: Q1 의 답")

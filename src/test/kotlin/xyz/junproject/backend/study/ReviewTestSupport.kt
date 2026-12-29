@@ -100,7 +100,10 @@ object ReviewFixture {
 
 fun StudyTestBed.installReview() = install(StudyFixture.allFiles() + ReviewFixture.allFiles())
 
-fun StudyTestBed.visitorIdOf(cookie: Cookie): Long = checkNotNull(records.findVisitor(VisitorToken.hash(cookie.value))) { "준비: 모르는 방문자" }.id
+fun StudyTestBed.visitorIdOf(cookie: Cookie): Long {
+    val hash = VisitorToken.hash(cookie.value)
+    return checkNotNull(records.findVisitor(hash) ?: records.findSessionVisitor(hash, clock.instant())?.visitor) { "준비: 모르는 방문자" }.id
+}
 
 /**
  * 위키 퀴즈의 시도 하나를 저장소에 바로 넣는다(그때의 시각 [at] · 채점 [grade] — null 이면 채점하지 않은 시도). 시도 번호를 돌려준다.

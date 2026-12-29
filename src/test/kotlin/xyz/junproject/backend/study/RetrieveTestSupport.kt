@@ -7,10 +7,12 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.springframework.mock.web.MockHttpServletResponse
 import xyz.junproject.backend.chat.usecase.EscalatePort
 import xyz.junproject.backend.chat.usecase.EscalateResult
+import xyz.junproject.backend.progress.usecase.SessionAccount
 import xyz.junproject.backend.study.usecase.GradingAccess
 import xyz.junproject.backend.study.usecase.GradingClaim
 import xyz.junproject.backend.study.usecase.GradingClaimPort
 import xyz.junproject.backend.study.usecase.GradingQuotaPort
+import xyz.junproject.backend.study.usecase.QuotaUse
 import java.time.Instant
 import java.util.Collections
 import java.util.UUID
@@ -119,19 +121,16 @@ class FakeGrader : EscalatePort {
     }
 }
 
-/** 채점 제안의 방문자 한도 가짜 — [allow] 가 거짓이면 닫는다 · [outage] 면 장애(고침 3 의 4) · 물은 방문자를 남긴다(두 판 어느 것으로 물어도 한 번) */
+/** 채점 제안의 하루 한도 가짜 — [answer] 를 돌려준다(기본은 늘 받는다) · 물은 계정과 돌려받은 수를 남긴다 */
 class FakeGradingQuota : GradingQuotaPort {
-    @Volatile var allow = true
-    @Volatile var outage = false
-    /** 물을 때 먼저 돈다(한도 뒤의 일을 만든다 — 고침 4 의 3) */
-    @Volatile var onUse: () -> Unit = {}
-    val asked: MutableList<Long> = Collections.synchronizedList(mutableListOf())
-    override fun use(visitorId: Long): GradingAccess {
-        asked += visitorId
-        onUse()
-        return when { outage -> GradingAccess.UNAVAILABLE; allow -> GradingAccess.GRANTED; else -> GradingAccess.REFUSED }
+    @Volatile var answer: QuotaUse = QuotaUse.Granted()
+    val asked: MutableList<SessionAccount> = Collections.synchronizedList(mutableListOf())
+    val givenBack = AtomicInteger()
+    override fun use(account: SessionAccount): QuotaUse {
+        asked += account
+        return answer
     }
-    override fun tryUse(visitorId: Long): Boolean = use(visitorId) == GradingAccess.GRANTED
+    override fun giveBack(used: QuotaUse.Granted) { givenBack.incrementAndGet() }
 }
 
 /**

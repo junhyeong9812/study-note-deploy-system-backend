@@ -3,7 +3,6 @@ package xyz.junproject.backend.study.api
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.springframework.http.HttpHeaders
-import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.CookieValue
 import org.springframework.web.bind.annotation.GetMapping
@@ -44,8 +43,7 @@ class ReviewController(
     private fun respond(outcome: StudyOutcome<ReviewToday>): ResponseEntity<Map<String, Any?>> = when (outcome) {
         is StudyOutcome.Rejected -> StudyRequestBody.fail(statusOf(outcome.reason), outcome.reason.name.lowercase())
         // 채점 제안의 실패 — 학습자가 직접 확정한다(단계 학습과 같은 꼴)
-        is StudyOutcome.Manual -> ResponseEntity.status(if (outcome.tooMany) HttpStatus.TOO_MANY_REQUESTS else HttpStatus.SERVICE_UNAVAILABLE)
-            .body(mapOf("success" to false, "error" to mapOf("code" to outcome.code, "manual" to true)))
+        is StudyOutcome.Manual -> manualResponse(outcome)
         is StudyOutcome.Done -> ResponseEntity.ok(Envelope.ok(todayJson(outcome.value)))
     }
 

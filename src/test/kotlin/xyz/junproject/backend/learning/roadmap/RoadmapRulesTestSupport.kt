@@ -7,6 +7,7 @@ import tools.jackson.databind.json.JsonMapper
 import xyz.junproject.backend.learning.SwitchableTree
 import xyz.junproject.backend.learning.report.ReportFixture
 import xyz.junproject.backend.learning.report.ReportWorld
+import xyz.junproject.backend.progress.AccountLoginSupport
 import xyz.junproject.backend.progress.domain.Grade
 import xyz.junproject.backend.progress.domain.VisitorToken
 import xyz.junproject.backend.progress.usecase.AnswerSubmission
@@ -110,13 +111,20 @@ data class Learner(val cookie: Cookie, val id: Long) {
 class RoadmapBed(val helper: ReportWorld, val stored: ProgressRecords) : AutoCloseable {
     val probe = RecordsProbe(stored)
     val runner = StubRunner()
-    val progress by lazy { StudyProgressService(probe.records, helper.clock, helper.logs.requestLog) }
+    val progress by lazy { StudyProgressService(probe.records, helper.clock, helper.logs.requestLog, accountSessions = AccountLoginSupport.SESSIONS) }
     val tree by lazy { SwitchableTree(helper.notes, helper.logs.requestLog) }
 
-    fun visitor(lastVisitOn: LocalDate = helper.today()): Learner {
+    /** 로그인하지 않은 방문자 */
+    fun anonymous(lastVisitOn: LocalDate = helper.today()): Learner {
         val token = "M" + (UUID.randomUUID().toString() + UUID.randomUUID().toString()).replace("-", "").take(42)
         val created = stored.createVisitor(VisitorToken.hash(token), lastVisitOn, helper.clock.instant())
         return Learner(Cookie(ReportWorld.VISITOR_COOKIE, token), created.id)
+    }
+
+    /** 로그인한 사람 — [owner] 가 거짓이면 승인된 가입자 */
+    fun visitor(lastVisitOn: LocalDate = helper.today(), owner: Boolean = true): Learner {
+        val anonymous = anonymous(lastVisitOn)
+        return Learner(AccountLoginSupport.logIn(stored, anonymous.cookie, helper.clock.instant(), owner, lastVisitOn), anonymous.id)
     }
 
     fun attempt(learner: Learner, topic: String, number: Int, grade: Grade?, at: Instant): UUID {

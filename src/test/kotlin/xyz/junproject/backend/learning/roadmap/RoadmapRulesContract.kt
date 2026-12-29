@@ -33,6 +33,7 @@ import xyz.junproject.backend.learning.report.ReportWorld
 import xyz.junproject.backend.learning.usecase.LearningPathService
 import xyz.junproject.backend.learning.usecase.RoadmapAgentService
 import xyz.junproject.backend.learning.usecase.RoadmapPrompt
+import xyz.junproject.backend.progress.domain.AccountStatus
 import xyz.junproject.backend.progress.domain.Grade
 import xyz.junproject.backend.progress.usecase.ContrastVerdict
 import xyz.junproject.backend.progress.usecase.OpinionSource
@@ -42,9 +43,11 @@ import xyz.junproject.backend.progress.usecase.StudyContrast
 import xyz.junproject.backend.progress.usecase.StudyHint
 import xyz.junproject.backend.progress.usecase.StudyPrediction
 import xyz.junproject.backend.progress.usecase.StudyProgressService
+import xyz.junproject.backend.progress.usecase.VisitorLookup
 import xyz.junproject.backend.study.FakeGrader
 import xyz.junproject.backend.study.RetrieveFixture
-import xyz.junproject.backend.study.usecase.GradingAccess
+import xyz.junproject.backend.study.usecase.QuotaLimits
+import xyz.junproject.backend.study.usecase.QuotaUse
 import xyz.junproject.backend.study.usecase.RedisGradingQuota
 import xyz.junproject.backend.study.usecase.StudyService
 import java.time.Duration
@@ -82,6 +85,8 @@ abstract class RoadmapRulesContract {
         const val QUESTION_MARK = "QUESTION-SECRET-MARK"
         const val REPLY_MARK = "REPLY-SECRET-MARK"
         const val DAILY = 20
+        const val MEMBER_DAILY = 3
+        const val EVERY_MEMBER_DAILY = 20
 
         fun files(): Map<String, String> = ReportFixture.baseFiles() + mapOf(
             "$BROKEN/1-question.md" to "# 질문\n\n## 질문\n\n1. 하나?\n2. 둘?\n", "$BROKEN/3-answer.md" to ReportFixture.answersText(BROKEN, 1),
@@ -145,7 +150,7 @@ abstract class RoadmapRulesContract {
         assertEquals(emptySet<String>(), chatKeys(), "$what: 대화를 저장했다")
     }
 
-    protected fun learner(): Learner = bed.visitor().also { bed.complete(it, PLAIN, SEEDED) }
+    protected fun learner(owner: Boolean = true): Learner = bed.visitor(owner = owner).also { bed.complete(it, PLAIN, SEEDED) }
 
     /** 여러 갈래의 기록이 있는 방문자 — 위키의 답 · 의견 · 읽음 · 예측 · 대조 · 힌트 · 학습 답 · 연결 쓰기 */
     protected fun richLearner(lastVisitOn: LocalDate = bed.helper.today()): Learner {
@@ -198,7 +203,7 @@ abstract class RoadmapRulesContract {
         assertEquals(200, ask(learner, "다시").status)
         assertEquals(after, learningRows(), "두 번째 질문이 줄을 더했다")
         assertEquals(200, ask(visiting).status)
-        assertEquals(bed.helper.today(), bed.stored.findVisitor(visiting.tokenHash)!!.lastVisitOn, "마지막 방문일")
+        assertEquals(bed.helper.today(), bed.stored.findSessionVisitor(visiting.tokenHash, bed.helper.clock.instant())!!.visitor.lastVisitOn, "마지막 방문일")
     }
 
     // ── I2 · I3 ─────────────────────────────────────────
@@ -438,13 +443,51 @@ abstract class RoadmapRulesContract {
     }
 
     @Test
-    fun `I8 실행 자리가 거절한 물음도 횟수를 쓰고 돌려주지 않는다`() {
-        val learner = learner()
-        bed.runner.respond = { bed.runner.refused(429, "busy") }
-        repeat(DAILY) { rejected(429, "claude_busy", ask(learner), "${it + 1}") }
-        rejected(429, "daily_limit", ask(learner))
-        assertEquals(DAILY, calls())
+    fun `I48 실행 자리가 부르지 않고 거절한 물음은 횟수를 쓰지 않고 부르다 실패한 물음은 쓴다`() {
+        listOf("busy" to "claude_busy", "limit_reached" to "claude_limit").forEach { (refusal, code) ->
+            val learner = learner(owner = false)
+            bed.runner.respond = { bed.runner.refused(429, refusal) }
+            repeat(MEMBER_DAILY + 1) { rejected(429, code, ask(learner), "${it + 1}") }
+            assertTrue(counters().all { redis.opsForValue().get(it) == "0" }, "$refusal 뒤에 센 수가 남았다")
+        }
         assertEquals(emptySet<String>(), chatKeys(), "거절된 물음을 저장했다")
+        val learner = learner(owner = false)
+        bed.runner.respond = { bed.runner.refused(504, "timeout") }
+        repeat(MEMBER_DAILY) { rejected(504, "claude_timeout", ask(learner), "${it + 1}") }
+        rejected(429, "daily_limit", ask(learner))
+    }
+
+    @Test
+    fun `I47 가입자는 하루 세 번이고 가입자 모두가 스무 번을 다 써도 주인의 스무 번은 그대로다`() {
+        val owner = learner()
+        repeat(EVERY_MEMBER_DAILY / MEMBER_DAILY) {
+            val member = learner(owner = false)
+            repeat(MEMBER_DAILY) { assertEquals(200, ask(member).status) }
+            rejected(429, "daily_limit", ask(member))
+        }
+        val last = learner(owner = false)
+        repeat(EVERY_MEMBER_DAILY % MEMBER_DAILY) { assertEquals(200, ask(last).status) }
+        rejected(429, "daily_limit_all", ask(last), "제 몫이 남은 사람")
+        rejected(429, "daily_limit_all", ask(learner(owner = false)), "처음 묻는 사람")
+        assertEquals(EVERY_MEMBER_DAILY, calls())
+        repeat(DAILY) { assertEquals(200, ask(owner).status, "주인의 ${it + 1} 번째") }
+        rejected(429, "daily_limit", ask(owner))
+    }
+
+    @Test
+    fun `I46 기록이 있어도 살아 있는 세션이 아니면 401 이고 대화는 그대로 읽는다`() {
+        val anonymous = bed.anonymous().also { bed.complete(it, PLAIN, SEEDED) }
+        val expired = learner()
+        val suspended = learner(owner = false)
+        val account = bed.stored.findSessionVisitor(suspended.tokenHash, bed.helper.clock.instant())!!.accountId
+        bed.helper.clock.instant = ReportWorld.NOW.plus(StudyProgressService.SESSION_LIFETIME)
+        bed.stored.changeAccountStatus(account, AccountStatus.SUSPENDED, bed.helper.clock.instant()) { null }
+        mapOf("익명" to anonymous, "만료" to expired, "정지" to suspended).forEach { (what, visitor) ->
+            rejected(401, "login_required", ask(visitor), what)
+        }
+        rejected(422, "invalid_request", ask(anonymous, " "), "질문의 꼴이 먼저다")
+        assertEquals("loaded", client.data(messages(anonymous))["progress"])
+        assertUntouched("로그인하지 않은 사람")
     }
 
     @Test
@@ -457,13 +500,13 @@ abstract class RoadmapRulesContract {
     }
 
     @Test
-    fun `I8 I9 아는 방문자가 아니면 409 이고 방문자도 횟수도 대화도 생기지 않는다`() {
+    fun `I46 I9 아는 방문자가 아니면 401 이고 방문자도 횟수도 대화도 생기지 않는다`() {
         val before = learningRows()
         val unknown = Learner(Cookie("study_visitor", "U".repeat(43)), 0)
         listOf(null, unknown, Learner(Cookie("study_visitor", "꼴이 틀림".hashCode().toString()), 0)).forEach { visitor ->
             listOf(session, null).forEach { sessionValue ->
                 val asked = ask(visitor, sessionValue = sessionValue)
-                rejected(409, "no_record", asked)
+                rejected(401, "login_required", asked)
                 val opened = messages(visitor, sessionValue)
                 val data = client.data(opened)
                 assertEquals(listOf<Any?>(true, "none", emptyList<Any?>()), listOf(data["available"], data["progress"], data["messages"]))
@@ -664,7 +707,7 @@ abstract class RoadmapRulesContract {
     @Test
     fun `진행이나 방문자를 읽지 못하면 503 이고 부르지도 세지도 않으며 대화는 unavailable 과 빈 목록이다`() {
         val learner = learner()
-        listOf("gradedQuestionAttemptsOf", "findVisitor").forEach { failing ->
+        listOf("gradedQuestionAttemptsOf", "findSessionVisitor").forEach { failing ->
             bed.probe.failing += failing
             rejected(503, "storage_unavailable", ask(learner), failing)
             assertUntouched(failing)
@@ -704,7 +747,7 @@ abstract class RoadmapRulesContract {
     /** 앱의 부품에 [grader] 만 갈아 끼운 입구 */
     private fun standalone(grader: FakeGrader) = MockMvcBuilders.standaloneSetup(RoadmapController(RoadmapAgentService(
         context.getBean(LearningPathService::class.java), bed.progress, context.getBean(StudyService::class.java), context.getBean(ChatService::class.java), grader,
-        RedisGradingQuota(redis, bed.helper.clock, DAILY, "study-roadmap:"), bed.helper.clock, bed.helper.logs.requestLog), bed.helper.logs.requestLog)).build()
+        RedisGradingQuota(redis, bed.helper.clock, QuotaLimits.ROADMAP, "study-roadmap:"), bed.helper.clock, bed.helper.logs.requestLog), bed.helper.logs.requestLog)).build()
 
     // ── 다른 기능의 한도와 응답 ─────────────────────────
 
@@ -715,13 +758,14 @@ abstract class RoadmapRulesContract {
         rejected(429, "daily_limit", ask(learner))
         assertEquals(emptySet<String>(), redis.keys("study-grading:*").orEmpty() + redis.keys("claude-visitor:*").orEmpty(), "다른 기능의 계수를 올렸다")
         val grading = RedisGradingQuota(redis, bed.helper.clock)
-        assertEquals(List(60) { GradingAccess.GRANTED }, List(60) { grading.use(learner.id) }, "채점 제안의 60번이 줄었다")
-        assertEquals(GradingAccess.REFUSED, grading.use(learner.id))
+        fun accountOf(learner: Learner) = (bed.progress.identify("test", learner.cookie.value) as VisitorLookup.Found).account!!
+        assertTrue((1..60).all { grading.use(accountOf(learner)) is QuotaUse.Granted }, "채점 제안의 60번이 줄었다")
+        assertEquals(QuotaUse.PersonLimit, grading.use(accountOf(learner)))
         val chatQuota = context.getBean(VisitorQuotaPort::class.java)
         assertEquals(List(5) { VisitorQuotaResult.ALLOWED }, List(5) { chatQuota.tryUse("203.0.113.7") }, "채팅 넘김의 5번이 줄었다")
 
         val other = learner()
-        repeat(60) { grading.use(other.id) }
+        repeat(60) { grading.use(accountOf(other)) }
         assertEquals(200, ask(other).status, "채점 제안을 다 쓴 방문자의 로드맵을 막았다")
     }
 

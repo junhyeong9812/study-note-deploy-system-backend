@@ -6,6 +6,7 @@ import jakarta.servlet.http.Cookie
 import org.springframework.data.redis.core.ListOperations
 import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.data.redis.core.ValueOperations
+import org.springframework.data.redis.core.script.RedisScript
 import org.springframework.data.redis.core.types.Expiration
 import org.springframework.http.MediaType
 import org.springframework.mock.web.MockHttpServletResponse
@@ -33,6 +34,7 @@ import xyz.junproject.backend.progress.usecase.Visitor
 import xyz.junproject.backend.quiz.FakeNoteSource
 import xyz.junproject.backend.quiz.MutableClock
 import xyz.junproject.backend.shared.infra.RequestLog
+import xyz.junproject.backend.study.usecase.RedisGradingQuota
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -150,6 +152,25 @@ class InMemoryRedis {
         }
         every { template.unlink(any<String>()) } answers { note("unlink", firstArg()); remove(firstArg()) }
         every { template.hasKey(any()) } answers { note("hasKey", firstArg()); values.containsKey(firstArg<String>()) || lists.containsKey(firstArg<String>()) }
+        // 한도의 스크립트 둘만 흉내 낸다(원자성은 실제 Redis 의 엔진 테스트가 본다). opsForValue 를 고장 내면 여기도 고장이다
+        every { template.execute(any<RedisScript<Any>>(), any<List<String>>(), *anyVararg()) } answers {
+            template.opsForValue()
+            val counters = secondArg<List<String>>()
+            val given = thirdArg<Array<*>>().map { it.toString().toLong() }
+            fun countOf(key: String) = values[key]?.toLong() ?: 0L
+            when (firstArg<RedisScript<*>>()) {
+                RedisGradingQuota.USE_SCRIPT -> synchronized(lock) {
+                    val reached = counters.indices.firstOrNull { countOf(counters[it]) >= given[it] }
+                    if (reached == null) counters.forEach { key -> note("increment", key); add(key, 1); timeToLive[key] = Duration.ofSeconds(given.last()) }
+                    if (reached == null) 0L else reached + 1L
+                }
+                RedisGradingQuota.GIVE_BACK_SCRIPT -> synchronized(lock) {
+                    counters.filter { countOf(it) > 0 }.forEach { key -> note("decrement", key); add(key, -1) }
+                    0L
+                }
+                else -> throw UnsupportedOperationException("모르는 스크립트")
+            }
+        }
         every { template.expire(any(), any<Duration>()) } answers {
             val key = firstArg<String>()
             if (!lists.containsKey(key)) note("expire", key)

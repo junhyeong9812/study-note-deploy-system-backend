@@ -48,7 +48,7 @@ class ReviewTodayContractSampleTest {
 
     @Test
     fun `오늘의 복습 응답의 꼴은 저장소의 표본 JSON 과 같다`() {
-        val cookie = bed.knownVisitor()
+        val cookie = bed.loggedIn(bed.knownVisitor())
         listOf(PLAIN_TOPIC to 1, PLAIN_TOPIC to 2, STAGED_TOPIC to 1, STAGED_TOPIC to 2, STAGED_TOPIC to 3).forEach { (topic, number) ->
             bed.dueToday(cookie, topic, number)
         }

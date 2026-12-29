@@ -39,6 +39,7 @@ import xyz.junproject.backend.progress.domain.Grade
 import xyz.junproject.backend.progress.usecase.AnswerSubmission
 import xyz.junproject.backend.progress.usecase.ElementCheckSource
 import xyz.junproject.backend.progress.usecase.NewStudyAttempt
+import xyz.junproject.backend.progress.usecase.SessionAccount
 import xyz.junproject.backend.progress.usecase.StudyAttemptKind
 import xyz.junproject.backend.progress.usecase.StudyAttemptRecord
 import xyz.junproject.backend.progress.usecase.StudyConnection
@@ -101,8 +102,12 @@ enum class StudyRejection {
 sealed interface StudyOutcome<out T> {
     data class Done<T>(val value: T) : StudyOutcome<T>
     data class Rejected(val reason: StudyRejection) : StudyOutcome<Nothing>
-    /** 채점 제안의 실패(S3b) — 학습자가 직접 확정한다(`error.manual`). [tooMany] 면 429(한도 · busy) · 아니면 503. [code] 는 실패의 갈래 */
+    /** 채점 제안의 실패(S3b) — 학습자가 직접 확정한다(`error.manual`). [LOGIN_REQUIRED] 는 403 · [tooMany] 면 429(한도 · busy) · 아니면 503. [code] 는 실패의 갈래 */
     data class Manual(val code: String, val tooMany: Boolean) : StudyOutcome<Nothing>
+    companion object {
+        /** 로그인한 사람만 Claude 의 제안을 받는다 */
+        val LOGIN_REQUIRED = Manual("login_required", tooMany = false)
+    }
 }
 
 /** 채점 제안의 보일 꼴 — 실패(manual) 또는 요소마다의 제안 */
@@ -187,7 +192,7 @@ class StudyService(
     private val newVisitorLimit: NewVisitorLimit,
     /** 채점 제안을 묻는 Claude(S3b — 러너의 용도 `grading`). 껍데기: S3b 의 구현 워커가 쓴다 */
     private val grader: xyz.junproject.backend.chat.usecase.EscalatePort = UnavailableGrader,
-    /** 채점 제안의 방문자 한도(S3b 고침 1 의 12 — 방문자 · 한국 날짜 하루 60) */
+    /** 채점 제안의 하루 한도(계정 · 한국 날짜 하루 — [QuotaLimits.GRADING]) */
     private val gradingQuota: GradingQuotaPort = GradingQuotaPort.CLOSED,
     /** 채점 제안의 점유(S3b 고침 2 의 10 — 시도마다 · 인스턴스가 둘이어도 한 번) */
     private val gradingClaim: GradingClaimPort = GradingClaimPort.NONE,
@@ -711,8 +716,15 @@ class StudyService(
 
     /** 인출의 POST 는 방문자를 만들지 않는다 — 쿠키 없음 · 모르는 토큰은 409 not_current(고침 1 의 10) */
     private fun visitorOf(requestId: String, action: String, presentedToken: String?): StudyOutcome<Long> =
+        when (val found = learnerOf(requestId, action, presentedToken)) {
+            is StudyOutcome.Done -> StudyOutcome.Done(found.value.visitor.id)
+            else -> found as StudyOutcome.Rejected
+        }
+
+    /** [visitorOf] 와 같되 로그인한 계정까지 — 익명의 방문자면 계정이 null */
+    private fun learnerOf(requestId: String, action: String, presentedToken: String?): StudyOutcome<VisitorLookup.Found> =
         when (val lookup = progress.identify(requestId, presentedToken)) {
-            is VisitorLookup.Found -> StudyOutcome.Done(lookup.visitor.id)
+            is VisitorLookup.Found -> StudyOutcome.Done(lookup)
             VisitorLookup.Unknown -> rejected(requestId, action, StudyRejection.NOT_CURRENT, "unknown visitor")
             VisitorLookup.Unavailable -> rejected(requestId, action, StudyRejection.STORAGE_UNAVAILABLE, "identify")
         }
@@ -1019,19 +1031,20 @@ class StudyService(
 
     /**
      * 채점 제안(고침 1 의 11 · 13 · 고침 3 의 3 · 4) — 차례: 잠금 아래에서 계산한 상태가 그 시도의 CONFIRM 일 때만(아니면 Claude · 한도를 쓰지 않고 409) →
-     * 저장된 제안이 있으면 그것(실패였으면 manual · 부르지 않는다) → 러너가 설정되어 있을 때만(아니면 한도를 쓰지 않고 503 manual) →
+     * 저장된 제안이 있으면 그것(실패였으면 manual · 부르지 않는다) → 로그인한 계정의 요청일 때만(아니면 403 login_required manual) → 러너가 설정되어 있을 때만(아니면 한도를 쓰지 않고 503 manual) →
      * 점유(`GradingClaimPort` — 남이 쥐면 409 in_progress · 장애면 503 unavailable) → 점유 뒤 잠금 아래에서 다시(이미 확정 · 저장이면 한도 · Claude 없이) →
-     * 방문자 한도(점유를 쥔 쪽만 — 걸리면 실패로 저장하고 429 · 장애면 저장 없이 503) → Claude(잠금 없이 · 기한 60초) → 저장(자리가 찬 `busy` 는 저장 없이 429).
+     * 하루 한도(점유를 쥔 쪽만 — 걸리면 저장 없이 429 · 장애면 저장 없이 503) → Claude(잠금 없이 · 기한 60초) → 저장(자리가 찬 `busy` 와 실행 자리의 한도는 저장 없이 429).
      * 표지 줄은 요소 줄이 이미 있으면 넣지 않는다. 확정 뒤에 도착한 제안은 저장만 한다(화면의 상태가 CONFIRM 이 아니어서 싣지 않는다)
      */
     fun suggest(requestId: String, presentedToken: String?, attemptIdValue: String?): StudyOutcome<StudyTopicState> {
         val action = "suggestion"
         val attemptId = attemptIdValue?.takeIf(UUID_FORM::matches)?.let(UUID::fromString)
             ?: return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "attempt id")
-        val visitorId = when (val visitor = visitorOf(requestId, action, presentedToken)) {
-            is StudyOutcome.Done -> visitor.value
-            else -> return visitor as StudyOutcome.Rejected
+        val learner = when (val found = learnerOf(requestId, action, presentedToken)) {
+            is StudyOutcome.Done -> found.value
+            else -> return found as StudyOutcome.Rejected
         }
+        val visitorId = learner.visitor.id
         val attempt = when (val read = ownAttemptOf(requestId, action, visitorId, attemptId)) {
             is StudyOutcome.Done -> read.value
             else -> return read as StudyOutcome.Rejected
@@ -1077,12 +1090,13 @@ class StudyService(
         } catch (error: DataAccessException) {
             return storageFailed(requestId, action, error)
         }
+        val account = learner.account ?: return loginRequired(requestId, action, subject)
         val question = when (val read = versionQuestionOf(requestId, action, attempt, content)) {
             is StudyOutcome.Done -> read.value
             else -> return read as StudyOutcome.Rejected
         }
         val prompt = GradingPrompt.of(question.text, question.answerElements, attempt.answer)
-        return suggestionTail(requestId, action, subject, visitorId, attemptId, attempt.answer, question.answerElements.size, prompt,
+        return suggestionTail(requestId, action, subject, account, attemptId, attempt.answer, question.answerElements.size, prompt,
             recheck = { val (gate, records) = gateOf(); passed(gate, records) }, store = ::store, respond = ::respondWith)
     }
 
@@ -1091,12 +1105,17 @@ class StudyService(
         return StudyOutcome.Rejected(StudyRejection.STORAGE_UNAVAILABLE)
     }
 
+    private fun loginRequired(requestId: String, action: String, subject: String): StudyOutcome.Manual {
+        requestLog.log(requestId, "study $action rejected(login_required) $subject")
+        return StudyOutcome.LOGIN_REQUIRED
+    }
+
     /**
      * 채점 제안의 뒤쪽 — 학습 흐름의 제안과 복습의 제안(S4)이 함께 쓴다. 차례: 러너가 설정됨(아니면 한도를 쓰지 않고 503 manual) → 점유(남이 쥐면 409 in_progress ·
-     * 장애면 503 unavailable) → 점유 뒤 잠금 아래에서 다시([recheck] — null 이 아니면 그 결과로 끝) → 방문자 한도(걸리면 실패로 저장하고 429 · 장애면 저장 없이 503) →
-     * Claude([prompt] · 잠금 없이 · 기한 60초 · 자리가 찬 `busy` 는 저장 없이 429 — 다시 부를 수 있다) → [store](요소 줄 또는 표지 줄) → [respond]. 점유 뒤 제안 줄을 남기지 못하고 끝나는 길은 점유를 푼다(고침 4 의 3)
+     * 장애면 503 unavailable) → 점유 뒤 잠금 아래에서 다시([recheck] — null 이 아니면 그 결과로 끝) → 하루 한도(걸리면 저장 없이 429 · 장애면 저장 없이 503) →
+     * Claude([prompt] · 잠금 없이 · 기한 60초 · 실행 자리가 부르지 않고 거절하면([neverRan]) 센 수를 돌려주고 저장 없이 429 — 다시 부를 수 있다) → [store](요소 줄 또는 표지 줄) → [respond]. 점유 뒤 제안 줄을 남기지 못하고 끝나는 길은 점유를 푼다(고침 4 의 3)
      */
-    private fun <R, T> suggestionTail(requestId: String, action: String, subject: String, visitorId: Long, attemptId: UUID, learnerAnswer: String,
+    private fun <R, T> suggestionTail(requestId: String, action: String, subject: String, account: SessionAccount, attemptId: UUID, learnerAnswer: String,
                                       count: Int, prompt: String, recheck: () -> StudyOutcome<T>?, store: (List<StudyElementCheck>) -> R,
                                       respond: (R) -> StudyOutcome<T>): StudyOutcome<T> {
         if (!grader.available) {
@@ -1122,20 +1141,17 @@ class StudyService(
             releaseClaim()
             return storageFailed(requestId, action, error)
         }
-        // 방문자 한도 — 점유를 쥔 쪽만 쓴다. 걸리면 실패로 저장(manual) · 장애는 저장하지 않고 503
-        when (gradingQuota.use(visitorId)) {
-            GradingAccess.GRANTED -> Unit
-            GradingAccess.REFUSED -> {
-                requestLog.log(requestId, "study $action rejected(daily_limit) $subject", "warning")
-                try {
-                    store(marker())
-                } catch (error: DataAccessException) {
-                    releaseClaim()
-                    return storageFailed(requestId, action, error)
-                }
-                return StudyOutcome.Manual("daily_limit", tooMany = true)
-            }
-            GradingAccess.UNAVAILABLE -> {
+        // 하루 한도 — 점유를 쥔 쪽만 쓴다. 걸려도 저장하지 않는다(저장하면 그 시도는 제안을 영영 받지 못한다)
+        fun limited(code: String): StudyOutcome.Manual {
+            requestLog.log(requestId, "study $action rejected($code) $subject", "warning")
+            releaseClaim()
+            return StudyOutcome.Manual(code, tooMany = true)
+        }
+        val used = when (val use = gradingQuota.use(account)) {
+            is QuotaUse.Granted -> use
+            QuotaUse.PersonLimit -> return limited("daily_limit")
+            QuotaUse.EveryoneLimit -> return limited("daily_limit_all")
+            QuotaUse.Unavailable -> {
                 requestLog.log(requestId, "study $action rejected(unavailable) quota outage $subject", "warning")
                 releaseClaim()
                 return StudyOutcome.Manual("unavailable", tooMany = false)
@@ -1161,11 +1177,11 @@ class StudyService(
                         "unquoted=${parsed.count { it.present == null }}")
             }
             is EscalateResult.Refused -> {
-                val tooMany = result.reason == EscalateRefusal.BUSY || result.reason == EscalateRefusal.LIMIT_REACHED
-                val refused = StudyOutcome.Manual(result.reason.name.lowercase(), tooMany)
+                val refused = StudyOutcome.Manual(result.reason.name.lowercase(), tooMany = result.reason.neverRan)
                 requestLog.log(requestId, "study $action refused(${result.reason.name.lowercase()}) $subject", "warning")
-                // 실행 자리를 다른 물음이 쓰는 중 — 곧 풀린다. 저장하면 그 시도는 제안을 영영 받지 못하므로 점유만 푼다(쓴 방문자 한도는 되돌리지 않는다)
-                if (result.reason == EscalateRefusal.BUSY) {
+                // 부르지 않은 거절은 나중에 풀린다 — 센 수를 돌려주고 점유만 푼다(점유가 먼저 풀리면 다시 온 요청이 아직 돌려주지 않은 수에 걸린다)
+                if (result.reason.neverRan) {
+                    gradingQuota.giveBack(used)
                     releaseClaim()
                     return refused
                 }
@@ -1746,17 +1762,18 @@ class StudyService(
     }
 
     /**
-     * 복습의 채점 제안(elements 모드 — 조각 4 의 계약 backend 5) — 학습 흐름의 제안과 같은 차례 · 같은 점유 · 같은 방문자 한도([suggestionTail]).
+     * 복습의 채점 제안(elements 모드 — 조각 4 의 계약 backend 5) — 학습 흐름의 제안과 같은 차례 · 같은 점유 · 같은 하루 한도([suggestionTail]).
      * 재료 = 보인 바꾼 질문 · 원래 질문 · 원래 질문의 요소 · 학습자 답(바꾼 질문이 없으면 학습 흐름과 같은 재료). self 의 시도는 409 — Claude · 한도를 쓰지 않는다
      */
     fun reviewSuggest(requestId: String, presentedToken: String?, attemptIdValue: String?): StudyOutcome<ReviewToday> {
         val action = "review suggestion"
         val attemptId = attemptIdValue?.takeIf(UUID_FORM::matches)?.let(UUID::fromString)
             ?: return rejected(requestId, action, StudyRejection.INVALID_REQUEST, "attempt id")
-        val visitorId = when (val visitor = visitorOf(requestId, action, presentedToken)) {
-            is StudyOutcome.Done -> visitor.value
-            else -> return visitor as StudyOutcome.Rejected
+        val learner = when (val found = learnerOf(requestId, action, presentedToken)) {
+            is StudyOutcome.Done -> found.value
+            else -> return found as StudyOutcome.Rejected
         }
+        val visitorId = learner.visitor.id
         val attempt = when (val read = ownReviewAttemptOf(requestId, action, visitorId, attemptId)) {
             is StudyOutcome.Done -> read.value
             else -> return read as StudyOutcome.Rejected
@@ -1801,6 +1818,7 @@ class StudyService(
         } catch (error: DataAccessException) {
             return storageFailed(requestId, action, error)
         }
+        val account = learner.account ?: return loginRequired(requestId, action, subject)
         val question = when (val read = reviewQuestionOf(requestId, action, attempt, content)) {
             is StudyOutcome.Done -> read.value
             else -> return read as StudyOutcome.Rejected
@@ -1808,7 +1826,7 @@ class StudyService(
         val shown = attempt.variant?.let { question.rephrasedQuestions.getOrNull(it) }
         val prompt = if (shown == null) GradingPrompt.of(question.text, question.answerElements, attempt.answer)
         else GradingPrompt.ofReview(shown.text, question.text, question.answerElements, attempt.answer)
-        return suggestionTail(requestId, action, subject, visitorId, attemptId, attempt.answer, question.answerElements.size, prompt,
+        return suggestionTail(requestId, action, subject, account, attemptId, attempt.answer, question.answerElements.size, prompt,
             recheck = ::recheck, store = ::store, respond = { todayAfterWrite(requestId, action, visitorId) })
     }
 
