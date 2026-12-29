@@ -464,40 +464,32 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 1. **연습**: `scripts/study-db-backup-drill.sh data/study-db-backup/<파일>` — 임시 컨테이너에 되살려 표마다 줄 수를 찍는다. 지금 DB 의 줄 수와 견준다:
    `docker exec -i backend-postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -AtX -F " "' < scripts/study-db-table-counts.sql`
 2. **멈춘다**: 떠 있는 자리를 적어 두고(`docker ps --filter name=backend-app`) `docker compose stop app-blue app-green study-db-backup`.
-3. **지금 남아 있는 사람을 뽑아 둔다**(지금 DB 를 읽을 수 있을 때 — 누가 지웠는지는 DB 에 남지 않아 되살린 뒤에는 알 수 없다):
-   ```
-   now() { docker exec backend-postgres sh -c "psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -AtXc '$1'" | sort; }
-   now 'SELECT id FROM account' > accounts-now.txt
-   now 'SELECT id FROM study_visitor' > visitors-now.txt
-   ```
-4. **새 DB 에 되살린다**(운영의 이름은 아직 그대로다):
+3. **새 DB 에 되살린다**(운영의 이름은 아직 그대로다. 지금 DB 는 지우지 않는다 — 누가 지웠는지는 DB 에 남지 않아, 다음 단계가 지금 DB 와 견줘 찾는다):
    ```
    docker exec backend-postgres sh -c 'createdb -U "$POSTGRES_USER" study_restored'
    docker exec -i backend-postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d study_restored --no-owner --exit-on-error' < data/study-db-backup/<파일>
    ```
-5. **백업 뒤에 탈퇴하거나 삭제된 사람 · 기록을 지운 사람을 다시 지운다**. 지금 DB 에 없는 번호를 찾는다:
-   ```
-   restored() { docker exec backend-postgres sh -c "psql -U \"\$POSTGRES_USER\" -d study_restored -v ON_ERROR_STOP=1 -AtXc '$1'"; }
-   restored 'SELECT id FROM account' | sort | comm -13 accounts-now.txt - | paste -sd, -      # 탈퇴 · 어드민의 삭제
-   restored 'SELECT id FROM study_visitor' | sort | comm -13 visitors-now.txt - | paste -sd, -   # 위의 사람 + "내 기록 지우기"를 누른 사람
-   ```
-   나온 번호를 넣어 지운다(빈 줄이면 그 줄은 건너뛴다. 딸린 기록 · 세션 · 깃 연결은 함께 지워진다). 번호가 뜻밖에 많으면 지금 DB 가 상한 것이니 멈추고 아래의 로그로 찾는다:
-   ```
-   restored 'DELETE FROM study_visitor WHERE id IN (<방문자 번호들>)'
-   restored 'DELETE FROM account WHERE id IN (<계정 번호들>)'
-   ```
-   방문자의 번호에는 백업 뒤에 로그인해 계정에 합쳐진 익명 기록과 1년 정리로 지워진 것도 든다 — 합쳐진 것은 가를 수 없어 함께 지운다(그 사람의 백업 앞 익명 기록을 잃는다).
-   - **지금 DB 를 읽을 수 없으면** 관측 서버의 로그(30일 보관)에서 백업의 때부터 지금까지를 찾는다: `GET /logs?service=backend&q=account deleted&from=<백업의 때>&to=<지금>` → `account deleted account_id=<번호> by=<self|admin>`. 그 번호로
-     `restored 'DELETE FROM study_visitor WHERE account_id IN (<계정 번호들>)'` 다음 `restored 'DELETE FROM account WHERE id IN (<계정 번호들>)'`.
-     **"내 기록 지우기"는 이 길로 찾을 수 없다** — 그 로그(`quiz my records deleted …`)에는 누구인지 알아볼 번호가 없다. `q=quiz my records deleted` 의 건수만 알 수 있다.
-   - 정지 · 거절한 계정은 백업 때의 상태로 돌아온다. `q=account status changed` 로 그 사이의 것을 찾아 어드민에서 다시 한다.
-   - 로그아웃했거나 끊은 세션도 되살아난다 — 모두 다시 로그인하게 한다: `restored 'DELETE FROM account_session'`.
+4. **백업 뒤에 탈퇴하거나 삭제된 사람 · 기록을 지운 사람을 다시 지운다**:
+   `scripts/study-db-forget-removed.sh current`
+   지금 DB 에 없는 계정과 방문자를 찾아 몇 개 가운데 몇 개인지 보이고, 그 두 수를 그대로 쳐야 한 트랜잭션으로 지운다(딸린 기록 · 깃 연결과 모든 로그인 세션도 — 끊은 세션이 되살아나지 않게 모두 다시 로그인한다). 지금 DB 를 읽지 못하거나 비었으면 아무것도 지우지 않고 멈춘다. 수가 뜻밖에 많으면 지금 DB 가 상한 것이니 그만두고 5 로 간다.
+   방문자에는 백업 뒤에 로그인해 계정에 합쳐진 익명 기록과 1년 정리로 지워진 것도 든다 — 가를 수 없어 함께 지운다(그 사람의 백업 앞 익명 기록을 잃는다).
+5. **지금 DB 를 읽을 수 없을 때만**: 관측 서버의 로그(30일 보관)에서 백업의 때부터 앱이 멈춘 때까지를 찾는다(`GET /logs?service=backend&q=<글자>&from=<백업의 때>&to=<멈춘 때>` — `next_before` 가 빌 때까지 이어 본다).
+   - `account deleted account_id=` → 탈퇴 · 어드민의 삭제한 계정 번호
+   - `quiz my records deleted` → 줄 끝의 `visitor_id=<번호>` 가 "내 기록 지우기"를 한 방문자(`-` 는 지운 방문자 줄이 없다). DB 의 번호이고 쿠키로 쓸 수 있는 값이 아니다.
+
+   그 번호로 `scripts/study-db-forget-removed.sh ids <계정 번호들|-> <방문자 번호들|->`.
+   **아래 가운데 하나라도 그렇다면 맞바꾸지 말고 멈추고, 사이트의 주인이 정한다**(지운 사람의 기록이 되살아날 수 있다 — 그래도 열지, 알릴지, 되살리지 않을지):
+   - 백업의 때가 로그의 보관(30일)보다 앞이거나, 그 사이에 backend 의 로그가 끊긴 때가 있다(`GET /logs/stats` 로 본다 — 찾은 줄이 없다는 것만으로는 지운 사람이 없다는 뜻이 아니다).
+   - `visitor_id=` 가 없는 `quiz my records deleted` 줄이 있다(번호를 싣기 전의 줄) 또는 `quiz=failed` 인 줄이 있다.
+   - 로그를 읽을 수 없다.
+
+   4 나 5 가 `다시 지웠다` 로 끝난 뒤에만 다음으로 간다. 정지 · 거절한 계정은 백업 때의 상태로 돌아오므로, `q=account status changed` 로 그 사이의 것을 찾아 연 뒤 어드민에서 다시 한다.
 6. **맞바꾼다**(옛 DB 는 `study_before_restore` 로 남는다):
    `docker exec backend-postgres sh -c 'psql -U "$POSTGRES_USER" -d postgres -X -v ON_ERROR_STOP=1 -1 -c "ALTER DATABASE \"$POSTGRES_DB\" RENAME TO study_before_restore" -c "ALTER DATABASE study_restored RENAME TO \"$POSTGRES_DB\""'`
 7. 2 에서 멈춘 그 자리만 다시 시작한다(`docker compose start app-blue` 처럼 — `up -d` 는 `IMAGE_TAG` 없이 부르면 다른 이미지로 다시 만들 수 있다). `docker compose start study-db-backup`. 화면과 1 의 줄 수로 확인한다.
-8. 확인이 끝나면 옛 DB 와 뽑아 둔 파일을 지운다(지운 사람의 기록이 거기 남아 있지 않게): `docker exec backend-postgres sh -c 'dropdb -U "$POSTGRES_USER" study_before_restore'` · `rm accounts-now.txt visitors-now.txt`.
+8. 확인이 끝나면 옛 DB 를 지운다(지운 사람의 기록이 거기 남아 있지 않게): `docker exec backend-postgres sh -c 'dropdb -U "$POSTGRES_USER" study_before_restore'`.
 
-DB 의 폴더까지 잃었으면 빈 `postgres` 를 먼저 띄우고(`docker compose up -d --no-deps postgres`) 4 부터 한다. 이 서버를 잃었으면 당기는 서버의 `copies/` 에서 파일을 가져온다.
+DB 의 폴더까지 잃었으면 빈 `postgres` 를 먼저 띄우고(`docker compose up -d --no-deps postgres`) 3 부터 하고 4 대신 5 로 간다. 이 서버를 잃었으면 당기는 서버의 `copies/` 에서 파일을 가져온다.
 
 ## 한계 — Redis 의 디스크 저장
 

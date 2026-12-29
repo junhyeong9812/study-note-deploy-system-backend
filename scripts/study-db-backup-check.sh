@@ -140,9 +140,11 @@ database -q <<'SQL' || exit 1
 CREATE TABLE account (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, github_id BIGINT NOT NULL UNIQUE);
 CREATE TABLE study_visitor (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, account_id BIGINT);
 CREATE TABLE quiz_attempt (attempt_id UUID PRIMARY KEY, visitor_id BIGINT NOT NULL REFERENCES study_visitor (id) ON DELETE CASCADE, answer TEXT);
+CREATE TABLE account_session (token_hash TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES account (id) ON DELETE CASCADE);
 CREATE TABLE "Empty Table" (id INT);
 INSERT INTO account (github_id) SELECT 1000 + n FROM generate_series(1, 5) n;
 INSERT INTO study_visitor (account_id) SELECT n FROM generate_series(1, 5) n;
+INSERT INTO account_session SELECT 'session-' || n, n FROM generate_series(1, 5) n;
 INSERT INTO quiz_attempt SELECT gen_random_uuid(), 1 + n % 5, '답 ' || md5(n::text) FROM generate_series(1, 1234) n;
 SQL
 
@@ -221,7 +223,7 @@ echo "== 되살리기"
 counts() { database < "$scripts/study-db-table-counts.sql"; }
 expected="$(counts)"
 has "R1 줄 수를 세는 SQL 이 표를 모두 센다" "quiz_attempt 1234" "$expected"
-same "R2 줄 수를 세는 SQL — 표의 수" 4 "$(wc -l <<<"$expected")"
+same "R2 줄 수를 세는 SQL — 표의 수" 5 "$(wc -l <<<"$expected")"
 "$scripts/study-db-backup-drill.sh" "$folder/$made" > "$work/restored" 2>/dev/null & drills="$!"; wait $!; status=$?
 same "R3 되살린 표마다의 줄 수가 원본과 같다" "0 $expected" "$status $(cat "$work/restored")"
 head -c 2500 "$folder/$made" > "$work/broken.dump"
@@ -229,17 +231,41 @@ head -c 2500 "$folder/$made" > "$work/broken.dump"
 wait $! && fail "R4 깨진 백업의 연습이 성공으로 끝났다" || pass "R4 깨진 백업의 연습은 실패로 끝난다"
 same "R5 연습이 자기 컨테이너를 남기지 않는다" "" "$(docker ps -a --format '{{.Names}}' | grep -E "^study-db-backup-drill-($drills)-" || true)"   # 겹쳐 도는 다른 실행의 것은 보지 않는다
 
-# README 의 "운영에 되살리기" 의 SQL 과 같은 차례: 새 DB 에 되살린다 → 지금 DB 에 없는 계정을 다시 지운다 → 이름을 맞바꾼다
-database -qc "DELETE FROM study_visitor WHERE account_id = 3" -c "DELETE FROM account WHERE id = 3"
+# README "되살리는 차례": 새 DB 에 되살린다 → 지금 DB 에 없는 사람을 다시 지운다 → 이름을 맞바꾼다
+database -qc "DELETE FROM study_visitor WHERE account_id = 3" -c "DELETE FROM account WHERE id = 3" -c "DELETE FROM study_visitor WHERE id = 5"
 docker exec "$prefix-postgres" createdb -U study study_restored
 docker exec -i "$prefix-postgres" pg_restore -U study -d study_restored --no-owner --exit-on-error < "$folder/$made"
-restored_database() { docker exec -i "$prefix-postgres" psql -U study -d study_restored -AtX -v ON_ERROR_STOP=1 "$@"; }
-withdrawn="$(comm -13 <(database -c "SELECT id FROM account" | sort) <(restored_database -c "SELECT id FROM account" | sort))"
-same "R6 백업 뒤에 탈퇴한 계정을 찾는다" 3 "$withdrawn"
-restored_database -q -1 -c "DELETE FROM study_visitor WHERE account_id = $withdrawn" -c "DELETE FROM account WHERE id = $withdrawn"
-docker exec "$prefix-postgres" psql -U study -d postgres -qX -v ON_ERROR_STOP=1 -c "ALTER DATABASE study RENAME TO study_before_restore" -c "ALTER DATABASE study_restored RENAME TO study"
-same "R7 맞바꾼 DB 에 탈퇴한 사람의 계정과 답이 없고 나머지는 있다" "4 0 4" \
-	"$(database -c "SELECT (SELECT count(*) FROM account) || ' ' || (SELECT count(*) FROM quiz_attempt a JOIN study_visitor v ON v.id = a.visitor_id WHERE v.account_id = 3) || ' ' || (SELECT count(DISTINCT visitor_id) FROM quiz_attempt)")"
+maintenance() { docker exec "$prefix-postgres" psql -U study -d postgres -qX -v ON_ERROR_STOP=1 "$@"; }
+restored_ids() { docker exec "$prefix-postgres" psql -U study -d study_restored -AtXc "SELECT (SELECT string_agg(id::text, ',' ORDER BY id) FROM account) || ' ' || (SELECT string_agg(id::text, ',' ORDER BY id) FROM study_visitor) || ' ' || (SELECT count(*) FROM account_session)"; }
+forget() { STUDY_DB_CONTAINER="$prefix-postgres" "$scripts/study-db-forget-removed.sh" "$@" 2>&1; }
+untouched="1,2,3,4,5 1,2,3,4,5 5"
+refused_forget() {   # refused_forget <이름> <칠 답> <인자…> — 0 이 아닌 코드로 끝나고 되살린 DB 가 그대로다
+	local name="$1" answer="$2" output status; shift 2
+	output="$(forget "$@" <<<"$answer")"; status=$?
+	same "$name" "yes $untouched" "$([ "$status" != 0 ] && echo yes) $(restored_ids)"
+}
+maintenance -c "ALTER DATABASE study RENAME TO study_away"
+refused_forget "F1 지금 DB 를 읽지 못하면 아무것도 지우지 않는다" "5 5" current
+maintenance -c "CREATE DATABASE study"
+refused_forget "F2 지금 DB 에 표가 없으면 아무것도 지우지 않는다" "5 5" current
+database -qc "CREATE TABLE account (id BIGINT)" -c "CREATE TABLE study_visitor (id BIGINT)"
+refused_forget "F3 지금 DB 의 표가 비었으면 아무것도 지우지 않는다" "5 5" current
+database -qc "INSERT INTO account VALUES (1)"
+refused_forget "F4 방문자 표만 비었어도 아무것도 지우지 않는다" "4 5" current
+maintenance -c "DROP DATABASE study" -c "ALTER DATABASE study_away RENAME TO study"
+refused_forget "F5 확인하지 않으면 지우지 않는다" "" current
+refused_forget "F6 다른 수를 치면 지우지 않는다" "5 5" current
+refused_forget "F7 번호가 아닌 목록은 받지 않는다" "1 1" ids "3) OR (true" -
+docker exec "$prefix-postgres" psql -U study -d study_restored -qXc "CREATE TABLE holder (account_id BIGINT REFERENCES account (id))" -c "INSERT INTO holder VALUES (3)"
+refused_forget "F8 지우다 실패하면 앞서 지운 것까지 되돌린다" "1 2" current
+docker exec "$prefix-postgres" psql -U study -d study_restored -qXc "DROP TABLE holder"
+output="$(forget current <<<"1 2")"; status=$?
+has "F9 지우기 전에 몇 개 가운데 몇 개인지 보인다" "방문자  5 가운데 2 : 3,5" "$output"
+same "F10 탈퇴한 계정과 기록을 지운 방문자만 지우고 세션은 모두 끊는다" "0 1,2,4,5 1,2,4 0" "$status $(restored_ids)"
+output="$(forget ids 4 2 <<<"1 2")"; status=$?
+same "F11 로그에서 찾은 번호로도 지운다(계정의 기록 주인까지)" "0 1,2,5 1 0" "$status $(restored_ids)"
+maintenance -1 -c "ALTER DATABASE study RENAME TO study_before_restore" -c "ALTER DATABASE study_restored RENAME TO study"
+same "F12 맞바꾼 DB 가 운영의 이름으로 읽힌다" 3 "$(database -c "SELECT count(*) FROM account")"
 
 # ================================================================================================================
 echo "== 살피기"
