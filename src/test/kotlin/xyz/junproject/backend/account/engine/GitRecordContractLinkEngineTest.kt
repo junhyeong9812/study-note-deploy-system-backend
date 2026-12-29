@@ -158,7 +158,7 @@ class GitRecordContractLinkEngineTest {
         val response = person.link()
         assertNotStored(response, "link")
         val link = linkOf(response)
-        assertEquals(setOf("link_id", "repository_name", "private", "state", "reason", "saving", "last_success_at", "last_attempt_at", "next_manual_save_at", "settings_url"), link.keys)
+        assertEquals(setOf("link_id", "repository_name", "private", "state", "reason", "saving", "last_success_at", "last_attempt_at", "next_manual_save_at", "settings_url", "overdue", "next_auto_save_at"), link.keys)
         assertEquals(listOf("linked", null, true, true, null), listOf("state", "reason", "private", "saving", "last_success_at").map { link[it] })
         assertEquals("https://github.com/settings/installations/${person.installation.id}", link["settings_url"])
         assertTrue(GitRecordContractReading.isNameOf(link["repository_name"], person.login, person.repository.name), link.toString())

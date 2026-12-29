@@ -107,7 +107,8 @@ class GitRecordController(private val gitRecordService: GitRecordService, privat
     private fun fieldsOf(link: GitRecordLinkView?): Map<String, Any?>? = link?.let {
         mapOf("link_id" to it.linkId.toString(), "repository_name" to it.repositoryName, "private" to it.private, "state" to it.state, "reason" to it.reason, "saving" to it.saving,
             "last_success_at" to it.lastSuccessAt?.toString(), "last_attempt_at" to it.lastAttemptAt?.toString(),
-            "next_manual_save_at" to it.nextManualSaveAt?.toString(), "settings_url" to it.settingsUrl)
+            "next_manual_save_at" to it.nextManualSaveAt?.toString(), "settings_url" to it.settingsUrl,
+            "overdue" to it.overdue, "next_auto_save_at" to it.nextAutoSaveAt?.toString())
     }
 
     private fun statusOf(refusal: GitRecordRefusal): HttpStatus = when (refusal) {

@@ -112,7 +112,9 @@ class SignupApplication(
                 BeanDefinitionCustomizer { it.isPrimary = true })
         })
         .run(*(mapOf("server.port" to "0", "management.health.redis.enabled" to "false", "spring.data.redis.url" to redisUrl,
-            "study.db.url" to databaseUrl, "study.db.user" to databaseUser, "study.db.password" to databasePassword) + settings)
+            "study.db.url" to databaseUrl, "study.db.user" to databaseUser, "study.db.password" to databasePassword,
+            // 앱이 1분 넘게 떠 있어도 하루 한 번 저장의 살핌이 시험이 만든 연결을 집지 않게
+            "git-record.daily.initial-delay" to "PT24H") + settings)
             .map { (name, value) -> "--$name=$value" }.toTypedArray())
 
     val mockMvc: MockMvc = MockMvcBuilders.webAppContextSetup(context as WebApplicationContext).build()

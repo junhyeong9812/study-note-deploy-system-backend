@@ -8,6 +8,8 @@ import xyz.junproject.backend.gitrecord.domain.RecordedConnection
 import xyz.junproject.backend.gitrecord.domain.RecordedContrast
 import xyz.junproject.backend.gitrecord.domain.RecordedPrediction
 import xyz.junproject.backend.gitrecord.domain.TopicRecord
+import xyz.junproject.backend.gitrecord.usecase.DueGitRecord
+import xyz.junproject.backend.gitrecord.usecase.DueGitRecordClaim
 import xyz.junproject.backend.gitrecord.usecase.GitRecordAccount
 import xyz.junproject.backend.gitrecord.usecase.GitRecordClaim
 import xyz.junproject.backend.gitrecord.usecase.GitRecordLink
@@ -53,7 +55,8 @@ class GitRecordStore(private val jdbc: JdbcTemplate) : GitRecords {
     override fun linkOf(accountId: Long): GitRecordLink? = reach { database ->
         database.query("SELECT * FROM git_record WHERE account_id = ?", RowMapper { row, _ ->
             GitRecordLink(row.getObject("link_id", UUID::class.java), row.getLong("installation_id"), row.getLong("repository_id"), row.getString("repository_name"),
-                row.getBoolean("is_private"), row.getString("state"), row.getString("reason"), instantOf(row, "claimed_until"), instantOf(row, "last_attempt_at"), instantOf(row, "last_success_at"))
+                row.getBoolean("is_private"), row.getString("state"), row.getString("reason"), instantOf(row, "claimed_until"), instantOf(row, "last_attempt_at"), instantOf(row, "last_success_at"),
+                instantOf(row, "next_save_at")!!)
         }, accountId).singleOrNull()
     }
 
@@ -104,15 +107,43 @@ class GitRecordStore(private val jdbc: JdbcTemplate) : GitRecords {
             UPDATE git_record g SET claim_id = ?, claimed_until = ?, last_attempt_at = ?, next_save_at = ?
             FROM permitted_account WHERE g.account_id = permitted_account.id AND g.link_id = ?
                 AND (g.claim_id IS NULL OR g.claimed_until <= ?) AND (g.last_attempt_at IS NULL OR g.last_attempt_at <= ?)
-            RETURNING g.account_id, g.installation_id, g.repository_id, g.is_private, permitted_account.github_id,
-                (SELECT v.id FROM study_visitor v WHERE v.token_hash = ?) AS visitor_id
+            RETURNING $CLAIMED
             """.trimIndent(),
-            RowMapper { row, _ ->
-                GitRecordClaim(claimId, row.getLong("account_id"), row.getLong("github_id"), row.getObject("visitor_id") as Long?, row.getLong("installation_id"),
-                    row.getLong("repository_id"), row.getBoolean("is_private"))
-            },
+            RowMapper { row, _ -> claimOf(row, claimId) },
             accountId, words(permitted), claimId, timestamp(until), timestamp(now), timestamp(until), linkId, timestamp(now), timestamp(attemptedBefore),
             ProgressStore.accountTokenHash(accountId)).singleOrNull()
+    }
+
+    private fun claimOf(row: ResultSet, claimId: UUID) = GitRecordClaim(claimId, row.getLong("account_id"), row.getLong("github_id"), row.getObject("visitor_id") as Long?,
+        row.getLong("installation_id"), row.getLong("repository_id"), row.getBoolean("is_private"))
+
+    override fun dueLinks(now: Instant): List<DueGitRecord> = reach { database ->
+        database.query(
+            """
+            SELECT g.account_id, g.link_id, a.github_id, a.status FROM git_record g JOIN account a ON a.id = g.account_id
+            WHERE $DUE ORDER BY g.next_save_at, g.account_id
+            """.trimIndent(),
+            RowMapper { row, _ ->
+                DueGitRecord(row.getLong("account_id"), row.getLong("github_id"), AccountStatus.of(row.getString("status"))!!, row.getObject("link_id", UUID::class.java))
+            },
+            timestamp(now), timestamp(now))
+    }
+
+    /** `due` 가 줄을 잠그고 바꾸기 전의 차지를 읽는다 — `RETURNING` 은 바꾼 뒤의 값만 준다. 계정 줄을 먼저 잠그는 차례는 다른 문장과 같다 */
+    override fun claimDue(accountId: Long, linkId: UUID, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, later: Instant): DueGitRecordClaim? = reach { database ->
+        database.query(
+            """
+            $PERMITTED_ACCOUNT,
+            due AS (SELECT g.account_id, g.claim_id IS NOT NULL AS interrupted FROM git_record g JOIN permitted_account ON permitted_account.id = g.account_id
+                WHERE g.link_id = ? AND $DUE FOR UPDATE OF g)
+            UPDATE git_record g SET claim_id = ?, claimed_until = ?, last_attempt_at = ?, failures = g.failures + CASE WHEN due.interrupted THEN 1 ELSE 0 END,
+                next_save_at = CASE WHEN due.interrupted AND g.failures + 1 >= ? THEN ?::timestamptz ELSE ?::timestamptz END
+            FROM due JOIN permitted_account ON permitted_account.id = due.account_id WHERE g.account_id = due.account_id
+            RETURNING $CLAIMED, due.interrupted
+            """.trimIndent(),
+            RowMapper { row, _ -> DueGitRecordClaim(claimOf(row, claimId), row.getBoolean("interrupted")) },
+            accountId, words(permitted), linkId, timestamp(now), timestamp(now), claimId, timestamp(until), timestamp(now),
+            GitRecordSaver.FAILURES_BEFORE_WAIT, timestamp(later), timestamp(until), ProgressStore.accountTokenHash(accountId)).singleOrNull()
     }
 
     override fun topicsOf(visitorId: Long): List<String> = reach { database ->
@@ -217,6 +248,12 @@ class GitRecordStore(private val jdbc: JdbcTemplate) : GitRecords {
     private companion object {
         /** 지금 허용되는 계정의 줄 — 이 문장이 끝날 때까지 상태가 바뀌거나 지워지지 않게 붙든다 */
         const val PERMITTED_ACCOUNT = "WITH permitted_account AS (SELECT id, github_id FROM account WHERE id = ? AND status = ANY (string_to_array(?, ',')) FOR SHARE)"
+
+        /** 자동 저장의 때가 된 연결 `g` — 지금의 시각을 두 번 받는다 */
+        const val DUE = "g.state = 'linked' AND g.next_save_at <= ? AND (g.claim_id IS NULL OR g.claimed_until <= ?)"
+
+        /** 차지한 줄에서 저장이 쥘 것 — 기록 주인의 토큰 해시를 하나 받는다 */
+        const val CLAIMED = "g.account_id, g.installation_id, g.repository_id, g.is_private, permitted_account.github_id, (SELECT v.id FROM study_visitor v WHERE v.token_hash = ?) AS visitor_id"
 
         fun words(statuses: List<AccountStatus>): String = statuses.joinToString(",") { it.word }
 

@@ -10,6 +10,8 @@ import xyz.junproject.backend.gitrecord.FakeGitHubRepositories.Companion.REPOSIT
 import xyz.junproject.backend.gitrecord.FakeGitHubRepositories.Entry
 import xyz.junproject.backend.gitrecord.FakeGitHubRepositories.Reply
 import xyz.junproject.backend.gitrecord.domain.TopicRecord
+import xyz.junproject.backend.gitrecord.usecase.DueGitRecord
+import xyz.junproject.backend.gitrecord.usecase.DueGitRecordClaim
 import xyz.junproject.backend.gitrecord.usecase.GitRecordAccount
 import xyz.junproject.backend.gitrecord.usecase.GitRecordClaim
 import xyz.junproject.backend.gitrecord.usecase.GitRecordLink
@@ -62,6 +64,8 @@ class GitRecordSaverTest {
         override fun writeLink(accountId: Long, expected: UUID?, link: NewGitRecordLink, permitted: List<AccountStatus>, now: Instant): LinkWrite = error("저장이 부르지 않는다")
         override fun removeLink(accountId: Long, linkId: UUID): LinkRemoval = error("저장이 부르지 않는다")
         override fun claim(accountId: Long, linkId: UUID, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, attemptedBefore: Instant): GitRecordClaim = error("저장이 부르지 않는다")
+        override fun dueLinks(now: Instant): List<DueGitRecord> = error("저장이 부르지 않는다")
+        override fun claimDue(accountId: Long, linkId: UUID, claimId: UUID, permitted: List<AccountStatus>, now: Instant, until: Instant, later: Instant): DueGitRecordClaim = error("저장이 부르지 않는다")
     }
 
     private fun save(claim: GitRecordClaim = this.claim, callTimeout: Duration = Duration.ofSeconds(10)): Any {

@@ -13,6 +13,8 @@ import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** 깃 저장의 요청이 거절되는 까닭 — 응답의 code 는 이름의 소문자 */
 enum class GitRecordRefusal {
@@ -30,10 +32,14 @@ sealed interface GitRecordOutcome<out T> {
     data class Refused(val refusal: GitRecordRefusal) : GitRecordOutcome<Nothing>
 }
 
-/** 화면에 보일 연결 — 서버가 도중에 꺼져 끝나지 못한 저장은 [reason] 이 `interrupted`(이미 멈춘 연결이면 멈춘 까닭 그대로) */
+/**
+ * 화면에 보일 연결 — 서버가 도중에 꺼져 끝나지 못한 저장은 [reason] 이 `interrupted`(이미 멈춘 연결이면 멈춘 까닭 그대로).
+ * [overdue] = 마지막 성공이 이틀을 넘었다 · [nextAutoSaveAt] 은 멈췄거나 저장 중이면 null
+ */
 data class GitRecordLinkView(
     val linkId: UUID, val repositoryName: String, val private: Boolean, val state: String, val reason: String?, val saving: Boolean,
     val lastSuccessAt: Instant?, val lastAttemptAt: Instant?, val nextManualSaveAt: Instant?, val settingsUrl: String,
+    val overdue: Boolean, val nextAutoSaveAt: Instant?,
 )
 
 data class GitRecordStatus(val available: Boolean, val installUrl: String?, val link: GitRecordLinkView?)
@@ -46,7 +52,7 @@ fun interface GitRecordCheckLimit {
 }
 
 /**
- * 깃 저장의 요청 — 상태 · 확인 · 연결 · 지금 저장 · 끊기. [app] 이 null 이면 기능이 꺼진 것이라 DB 에도 GitHub 에도 닿지 않는다.
+ * 깃 저장의 요청(상태 · 확인 · 연결 · 지금 저장 · 끊기)과 때가 된 연결의 자동 저장([saveDue]). [app] 이 null 이면 기능이 꺼진 것이라 DB 에도 GitHub 에도 닿지 않는다.
  * 저장은 뒤에서([executor]) 돌고 이 자리에서 동시에 [CONCURRENT_SAVES] 까지다
  */
 class GitRecordService(
@@ -63,6 +69,8 @@ class GitRecordService(
 ) {
     val available: Boolean get() = app != null && github != null && saver != null
     private val saveSlots = Semaphore(CONCURRENT_SAVES)
+    /** 이 자리에서 도는 자동 저장의 살핌 — 없으면 null */
+    private val dailyPass = AtomicReference<DailyPass?>()
 
     private class Refused(val refusal: GitRecordRefusal, val status: Int? = null) : RuntimeException(null, null, false, false)
 
@@ -86,18 +94,19 @@ class GitRecordService(
             if (repository.id != repositoryId) throw Refused(GitRecordRefusal.REPOSITORY_CHANGED)
             if (!repository.private && !publicConfirmed) throw Refused(GitRecordRefusal.REPOSITORY_PUBLIC)
             val link = NewGitRecordLink(UUID.randomUUID(), installation.id, repository.id, repository.name, repository.private)
-            when (records.writeLink(account.accountId, seen?.linkId, link, sessions.permittedStatuses(account.githubId), clock.instant())) {
+            val now = clock.instant()
+            when (records.writeLink(account.accountId, seen?.linkId, link, sessions.permittedStatuses(account.githubId), now)) {
                 LinkWrite.WRITTEN -> requestLog.log(requestId, "git record linked account_id=${account.accountId}")
                 LinkWrite.LINK_CHANGED -> throw Refused(GitRecordRefusal.LINK_CHANGED)
                 LinkWrite.NOT_PERMITTED -> throw Refused(GitRecordRefusal.LOGIN_REQUIRED)
             }
-            startFirstSave(requestId, account, link, seen?.takeIf { it.repositoryId == link.repositoryId })
+            startFirstSave(requestId, account, link, now, seen?.takeIf { it.repositoryId == link.repositoryId })
         }
 
     /** 연결은 이미 되었으므로 무엇이 실패해도 던지지 않는다. [before] = 같은 저장소의 앞 연결(지난 저장의 시각이 남는다) */
-    private fun startFirstSave(requestId: String, account: GitRecordAccount, link: NewGitRecordLink, before: GitRecordLink?): GitRecordLinkView? {
-        var known = GitRecordLink(link.linkId, link.installationId, link.repositoryId, link.repositoryName, link.private, state = "linked", reason = null,
-            claimedUntil = null, lastAttemptAt = before?.lastAttemptAt, lastSuccessAt = before?.lastSuccessAt)
+    private fun startFirstSave(requestId: String, account: GitRecordAccount, link: NewGitRecordLink, linkedAt: Instant, before: GitRecordLink?): GitRecordLinkView? {
+        var known = GitRecordLink(link.linkId, link.installationId, link.repositoryId, link.repositoryName, link.private, state = LINKED, reason = null,
+            claimedUntil = null, lastAttemptAt = before?.lastAttemptAt, lastSuccessAt = before?.lastSuccessAt, nextSaveAt = linkedAt)
         try {
             when (val start = startSave(requestId, account, link.linkId)) {
                 is SaveStart.Started -> known = start.link
@@ -237,12 +246,79 @@ class GitRecordService(
 
     private fun nextManualSaveAt(link: GitRecordLink, now: Instant): Instant? = link.lastAttemptAt?.plus(BETWEEN_SAVES)?.takeIf { it.isAfter(now) }
 
+    /** 자동 저장의 살핌 하나 — [heldSince] 부터 지금의 연결에 매여 있다. 버려지면 자리를 새 살핌이 대신 돌려주므로 한 번만 돌려준다 */
+    private inner class DailyPass(@Volatile var heldSince: Instant) {
+        private val holdsSlot = AtomicBoolean()
+        fun abandonedAt(now: Instant): Boolean = Duration.between(heldSince, now) > CLAIM_LIFETIME
+        fun takeSlot(): Boolean = saveSlots.tryAcquire().also { if (it) holdsSlot.set(true) }
+        fun returnSlot() { if (holdsSlot.compareAndSet(true, false)) saveSlots.release() }
+    }
+
+    /**
+     * 때가 된 연결을 뒤에서 하나씩 저장한다 — 던지지 않고 곧바로 돌아온다. 이 자리의 앞 살핌이 돌고 있으면 하지 않는다.
+     * 앞 살핌이 한 연결에 차지의 수명보다 오래 매여 있으면 버리고 새로 시작한다(돌아오지 않는 읽기 하나가 자동 저장을 세우지 않게)
+     */
+    fun saveDue() {
+        if (!available) return
+        val now = clock.instant()
+        val running = dailyPass.get()
+        if (running != null && !running.abandonedAt(now)) return
+        val pass = DailyPass(now)
+        if (!dailyPass.compareAndSet(running, pass)) return
+        running?.returnSlot()
+        try {
+            executor.execute {
+                try { saveAllDue(pass) } finally { dailyPass.compareAndSet(pass, null) }
+            }
+        } catch (failure: Throwable) {
+            dailyPass.compareAndSet(pass, null)
+            logPassFailure(requestLog.newRequestId(), failure)
+        }
+    }
+
+    private fun saveAllDue(pass: DailyPass) {
+        val requestId = requestLog.newRequestId()
+        val due = try {
+            records.dueLinks(clock.instant()).filter { sessions.permits(it.githubId, it.status) }
+        } catch (failure: Throwable) {
+            return logPassFailure(requestId, failure)
+        }
+        var claimed = 0
+        for (link in due) {
+            pass.heldSince = clock.instant()
+            if (dailyPass.get() !== pass || !pass.takeSlot()) break
+            val saveId = requestLog.newRequestId()
+            try {
+                val claim = claimDue(saveId, link) ?: continue
+                claimed++
+                saver!!.run(saveId, claim)
+            } catch (failure: Throwable) {
+                logPassFailure(saveId, failure)
+            } finally {
+                pass.returnSlot()
+            }
+        }
+        if (claimed > 0) requestLog.log(requestId, "git record daily pass: claimed=$claimed")
+    }
+
+    /** 읽은 뒤 달라졌으면 null. 끊긴 저장은 스스로 로그를 남기지 못하므로 이어받을 때 남긴다 */
+    private fun claimDue(requestId: String, link: DueGitRecord): GitRecordClaim? {
+        val now = clock.instant()
+        val due = records.claimDue(link.accountId, link.linkId, UUID.randomUUID(), sessions.permittedStatuses(link.githubId), now, now.plus(CLAIM_LIFETIME), GitRecordSaver.nextMorning(now))
+        if (due?.interrupted == true) requestLog.log(requestId, "git record save failed reason=$INTERRUPTED stage=claim status=-", "warning")
+        return due?.claim
+    }
+
+    private fun logPassFailure(requestId: String, failure: Throwable) = requestLog.log(requestId, "git record daily pass failed: ${failure.javaClass.simpleName}", "error")
+
     private fun viewOf(accountId: Long): GitRecordLinkView? = records.linkOf(accountId)?.let(::viewOf)
 
     private fun viewOf(link: GitRecordLink): GitRecordLinkView {
         val now = clock.instant()
         return GitRecordLinkView(link.linkId, link.repositoryName, link.private, link.state, if (link.interruptedAt(now) && link.state != STOPPED) INTERRUPTED else link.reason, link.savingAt(now),
-            link.lastSuccessAt, link.lastAttemptAt, nextManualSaveAt(link, now), "https://github.com/settings/installations/${link.installationId}")
+            link.lastSuccessAt, link.lastAttemptAt, nextManualSaveAt(link, now), "https://github.com/settings/installations/${link.installationId}",
+            overdue = link.lastSuccessAt != null && Duration.between(link.lastSuccessAt, now) > OVERDUE_AFTER,
+            nextAutoSaveAt = link.nextSaveAt.takeIf { link.state == LINKED && !link.savingAt(now) })
     }
 
     private sealed interface SaveStart {
@@ -254,8 +330,10 @@ class GitRecordService(
     private companion object {
         const val CONCURRENT_SAVES = 2
         const val INTERRUPTED = "interrupted"
+        const val LINKED = "linked"
         const val STOPPED = "stopped"
         val BETWEEN_SAVES: Duration = Duration.ofMinutes(5)
+        val OVERDUE_AFTER: Duration = Duration.ofHours(48)
         /** 확인의 마지막 호출은 이 안에 시작한다 — 호출 하나의 기한 10초를 더해 45초를 넘지 않는다(front 의 중계는 55초에 끊는다) */
         val LAST_CALL_WITHIN: Duration = Duration.ofSeconds(35)
         /** 저장의 기한([GitRecordSaver.TIME_LIMIT])보다 길다 — 도중에 서버가 꺼지면 이때 풀린다 */

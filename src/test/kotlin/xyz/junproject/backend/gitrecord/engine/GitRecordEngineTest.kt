@@ -128,7 +128,7 @@ class GitRecordEngineTest {
         finishSaves()
         assertEquals(setOf(FILE), github.recordedPaths())
         val after = shown()!!
-        assertEquals(setOf("link_id", "repository_name", "private", "state", "reason", "saving", "last_success_at", "last_attempt_at", "next_manual_save_at", "settings_url"), after.keys)
+        assertEquals(setOf("link_id", "repository_name", "private", "state", "reason", "saving", "last_success_at", "last_attempt_at", "next_manual_save_at", "settings_url", "overdue", "next_auto_save_at"), after.keys)
         assertEquals(false, after["saving"])
         assertTrue(Duration.between(started.plusSeconds(300), Instant.parse(after["next_manual_save_at"] as String)).abs() < Duration.ofMillis(1))
         assertEquals(github.head, column("last_commit_sha"))
@@ -264,7 +264,8 @@ class GitRecordEngineTest {
         val response = send("save", through = mockMvc(FailingAfterClaim()))
         assertEquals(202, response.status)
         val link = (bodyOf(response)["data"] as Map<*, *>)["link"]
-        assertEquals(before + mapOf("saving" to true, "last_attempt_at" to clock.instant().toString(), "next_manual_save_at" to clock.instant().plusSeconds(300).toString()), link)
+        assertEquals(before + mapOf("saving" to true, "last_attempt_at" to clock.instant().toString(), "next_manual_save_at" to clock.instant().plusSeconds(300).toString(),
+            "next_auto_save_at" to null), link)
         assertEquals(1, waiting.size)
     }
 
