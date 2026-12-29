@@ -38,7 +38,8 @@ class FakeProgressRecords : ProgressRecords {
      * 새로 더하는 함수도 [call] 을 먼저 부른다(그래야 이 값과 [failing] 이 듣는다)
      */
     @Volatile var failingAll = false
-    val calls = mutableListOf<String>()
+    /** 동시에 온 요청들이 함께 적는다 */
+    val calls: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
     val visitorsByHash = linkedMapOf<String, Visitor>()
     val attemptOwners = linkedMapOf<UUID, Long>()
     val attempts = linkedMapOf<UUID, StoredAttempt>()
