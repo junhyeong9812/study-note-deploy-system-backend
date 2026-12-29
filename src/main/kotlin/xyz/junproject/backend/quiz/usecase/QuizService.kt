@@ -80,8 +80,8 @@ data class AnswerRequest(
     val questionHash: String?,
 )
 
-/** 저장하지 못했지만 정답은 싣는 경우 셋(명세 19) */
-enum class NotSavedReason { STORAGE_UNAVAILABLE, NEW_VISITOR_RATE_LIMITED, DAILY_LIMIT_REACHED }
+/** 저장하지 못했지만 정답은 싣는 경우(명세 19) */
+enum class NotSavedReason { STORAGE_UNAVAILABLE, NEW_VISITOR_RATE_LIMITED, DAILY_LIMIT_REACHED, RECORD_FULL }
 
 /**
  * 답을 낸 결과 — 저장됐으면 [attempt] 와 쿠키에 놓을 [cookieToken], 아니면 [notSavedReason]. 정답은 두 경우 모두 싣는다.
@@ -442,6 +442,7 @@ class QuizService(
             SubmitOutcome.StorageUnavailable -> notSaved(NotSavedReason.STORAGE_UNAVAILABLE)
             SubmitOutcome.NewVisitorRateLimited -> notSaved(NotSavedReason.NEW_VISITOR_RATE_LIMITED)
             SubmitOutcome.DailyLimitReached -> notSaved(NotSavedReason.DAILY_LIMIT_REACHED)
+            SubmitOutcome.RecordFull -> notSaved(NotSavedReason.RECORD_FULL)
             SubmitOutcome.AttemptIdTaken -> QuizOutcome.Rejected(QuizRejection.ATTEMPT_ID_TAKEN)
             SubmitOutcome.InvalidInput -> QuizOutcome.Rejected(QuizRejection.INVALID_REQUEST)
             SubmitOutcome.AnswerTooLong -> QuizOutcome.Rejected(QuizRejection.ANSWER_TOO_LONG)
