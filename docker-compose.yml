@@ -241,6 +241,40 @@ services:
     mem_limit: 512m
     restart: unless-stopped
 
+  # 학습 DB 의 하루 백업 — 날마다 04:10(KST)에 떠 ./data/study-db-backup 에 14일 둔다(README "학습 DB 의 하루 백업"). 배포 에이전트는 이 둘을 다시 만들지 않는다.
+  # 스크립트는 파일이 아니라 폴더로 붙인다 — 배포의 `git reset --hard` 는 파일을 새로 만들어, 파일 하나를 붙이면 컨테이너가 옛 것을 계속 본다.
+  # 폴더의 주인 번호로 돈다 — 서버의 일반 사용자가 sudo 없이 백업을 읽고, 다른 사용자는 읽지 못한다.
+  study-db-backup:
+    image: postgres:17-alpine   # pg_dump 는 서버와 같은 판이어야 한다 — 위 postgres 와 함께 바꾼다
+    container_name: backend-study-db-backup
+    user: "${STUDY_DB_BACKUP_UID:-1000}:${STUDY_DB_BACKUP_GID:-1000}"
+    environment:
+      PGHOST: postgres
+      PGCONNECT_TIMEOUT: "10"
+      PGDATABASE: ${STUDY_DB_NAME:?set-in-env}
+      PGUSER: ${STUDY_DB_USER:?set-in-env}
+      PGPASSWORD: ${STUDY_DB_PASSWORD:?set-in-env}
+    command: ["sh", "/scripts/study-db-backup.sh"]
+    volumes:
+      - ./scripts:/scripts:ro
+      - ./data/study-db-backup:/backup
+    mem_limit: 256m
+    restart: unless-stopped
+
+  # 백업이 새것인지 한 시간마다 보고 로그 스트림에 한 줄 넣는다 — 관측 서버가 그 글자와, 줄이 끊긴 것을 알린다
+  study-db-backup-watch:
+    image: redis:7-alpine
+    container_name: backend-study-db-backup-watch
+    user: "${STUDY_DB_BACKUP_UID:-1000}:${STUDY_DB_BACKUP_GID:-1000}"
+    environment:
+      STUDY_DB_BACKUP_COPY: ${STUDY_DB_BACKUP_COPY:-off}   # on 이면 다른 서버의 사본이 50시간 넘게 없을 때도 알린다
+    command: ["sh", "/scripts/study-db-backup-watch.sh"]
+    volumes:
+      - ./scripts:/scripts:ro
+      - ./data/study-db-backup:/backup:ro
+    mem_limit: 32m
+    restart: unless-stopped
+
   embedding:
     image: embedding-embedding:latest          # local-llm에서 보존한 BGE-M3 이미지 (.158 로컬)
     container_name: backend-embedding
