@@ -7,7 +7,8 @@ import java.sql.Connection
  * 방문자가 쓴 글의 총량(UTF-8 바이트) — 답 · 예측 · 대조의 글 · 힌트를 열 때 쓰던 글 · 연결해 쓴 글. 모델의 의견 · 줄 · 색인의 크기는 세지 않는다.
  * 합은 그 방문자의 줄을 모두 읽어야 나온다(5만 줄이 흩어져 있으면 200ms 를 넘는다). 글은 덧붙기만 하므로 줄 수가 앞서 잰 때와 같으면 앞의 합을 쓰고,
  * 다르면 다시 잰다 — 줄 수는 색인만으로 센다. 다른 자리(blue · green)나 합치기가 줄을 더하고 지운 것도 줄 수로 드러난다.
- * 단순화: 다른 자리에서 줄을 지운 만큼 꼭 같은 수를 더한 것(합치기)은 알아보지 못한다 — 두 자리가 함께 도는 배포의 몇 초뿐이다.
+ * 기억한 합으로는 받기만 한다 — 막기 전에는 줄 수가 같아도 다시 재어, 쓸 수 있는 사람을 옛 합으로 막지 않는다.
+ * 단순화: 다른 자리에서 줄을 지운 만큼 꼭 같은 수를 더해(합치기) 합이 커진 것은 알아보지 못해 상한을 조금 넘게 받는다 — 두 자리가 함께 도는 배포의 몇 초뿐이다.
  * 두 자리를 늘 함께 돌리게 되면 합을 표에 적는다.
  */
 internal class WrittenTotals {
@@ -24,9 +25,10 @@ internal class WrittenTotals {
      */
     fun admit(connection: Connection, visitorId: Long, texts: List<String?>, byLearner: Boolean = true) {
         val rows = countRows(connection, visitorId)
-        val known = synchronized(measured) { measured[visitorId] }?.takeIf { it.rows == rows } ?: measure(connection, visitorId)
         val added = texts.sumOf { (it ?: "").toByteArray().size.toLong() }
-        val full = known.bytes >= MAX_BYTES && added > 0 && byLearner
+        fun closes(total: Total) = total.bytes >= MAX_BYTES && added > 0 && byLearner
+        val known = synchronized(measured) { measured[visitorId] }?.takeIf { it.rows == rows && !closes(it) } ?: measure(connection, visitorId)
+        val full = closes(known)
         synchronized(measured) { measured[visitorId] = if (full) known else Total(known.rows + texts.size, known.bytes + added) }
         if (full) throw RecordFull()
     }
