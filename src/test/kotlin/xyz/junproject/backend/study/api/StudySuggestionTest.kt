@@ -509,6 +509,27 @@ class StudySuggestionTest {
     }
 
     @Test
+    fun `점유 뒤 로그인을 확인하지 못하면 503 이고 세션이 사라졌으면 403 이며 어느 쪽도 한도를 쓰지 않고 점유를 푼다`() {
+        val (cookie, attemptId) = answered()
+        claudeSays("1. 없음 | -", "2. 없음 | -", "3. 없음 | -")
+        bed.gradingClaim.afterClaim = { bed.fake.failing += "findSessionVisitor" }
+        val outage = bed.suggest(attemptId, cookie)
+        assertEquals(503 to "storage_unavailable", outage.status to bed.errorCode(outage))
+        bed.fake.failing.clear()
+        val sessions = bed.fake.sessions.toMap()
+        bed.gradingClaim.afterClaim = { bed.fake.sessions.clear() }
+        val signedOut = bed.suggest(attemptId, cookie)
+        assertEquals(403 to "login_required", signedOut.status to bed.errorCode(signedOut))
+        assertEquals(true, errorManual(signedOut))
+        assertEquals(0, bed.gradingQuota.asked.size + bed.grader.calls.get(), "한도나 Claude 를 썼다")
+        assertEquals(listOf(attemptId, attemptId), bed.gradingClaim.released)
+
+        bed.gradingClaim.afterClaim = {}
+        bed.fake.sessions += sessions
+        assertEquals(200, bed.suggest(attemptId, cookie).status, "표지 줄이나 점유가 남았다")
+    }
+
+    @Test
     fun `같은 시도의 제안을 두 탭이 동시에 불러도 Claude 는 한 번이다`() {
         val (cookie, attemptId) = answered()
         claudeSays("1. 없음 | -", "2. 없음 | -", "3. 없음 | -")

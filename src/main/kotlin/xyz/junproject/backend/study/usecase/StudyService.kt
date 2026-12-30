@@ -1032,7 +1032,7 @@ class StudyService(
     /**
      * 채점 제안(고침 1 의 11 · 13 · 고침 3 의 3 · 4) — 차례: 잠금 아래에서 계산한 상태가 그 시도의 CONFIRM 일 때만(아니면 Claude · 한도를 쓰지 않고 409) →
      * 저장된 제안이 있으면 그것(실패였으면 manual · 부르지 않는다) → 로그인한 계정의 요청일 때만(아니면 403 login_required manual) → 러너가 설정되어 있을 때만(아니면 한도를 쓰지 않고 503 manual) →
-     * 점유(`GradingClaimPort` — 남이 쥐면 409 in_progress · 장애면 503 unavailable) → 점유 뒤 잠금 아래에서 다시(이미 확정 · 저장이면 한도 · Claude 없이) →
+     * 점유(`GradingClaimPort` — 남이 쥐면 409 in_progress · 장애면 503 unavailable) → 점유 뒤 잠금 아래에서 다시(이미 확정 · 저장이면 한도 · Claude 없이) → 로그인도 다시(그 사이 끊겼으면 403) →
      * 하루 한도(점유를 쥔 쪽만 — 걸리면 저장 없이 429 · 장애면 저장 없이 503) → Claude(잠금 없이 · 기한 60초) → 저장(자리가 찬 `busy` 와 실행 자리의 한도는 저장 없이 429).
      * 표지 줄은 요소 줄이 이미 있으면 넣지 않는다. 확정 뒤에 도착한 제안은 저장만 한다(화면의 상태가 CONFIRM 이 아니어서 싣지 않는다)
      */
@@ -1096,7 +1096,7 @@ class StudyService(
             else -> return read as StudyOutcome.Rejected
         }
         val prompt = GradingPrompt.of(question.text, question.answerElements, attempt.answer)
-        return suggestionTail(requestId, action, subject, account, attemptId, attempt.answer, question.answerElements.size, prompt,
+        return suggestionTail(requestId, action, subject, presentedToken, account, attemptId, attempt.answer, question.answerElements.size, prompt,
             recheck = { val (gate, records) = gateOf(); passed(gate, records) }, store = ::store, respond = ::respondWith)
     }
 
@@ -1112,10 +1112,10 @@ class StudyService(
 
     /**
      * 채점 제안의 뒤쪽 — 학습 흐름의 제안과 복습의 제안(S4)이 함께 쓴다. 차례: 러너가 설정됨(아니면 한도를 쓰지 않고 503 manual) → 점유(남이 쥐면 409 in_progress ·
-     * 장애면 503 unavailable) → 점유 뒤 잠금 아래에서 다시([recheck] — null 이 아니면 그 결과로 끝) → 하루 한도(걸리면 저장 없이 429 · 장애면 저장 없이 503) →
+     * 장애면 503 unavailable) → 점유 뒤 잠금 아래에서 다시([recheck] — null 이 아니면 그 결과로 끝) → 로그인도 다시([account] 의 세션이 아니면 저장 없이 403) → 하루 한도(걸리면 저장 없이 429 · 장애면 저장 없이 503) →
      * Claude([prompt] · 잠금 없이 · 기한 60초 · 실행 자리가 부르지 않고 거절하면([neverRan]) 센 수를 돌려주고 저장 없이 429 — 다시 부를 수 있다) → [store](요소 줄 또는 표지 줄) → [respond]. 점유 뒤 제안 줄을 남기지 못하고 끝나는 길은 점유를 푼다(고침 4 의 3)
      */
-    private fun <R, T> suggestionTail(requestId: String, action: String, subject: String, account: SessionAccount, attemptId: UUID, learnerAnswer: String,
+    private fun <R, T> suggestionTail(requestId: String, action: String, subject: String, presentedToken: String?, account: SessionAccount, attemptId: UUID, learnerAnswer: String,
                                       count: Int, prompt: String, recheck: () -> StudyOutcome<T>?, store: (List<StudyElementCheck>) -> R,
                                       respond: (R) -> StudyOutcome<T>): StudyOutcome<T> {
         if (!grader.available) {
@@ -1140,6 +1140,17 @@ class StudyService(
         } catch (error: DataAccessException) {
             releaseClaim()
             return storageFailed(requestId, action, error)
+        }
+        // 로그인도 다시 — 여기까지 기다리는 사이 정지 · 로그아웃 · 탈퇴했으면 부르지 않는다
+        when (val current = progress.identify(requestId, presentedToken)) {
+            VisitorLookup.Unavailable -> {
+                releaseClaim()
+                return rejected(requestId, action, StudyRejection.STORAGE_UNAVAILABLE, "identify")
+            }
+            else -> if ((current as? VisitorLookup.Found)?.account?.accountId != account.accountId) {
+                releaseClaim()
+                return loginRequired(requestId, action, subject)
+            }
         }
         // 하루 한도 — 점유를 쥔 쪽만 쓴다. 걸려도 저장하지 않는다(저장하면 그 시도는 제안을 영영 받지 못한다)
         fun limited(code: String): StudyOutcome.Manual {
@@ -1826,7 +1837,7 @@ class StudyService(
         val shown = attempt.variant?.let { question.rephrasedQuestions.getOrNull(it) }
         val prompt = if (shown == null) GradingPrompt.of(question.text, question.answerElements, attempt.answer)
         else GradingPrompt.ofReview(shown.text, question.text, question.answerElements, attempt.answer)
-        return suggestionTail(requestId, action, subject, account, attemptId, attempt.answer, question.answerElements.size, prompt,
+        return suggestionTail(requestId, action, subject, presentedToken, account, attemptId, attempt.answer, question.answerElements.size, prompt,
             recheck = ::recheck, store = ::store, respond = { todayAfterWrite(requestId, action, visitorId) })
     }
 
