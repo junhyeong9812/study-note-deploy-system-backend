@@ -107,6 +107,19 @@ class MyRecordsTest {
     }
 
     @Test
+    fun `지운 로그에 방문자의 DB 번호가 남아 되살린 백업에서 다시 지울 수 있다 - 지우지 못했으면 번호가 없다`() {
+        val token = visitorWithRecords()
+        val visitorId = bed.fake.visitorsByHash.values.single().id
+        fun deletionLines() = bed.logs.lines.filter { it.contains("quiz my records deleted") }
+        bed.fake.failing += "deleteVisitor"
+        bed.deleteMyRecords(bed.visitorCookie(token), chatCookie())
+        assertTrue(deletionLines().last().endsWith(" visitor_id=-"), deletionLines().toString())
+        bed.fake.failing.clear()
+        bed.deleteMyRecords(bed.visitorCookie(token), chatCookie())
+        assertTrue(deletionLines().last().endsWith(" visitor_id=$visitorId"), deletionLines().toString())
+    }
+
+    @Test
     fun `퀴즈 기록은 지워졌는데 대화 이력이 실패하면 그렇다고 답하고 chat_session 은 만료시키지 않는다`() {
         val token = visitorWithRecords()
         bed.chatHistory.failing += "deleteHistory"

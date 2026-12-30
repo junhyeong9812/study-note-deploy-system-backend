@@ -79,7 +79,8 @@ class AccountSessionTest {
     @Test
     fun `로그인한 채 지우면 계정의 기록과 세션을 지운다`() {
         login()
-        assertEquals(DeleteOutcome.Deleted(0, 0), service(issuedAt).deleteMine("req-1", token))
+        val visitorId = (service(issuedAt).identify("req-1", token) as VisitorLookup.Found).visitor.id
+        assertEquals(DeleteOutcome.Deleted(0, 0, visitorId), service(issuedAt).deleteMine("req-1", token))
         assertEquals(listOf(7L), records.deletedAccounts)
         assertFalse("deleteVisitor" in records.calls)
         assertEquals(VisitorLookup.Unknown, service(issuedAt).identify("req-1", token))

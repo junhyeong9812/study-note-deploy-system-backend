@@ -563,7 +563,7 @@ class QuizService(
             PartDeletion.FAILED
         }
         val result = RecordDeletion(quiz, deletedAttempts, chat, readingMarks)
-        requestLog.log(requestId, "quiz my records deleted quiz=${quiz.name.lowercase()} attempts=$deletedAttempts readingMarks=$readingMarks chat=${chat.name.lowercase()}",
+        requestLog.log(requestId, "quiz my records deleted quiz=${quiz.name.lowercase()} attempts=$deletedAttempts readingMarks=$readingMarks chat=${chat.name.lowercase()} visitor_id=${(deleted as? DeleteOutcome.Deleted)?.visitorId ?: "-"}",
             if (result.complete) "info" else "error")
         return result
     }

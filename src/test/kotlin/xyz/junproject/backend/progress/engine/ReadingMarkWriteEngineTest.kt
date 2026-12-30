@@ -205,7 +205,7 @@ class ReadingMarkWriteEngineTest {
 
         assertEquals(listOf(ReadingMark("history/java/a", now), ReadingMark("history/java/c", now.plusSeconds(60))), store.readingMarksOf(visitorId))
         assertEquals(CountOutcome.Counted(0, 2), service.countForDeletion("req", token))
-        assertEquals(DeleteOutcome.Deleted(0, 2), service.deleteMine("req", token))
+        assertEquals(DeleteOutcome.Deleted(0, 2, visitorId), service.deleteMine("req", token))
         assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM reading_mark", Int::class.java), "방문자를 지우면 표시도 지워진다")
     }
 
