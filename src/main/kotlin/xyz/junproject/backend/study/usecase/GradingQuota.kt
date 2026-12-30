@@ -4,68 +4,125 @@ import org.springframework.data.redis.core.StringRedisTemplate
 import xyz.junproject.backend.chat.usecase.EscalatePort
 import xyz.junproject.backend.chat.usecase.EscalateRefusal
 import xyz.junproject.backend.chat.usecase.EscalateResult
+import xyz.junproject.backend.progress.domain.ReviewSchedule
+import xyz.junproject.backend.progress.usecase.SessionAccount
 import java.time.Clock
 import java.time.Instant
 
 /**
- * 한도 · 점유 포트의 답(S3b 고침 3 의 4) — 받음 · 거절(한도에 걸림 · 남이 쥠) · 장애(Redis 를 쓸 수 없음 — 거절이 아니다:
+ * 점유 포트의 답(S3b 고침 3 의 4) — 받음 · 거절(남이 쥠) · 장애(Redis 를 쓸 수 없음 — 거절이 아니다:
  * 제안은 표지 줄 없이 503 `unavailable` · manual 이고 장애가 풀리면 다시 부를 수 있다)
  */
 enum class GradingAccess { GRANTED, REFUSED, UNAVAILABLE }
 
+/** 한도의 답 — 받음 · 그 사람의 하루 한도 · 주인 아닌 사람 모두의 하루 한도 · 장애(Redis 를 쓸 수 없음 — 부르지 않는다) */
+sealed interface QuotaUse {
+    /** 이미 셌다 — [counters] 는 올린 수의 키(쓴 날의 것이라 자정을 넘겨 돌려줘도 그날의 수가 준다) */
+    data class Granted(val counters: List<String> = emptyList()) : QuotaUse
+    data object PersonLimit : QuotaUse
+    data object EveryoneLimit : QuotaUse
+    data object Unavailable : QuotaUse
+}
+
 /**
- * 채점 제안의 방문자 한도(S3b 고침 1 의 12) — 방문자(`study_visitor.id`) · 한국 날짜 하루 [RedisGradingQuota.DAILY_LIMIT].
- * 채팅 넘김의 방문자 한도(주소)와 따로 센다. 참이면 이미 센 것이다(되돌리지 않는다) · 계수가 실패하면 거짓(닫는다)
+ * Claude 를 부르기 전의 하루 한도(한국 날짜) — 채점 제안(단계 학습 · 복습을 합쳐)과 로드맵 질문이 저마다 하나씩 갖는다.
+ * 로그인한 계정으로만 센다. 채팅 넘김의 방문자 한도(주소)와 따로다
  */
 interface GradingQuotaPort {
-    fun tryUse(visitorId: Long): Boolean
+    /** 하나 쓰기 — [QuotaUse.Granted] 가 아니면 어느 수도 올리지 않았다 */
+    fun use(account: SessionAccount): QuotaUse
 
-    /** 장애를 따로 돌려주는 판(고침 3 의 4). 껍데기: 기본은 [tryUse] 를 받음 · 거절로 옮길 뿐 — 구현 워커가 Redis 판에서 장애를 가른다 */
-    fun use(visitorId: Long): GradingAccess = if (tryUse(visitorId)) GradingAccess.GRANTED else GradingAccess.REFUSED
+    /** 하나 돌려주기 — 실행 자리가 부르지 않고 거절했을 때([neverRan]). 던지지 않는다 */
+    fun giveBack(used: QuotaUse.Granted)
 
     companion object {
         /** 한도가 없는 곳 — 늘 닫는다 */
         val CLOSED: GradingQuotaPort = object : GradingQuotaPort {
-            override fun tryUse(visitorId: Long): Boolean = false
+            override fun use(account: SessionAccount): QuotaUse = QuotaUse.Unavailable
+            override fun giveBack(used: QuotaUse.Granted) {}
         }
     }
 }
 
+/** 실행 자리가 Claude 를 부르지 않고 거절했다(자리가 참 · 실행 자리의 한도) — 센 수를 돌려주고, 나중에 다시 청할 수 있다 */
+val EscalateRefusal.neverRan: Boolean get() = this == EscalateRefusal.BUSY || this == EscalateRefusal.LIMIT_REACHED
+
+/** 하루 한도 — 주인 한 사람 · 그 밖의 한 사람 · 주인 아닌 사람 모두. 모두의 수는 실행 자리의 하루 몫에서 주인의 몫을 뺀 것이다 */
+data class QuotaLimits(val owner: Int, val member: Int, val everyMember: Int) {
+    companion object {
+        /** 실행 자리의 `grading` 하루 몫 300 */
+        val GRADING = QuotaLimits(owner = 60, member = 15, everyMember = 240)
+        /** 실행 자리의 `roadmap` 하루 몫 40 */
+        val ROADMAP = QuotaLimits(owner = 20, member = 3, everyMember = 20)
+    }
+}
+
 /**
- * Redis 의 계수(채팅 넘김의 방문자 한도와 같은 꼴) — 키 `study-grading:<서울의 날짜>:<방문자 번호>` 를 INCR 하고 EXPIRE 이틀.
- * 한도를 넘친 증가는 되돌리지 않는다(거절로 끝난다). 저장소의 예외는 던지지 않고 [GradingAccess.UNAVAILABLE](장애 — 한도 초과가 아니다 · 고침 3 의 4)
- * [keyPrefix] 가 다르면 따로 센다 — 기본은 채점 제안의 것(로드맵 에이전트가 제 앞부분을 준다)
+ * Redis 의 계수 — 키 `<앞부분><서울의 날짜>:account:<계정 번호>` 와(주인이 아니면) `<앞부분><날짜>:members`, 만료 이틀.
+ * 방문자 번호가 아니라 계정 번호로 센다 — "내 기록 지우기"가 방문자 번호를 새로 만들어도 그날의 수가 남는다.
+ * 견줌과 올림을 한 스크립트로 한다 — 두 자리의 요청이 겹쳐도 한도를 넘지 않고, 거절된 요청은 어느 수도 건드리지 않는다
  */
 class RedisGradingQuota(
     private val redis: StringRedisTemplate,
     private val clock: Clock,
-    private val dailyLimit: Int = DAILY_LIMIT,
+    private val limits: QuotaLimits = QuotaLimits.GRADING,
     private val keyPrefix: String = KEY_PREFIX,
 ) : GradingQuotaPort {
     companion object {
-        const val DAILY_LIMIT = 60
         private val log = org.slf4j.LoggerFactory.getLogger(RedisGradingQuota::class.java)
         private const val KEY_PREFIX = "study-grading:"
         private val TIME_TO_LIVE: java.time.Duration = java.time.Duration.ofDays(2)
+
+        /** KEYS 마다의 한도가 같은 차례의 ARGV, 마지막 ARGV 는 만료(초). 걸린 키의 차례(1부터)를, 모두 받으면 0 을 돌려준다 */
+        internal val USE_SCRIPT = org.springframework.data.redis.core.script.DefaultRedisScript(
+            """
+            for index = 1, #KEYS do
+              if tonumber(redis.call('GET', KEYS[index]) or '0') >= tonumber(ARGV[index]) then return index end
+            end
+            for index = 1, #KEYS do
+              redis.call('INCR', KEYS[index])
+              redis.call('EXPIRE', KEYS[index], ARGV[#KEYS + 1])
+            end
+            return 0
+            """.trimIndent(),
+            java.lang.Long::class.java,
+        )
+
+        /** 0 아래로는 내리지 않는다 — 만료된 키를 음수로 되살리면 한도가 늘어난다 */
+        internal val GIVE_BACK_SCRIPT = org.springframework.data.redis.core.script.DefaultRedisScript(
+            """
+            for index = 1, #KEYS do
+              if tonumber(redis.call('GET', KEYS[index]) or '0') > 0 then redis.call('DECR', KEYS[index]) end
+            end
+            return 0
+            """.trimIndent(),
+            java.lang.Long::class.java,
+        )
     }
 
-    override fun tryUse(visitorId: Long): Boolean = use(visitorId) == GradingAccess.GRANTED
-
-    override fun use(visitorId: Long): GradingAccess {
-        if (dailyLimit <= 0) return GradingAccess.REFUSED
-        return try {
-            val date = clock.instant().atZone(xyz.junproject.backend.progress.domain.ReviewSchedule.ZONE).toLocalDate().toString()
-            val key = "$keyPrefix$date:$visitorId"
-            val count = redis.opsForValue().increment(key) ?: return GradingAccess.UNAVAILABLE
-            // 만료 설정의 실패는 장애가 아니다 — 센 값으로 판정하고 기록만(고침 4 의 4 · 키에 날짜가 있어 계수에는 영향이 없다)
-            try {
-                redis.expire(key, TIME_TO_LIVE)
-            } catch (error: Exception) {
-                log.warn("study grading quota expire failed: {}", error.javaClass.simpleName)
-            }
-            if (count <= dailyLimit) GradingAccess.GRANTED else GradingAccess.REFUSED
+    override fun use(account: SessionAccount): QuotaUse {
+        val day = "$keyPrefix${ReviewSchedule.dateOf(clock.instant())}"
+        val person = "$day:account:${account.accountId}"
+        val counters = if (account.owner) listOf(person) else listOf(person, "$day:members")
+        val ceilings = if (account.owner) listOf(limits.owner) else listOf(limits.member, limits.everyMember)
+        val reached = try {
+            redis.execute(USE_SCRIPT, counters, *(ceilings + TIME_TO_LIVE.seconds).map(Any::toString).toTypedArray())?.toLong()
         } catch (_: Exception) {
-            GradingAccess.UNAVAILABLE
+            null
+        }
+        return when (reached) {
+            0L -> QuotaUse.Granted(counters)
+            1L -> QuotaUse.PersonLimit
+            2L -> QuotaUse.EveryoneLimit
+            else -> QuotaUse.Unavailable
+        }
+    }
+
+    override fun giveBack(used: QuotaUse.Granted) {
+        try {
+            redis.execute(GIVE_BACK_SCRIPT, used.counters)
+        } catch (error: Exception) {
+            log.warn("claude quota give back failed: {}", error.javaClass.simpleName)
         }
     }
 }

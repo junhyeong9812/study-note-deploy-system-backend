@@ -91,7 +91,7 @@ class StudyTopicContractSampleTest {
 
     @Test
     fun `topic 응답의 꼴은 저장소의 표본 JSON 과 같다`() {
-        val cookie = bed.knownVisitor()
+        val cookie = bed.loggedIn(bed.knownVisitor())
         predictAndContrast(ALPHA.order, cookie)
         // Q1 ANSWER — 힌트 둘
         ok(bed.hint("Q1", "첫 초안 — 둘로 나눠 지킨다고 쓴다", cookie, hintId = fixed(3, 1), topic = TOPIC), "Q1 힌트 1")
@@ -104,8 +104,8 @@ class StudyTopicContractSampleTest {
         answer(3, cookie)
         // Q4 CONFIRM — 제안 실패(manual)
         answer(4, cookie)
-        bed.grader.answer = { EscalateResult.Refused(EscalateRefusal.LIMIT_REACHED) }
-        assertEquals(429, bed.suggest(fixed(11, 4), cookie).status, "준비: Q4 제안 실패")
+        bed.grader.answer = { EscalateResult.Refused(EscalateRefusal.TIMEOUT) }
+        assertEquals(503, bed.suggest(fixed(11, 4), cookie).status, "준비: Q4 제안 실패")
         // Q5 RETRY · Q6 DONE(맞음) · Q7 DONE(포기)
         answer(5, cookie); confirm(5, cookie, listOf(true, false))
         answer(6, cookie); confirm(6, cookie, listOf(true, true))

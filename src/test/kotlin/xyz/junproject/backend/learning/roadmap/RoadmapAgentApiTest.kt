@@ -41,6 +41,7 @@ import xyz.junproject.backend.quiz.opinion.InMemoryRedis
 import xyz.junproject.backend.quiz.usecase.NewVisitorLimit
 import xyz.junproject.backend.shared.infra.RequestLog
 import xyz.junproject.backend.study.FakeGrader
+import xyz.junproject.backend.study.usecase.QuotaLimits
 import xyz.junproject.backend.study.usecase.RedisGradingQuota
 import xyz.junproject.backend.study.usecase.StudyService
 import java.time.Clock
@@ -82,7 +83,7 @@ class RoadmapAgentApiTest {
         @Bean @Primary fun roadmapRedis(): StringRedisTemplate = redis.redis
         @Bean @Primary fun roadmapAgent(paths: LearningPathService, study: StudyService, chat: ChatService): RoadmapAgentService =
             RoadmapAgentService(paths, world.progress, study, chat, claude,
-                RedisGradingQuota(redis.redis, world.clock, RoadmapAgentService.DAILY_LIMIT, "study-roadmap:"), world.clock, world.logs.requestLog)
+                RedisGradingQuota(redis.redis, world.clock, QuotaLimits.ROADMAP, "study-roadmap:"), world.clock, world.logs.requestLog)
     }
 
     @Autowired private lateinit var context: WebApplicationContext
@@ -116,7 +117,7 @@ class RoadmapAgentApiTest {
         assertEquals("no-store", response.getHeader(HttpHeaders.CACHE_CONTROL))
     }
 
-    private fun learner() = world.knownVisitor().also { (_, visitor) -> world.seedCompleted(visitor, PLAIN, SEEDED) }
+    private fun learner() = world.knownVisitor().let { (cookie, visitor) -> world.seedCompleted(visitor, PLAIN, SEEDED); world.loggedIn(cookie) to visitor }
 
     @Suppress("UNCHECKED_CAST")
     private fun topicsOf(data: Map<String, Any?>): List<Any?> = (data["recommendations"] as List<Map<String, Any?>>).map { it["topic"] }
@@ -162,18 +163,18 @@ class RoadmapAgentApiTest {
     @Test
     fun `하루 한도를 넘거나 아는 방문자가 아니거나 실행 자리가 없으면 Claude 를 부르지 않는다`() {
         val (cookie, _) = learner()
-        repeat(RoadmapAgentService.DAILY_LIMIT) { assertEquals(200, ask(cookie).status) }
+        repeat(QuotaLimits.ROADMAP.owner) { assertEquals(200, ask(cookie).status) }
         assertRejected(429, "daily_limit", ask(cookie))
-        assertEquals(RoadmapAgentService.DAILY_LIMIT, claude.calls.get())
+        assertEquals(QuotaLimits.ROADMAP.owner, claude.calls.get())
         val visitors = world.fake.visitorsByHash.size
-        assertRejected(409, "no_record", ask(null))
+        assertRejected(401, "login_required", ask(null))
         assertEquals("none", client.data(messages(null))["progress"])
         assertEquals(visitors, world.fake.visitorsByHash.size)
         assertRejected(422, "invalid_request", ask(cookie, "가".repeat(1_001)))
         claude.available = false
         assertRejected(503, "claude_unavailable", ask(world.knownVisitor().first))
         assertEquals(false, client.data(messages(cookie))["available"])
-        assertEquals(RoadmapAgentService.DAILY_LIMIT, claude.calls.get())
+        assertEquals(QuotaLimits.ROADMAP.owner, claude.calls.get())
     }
 
     @Test
@@ -182,7 +183,7 @@ class RoadmapAgentApiTest {
         listOf(1, 2).forEach { moment ->
             val (cookie, _) = learner()
             var reads = 0
-            world.records.afterFoldedRead = { visitorId -> if (++reads == moment) world.fake.deleteVisitor(visitorId) }
+            world.records.afterFoldedRead = { visitorId -> if (++reads == moment) world.deleteRecordsOf(visitorId) }
             assertRejected(409, "visitor_changed", ask(cookie))
             assertTrue(reads >= moment, "준비: $moment 번째 읽기에서 지우지 못했다")
             assertEquals(0, claude.calls.get())
@@ -191,7 +192,7 @@ class RoadmapAgentApiTest {
 
         world.records.afterFoldedRead = null
         val (secondCookie, second) = learner()
-        claude.answer = { world.fake.deleteVisitor(second.id); EscalateResult.Answered("답\n[추천: 없음]", false) }
+        claude.answer = { world.deleteRecordsOf(second.id); EscalateResult.Answered("답\n[추천: 없음]", false) }
         val reply = client.data(ask(secondCookie))
         assertEquals(listOf<Any?>("답", false), listOf(reply["answer"], reply["saved"]))
         assertTrue(redis.lists.isEmpty())

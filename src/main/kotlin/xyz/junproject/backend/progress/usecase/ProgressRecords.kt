@@ -81,6 +81,9 @@ data class AnswerSubmission(
     val questionHash: String,
 )
 
+/** 질문 하나의 지난 답을 다시 볼 때 본문을 읽는 수 — 바뀌기 전 질문의 답까지 합쳐 센다 */
+const val QUESTION_ANSWERS = 100
+
 /** 저장된 시도 + 그 채점(없으면 null) */
 data class StoredAttempt(
     val attemptId: UUID,
@@ -413,6 +416,9 @@ sealed interface TopicReportWrite {
 /** 저장된 예측 · 대조의 갈래 — 새로 넣음 · 같은 번호의 재전송(처음 결과) · 이미 낸 절(다른 번호 — 처음 것이 그대로) */
 enum class StudyWriteResult { SAVED, REPLAYED, ALREADY }
 
+/** 쓴 글의 총량이 상한에 닿아 새 글을 넣지 않음 — 넣던 트랜잭션은 되돌려진다. 저장소의 장애가 아니라 DataAccessException 이 아니다 */
+class RecordFull : RuntimeException("record full")
+
 /**
  * 예측 · 대조를 넣은 결과 — 판정의 차례: 같은 번호 → 남의 번호 → 이미 낸 절 → 지금 상태가 아님 → 그날의 상한 → 넣기.
  * 같은 번호는 같은 방문자 · 같은 주제 · 같은 절일 때만 처음 결과(지금의 기록)이고, 다른 주제 · 절이면 남의 번호와 같게 [IdTaken](고침 2 의 2)
@@ -489,7 +495,10 @@ interface ProgressRecords {
      * 낸 시각 오름차순 — 답 본문 없이(명세 16). 질문 목록의 상태 계산이 쓴다.
      */
     fun attemptsOfTopic(visitorId: Long, topicPath: String): List<AttemptSummary>
-    /** 이 방문자의 그 질문 하나의 시도 — 답 본문 포함(쓴 답의 본문은 질문 하나 단위로만 읽는다, 명세 16). 낸 시각 오름차순 */
+    /**
+     * 이 방문자의 그 질문 하나의 시도 가운데 최근 [QUESTION_ANSWERS]개 — 답 본문 포함(쓴 답의 본문은 질문 하나 단위로만 읽는다, 명세 16).
+     * 낸 시각 오름차순. 질문이 바뀌기 전의 답도 함께 센다 — 지금 질문에 답한 적이 있는지는 줄이지 않는 [attemptsOfTopic] 으로 본다
+     */
     fun attemptsOfQuestion(visitorId: Long, topicPath: String, questionNumber: Int): List<StoredAttempt>
     /** 이 방문자의 고른 시도들 — 답 본문 포함 · 한 번의 조회(진행을 아는 채팅의 "내 답" — 고른 것만 읽는다). 남의 시도 번호는 빠진다 */
     fun answersOf(visitorId: Long, attemptIds: Collection<UUID>): List<StoredAttempt>

@@ -38,6 +38,7 @@ import xyz.junproject.backend.study.visitorAtAlphaQuiz
 import xyz.junproject.backend.study.visitorIdOf
 import xyz.junproject.backend.study.wikiAttemptIds
 import xyz.junproject.backend.study.wikiStatus
+import xyz.junproject.backend.study.usecase.QuotaUse
 import java.time.Duration
 import java.util.UUID
 
@@ -122,7 +123,7 @@ class ReviewAnswerTest {
 
     @Test
     fun `elements 모드의 제안은 Claude 를 한 번 부르고 보인 바꾼 질문과 원래 질문과 원래 요소를 싣는다`() {
-        val cookie = bed.knownVisitor()
+        val cookie = bed.loggedIn(bed.knownVisitor())
         bed.dueToday(cookie, STAGED_TOPIC, 1)
         val attemptId = UUID.randomUUID()
         bed.answerItem(itemOf(cookie, STAGED_TOPIC, "Q1"), cookie, attemptId = attemptId)
@@ -150,7 +151,7 @@ class ReviewAnswerTest {
 
     @Test
     fun `elements 모드의 제안이 busy 로 거절되면 저장하지 않아 다시 부르면 제안을 받는다`() {
-        val cookie = bed.knownVisitor()
+        val cookie = bed.loggedIn(bed.knownVisitor())
         bed.dueToday(cookie, STAGED_TOPIC, 1)
         val attemptId = UUID.randomUUID()
         bed.answerItem(itemOf(cookie, STAGED_TOPIC, "Q1"), cookie, attemptId = attemptId)
@@ -167,11 +168,35 @@ class ReviewAnswerTest {
         assertEquals(2, bed.grader.calls.get())
     }
 
+    @Test
+    fun `복습의 제안도 로그인한 사람만 받고 단계 학습과 같은 한도로 센다`() {
+        val anonymous = bed.knownVisitor()
+        bed.dueToday(anonymous, STAGED_TOPIC, 1)
+        val attemptId = UUID.randomUUID()
+        bed.answerItem(itemOf(anonymous, STAGED_TOPIC, "Q1"), anonymous, attemptId = attemptId)
+        val refused = bed.reviewSuggest(attemptId, anonymous)
+        assertEquals(403, refused.status)
+        assertEquals("login_required", bed.errorCode(refused))
+        assertEquals(0, bed.grader.calls.get() + bed.gradingQuota.asked.size + bed.gradingClaim.asked.size, "Claude · 한도 · 점유를 썼다")
+        assertFalse(itemOf(anonymous, STAGED_TOPIC, "Q1").containsKey("suggestion"), "표지 줄을 남겼다")
+
+        val member = bed.loggedIn(anonymous, owner = false)
+        bed.gradingQuota.answer = QuotaUse.EveryoneLimit
+        val limited = bed.reviewSuggest(attemptId, member)
+        assertEquals(429, limited.status)
+        assertEquals("daily_limit_all", bed.errorCode(limited))
+        assertFalse(itemOf(member, STAGED_TOPIC, "Q1").containsKey("suggestion"), "한도가 실패로 저장되었다")
+        bed.gradingQuota.answer = QuotaUse.Granted()
+        bed.grader.answer = { EscalateResult.Answered("1. 없음 | -\n2. 없음 | -\n3. 없음 | -", false) }
+        assertEquals(200, bed.reviewSuggest(attemptId, member).status)
+        assertEquals(listOf(false, false), bed.gradingQuota.asked.map { it.owner })
+    }
+
     // ── self 모드 ───────────────────────────────────────
 
     @Test
     fun `콘텐츠가 없는 주제의 복습은 스스로 채점이고 Claude 를 부르지 않는다`() {
-        val cookie = bed.knownVisitor()
+        val cookie = bed.loggedIn(bed.knownVisitor())
         bed.dueToday(cookie, PLAIN_TOPIC, 1)
         val item = itemOf(cookie, PLAIN_TOPIC, "Q1")
         assertEquals("self", item["mode"])

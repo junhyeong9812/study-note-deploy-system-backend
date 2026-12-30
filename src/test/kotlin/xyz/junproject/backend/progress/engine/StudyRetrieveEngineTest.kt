@@ -150,7 +150,7 @@ class StudyRetrieveEngineTest {
 
     @Test
     fun `제안의 실패는 Claude 쪽의 표지 줄로 남는다`() {
-        val cookie = bed.visitorAtAlphaQuiz()
+        val cookie = bed.loggedIn(bed.visitorAtAlphaQuiz())
         val attemptId = UUID.randomUUID()
         bed.answer("Q1", cookie, attemptId = attemptId)
         bed.grader.answer = { EscalateResult.Refused(EscalateRefusal.TIMEOUT) }

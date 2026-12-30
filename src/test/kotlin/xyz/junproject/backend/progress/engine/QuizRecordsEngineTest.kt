@@ -93,6 +93,21 @@ class QuizRecordsEngineTest {
     }
 
     @Test
+    fun `질문 하나의 답 본문은 최근 100개까지만 오래된 것부터 내고 본문 없는 요약은 줄이지 않는다`() {
+        val visitor = store.createVisitor("h1", today, now)
+        // 끝의 셋은 같은 시각 — 시각이 같으면 시도 번호의 차례다
+        val stored = (1..103).map { order -> record(visitor.id, "cs/os/process", 2, now.plusSeconds(minOf(order, 101).toLong()), answer = "답 $order") }
+        val inOrder = store.attemptsOfTopic(visitor.id, "cs/os/process").map { it.attemptId }
+        assertEquals(103, inOrder.size)
+        assertEquals(stored.take(100).map { it.attemptId }, inOrder.take(100))
+
+        val read = store.attemptsOfQuestion(visitor.id, "cs/os/process", 2)
+
+        assertEquals(inOrder.takeLast(100), read.map { it.attemptId })
+        assertEquals(stored.associate { it.attemptId to it.answer }.filterKeys { it in inOrder.takeLast(100) }, read.associate { it.attemptId to it.answer })
+    }
+
+    @Test
     fun `최근 시도 읽기는 가장 최근 줄부터 정한 수까지 낸 차례로 낸다`() {
         val visitor = store.createVisitor("h1", today, now)
         val other = store.createVisitor("h2", today, now)

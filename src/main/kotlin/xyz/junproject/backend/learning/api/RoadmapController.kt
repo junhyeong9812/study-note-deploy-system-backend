@@ -38,8 +38,10 @@ class RoadmapController(
 ) {
     private fun statusOf(reason: RoadmapRejection): HttpStatus = when (reason) {
         RoadmapRejection.INVALID_REQUEST -> HttpStatus.UNPROCESSABLE_ENTITY
+        RoadmapRejection.LOGIN_REQUIRED -> HttpStatus.UNAUTHORIZED
         RoadmapRejection.NO_RECORD, RoadmapRejection.VISITOR_CHANGED -> HttpStatus.CONFLICT
-        RoadmapRejection.DAILY_LIMIT, RoadmapRejection.CLAUDE_LIMIT, RoadmapRejection.CLAUDE_DISABLED, RoadmapRejection.CLAUDE_BUSY -> HttpStatus.TOO_MANY_REQUESTS
+        RoadmapRejection.DAILY_LIMIT, RoadmapRejection.DAILY_LIMIT_ALL, RoadmapRejection.CLAUDE_LIMIT, RoadmapRejection.CLAUDE_DISABLED,
+        RoadmapRejection.CLAUDE_BUSY -> HttpStatus.TOO_MANY_REQUESTS
         RoadmapRejection.CLAUDE_TIMEOUT -> HttpStatus.GATEWAY_TIMEOUT
         RoadmapRejection.CLAUDE_UNAVAILABLE, RoadmapRejection.CONTENT_UNAVAILABLE, RoadmapRejection.STORAGE_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE
     }

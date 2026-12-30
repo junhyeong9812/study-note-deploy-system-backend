@@ -38,7 +38,8 @@ class FakeProgressRecords : ProgressRecords {
      * 새로 더하는 함수도 [call] 을 먼저 부른다(그래야 이 값과 [failing] 이 듣는다)
      */
     @Volatile var failingAll = false
-    val calls = mutableListOf<String>()
+    /** 동시에 온 요청들이 함께 적는다 */
+    val calls: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
     val visitorsByHash = linkedMapOf<String, Visitor>()
     val attemptOwners = linkedMapOf<UUID, Long>()
     val attempts = linkedMapOf<UUID, StoredAttempt>()
@@ -74,7 +75,9 @@ class FakeProgressRecords : ProgressRecords {
 
     override fun findSessionVisitor(tokenHash: String, now: Instant): SessionVisitor? {
         call("findSessionVisitor")
-        return sessions[tokenHash]?.takeIf { it.expiresAt.isAfter(now) }?.let { session -> session.copy(status = accounts[session.githubId]?.status ?: session.status) }
+        return sessions[tokenHash]?.takeIf { it.expiresAt.isAfter(now) }?.let { session ->
+            session.copy(status = accounts[session.githubId]?.status ?: session.status, visitor = visitorsByHash["account:${session.accountId}"] ?: session.visitor)
+        }
     }
 
     override fun extendSession(tokenHash: String, expiresAt: Instant, onlyIfBefore: Instant): Int {
@@ -245,7 +248,7 @@ class FakeProgressRecords : ProgressRecords {
     override fun attemptsOfQuestion(visitorId: Long, topicPath: String, questionNumber: Int): List<StoredAttempt> {
         call("attemptsOfQuestion")
         questionReads += Triple(visitorId, topicPath, questionNumber)
-        return visibleOf(visitorId).filter { it.topicPath == topicPath && it.questionNumber == questionNumber }.sortedBy { it.submittedAt }
+        return visibleOf(visitorId).filter { it.topicPath == topicPath && it.questionNumber == questionNumber }.sortedBy { it.submittedAt }.takeLast(QUESTION_ANSWERS)
     }
 
     /** 고른 시도 읽기가 받은 시도 번호들 — 진행 조각이 본문을 몇 개 읽는지 본다 */

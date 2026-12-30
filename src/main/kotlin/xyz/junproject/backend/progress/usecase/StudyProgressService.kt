@@ -13,8 +13,8 @@ import java.time.Instant
 import java.time.Period
 import java.util.UUID
 
-/** 로그인한 요청의 계정 — [githubLogin] 은 표시용(없으면 null) */
-data class SessionAccount(val accountId: Long, val githubLogin: String?)
+/** 로그인한 요청의 계정 — [githubLogin] 은 표시용(없으면 null) · [owner] 는 주인(설정의 허용 목록에 있는 계정) */
+data class SessionAccount(val accountId: Long, val githubLogin: String?, val owner: Boolean = false)
 
 /** 지금 듣는 계정 세션의 범위 — [allowedGithubIds] = 설정의 허용 목록(GitHub 숫자 id). 비면 로그인 기능이 꺼진 것이라 세션 표를 보지 않는다 */
 data class AccountSessions(val allowedGithubIds: Set<Long>) {
@@ -52,6 +52,8 @@ sealed interface SubmitOutcome {
     data object InvalidInput : SubmitOutcome
     data object AnswerTooLong : SubmitOutcome
     data object DailyLimitReached : SubmitOutcome
+    /** 쓴 글의 총량이 상한에 닿음 — 지우기 전에는 새 글을 저장하지 않는다 */
+    data object RecordFull : SubmitOutcome
     /** 같은 시도 번호를 다른 방문자가 이미 씀 */
     data object AttemptIdTaken : SubmitOutcome
     /** 모르는 방문자(쿠키 없음 · 모르는 토큰)의 첫 답인데 새 방문자 발급의 상한에 닿음 — 저장하지 않고 토큰도 만들지 않는다(명세 18.2) */
@@ -74,9 +76,9 @@ sealed interface CountOutcome {
     data object StorageUnavailable : CountOutcome
 }
 
-/** [readingMarks] = 지우기 전에 지금 "읽음"이던 서로 다른 주제의 수 */
+/** [readingMarks] = 지우기 전에 지금 "읽음"이던 서로 다른 주제의 수 · [visitorId] = 지운 방문자 줄의 DB 번호(쿠키로 쓸 수 있는 값이 아니다 · 모르는 방문자면 null) */
 sealed interface DeleteOutcome {
-    data class Deleted(val attempts: Int, val readingMarks: Int = 0) : DeleteOutcome
+    data class Deleted(val attempts: Int, val readingMarks: Int = 0, val visitorId: Long? = null) : DeleteOutcome
     data object StorageUnavailable : DeleteOutcome
 }
 
@@ -99,6 +101,8 @@ sealed interface StudyWriteOutcome {
     data object IdTaken : StudyWriteOutcome
     data object NotCurrent : StudyWriteOutcome
     data object DailyLimitReached : StudyWriteOutcome
+    /** 쓴 글의 총량이 상한에 닿음 */
+    data object RecordFull : StudyWriteOutcome
     /** 모르는 방문자의 첫 예측인데 새 방문자 발급의 상한에 닿음 — 저장하지 않고 토큰도 만들지 않는다 */
     data object NewVisitorRateLimited : StudyWriteOutcome
     data object StorageUnavailable : StudyWriteOutcome
@@ -238,7 +242,7 @@ class StudyProgressService(
                 logStorageFailure(requestId, "extend session", error)
             }
         }
-        return VisitorLookup.Found(session.visitor, SessionAccount(session.accountId, session.githubLogin))
+        return VisitorLookup.Found(session.visitor, SessionAccount(session.accountId, session.githubLogin, accountSessions.allowedByConfiguration(session.githubId)))
     }
 
     /**
@@ -312,6 +316,9 @@ class StudyProgressService(
             }
             requestLog.log(requestId, "progress answer saved $subject length=$length newVisitor=false")
             return SubmitOutcome.Saved(stored, cookieToken, newVisitor = false)
+        } catch (_: RecordFull) {
+            requestLog.log(requestId, "progress answer rejected(record full) $subject length=$length", "warning")
+            return SubmitOutcome.RecordFull
         } catch (error: DataAccessException) {
             logStorageFailure(requestId, "submit answer($subject)", error)
             return SubmitOutcome.StorageUnavailable
@@ -411,6 +418,7 @@ class StudyProgressService(
         StudyWriteOutcome.IdTaken -> "rejected(id taken)"
         StudyWriteOutcome.NotCurrent -> "rejected(not current)"
         StudyWriteOutcome.DailyLimitReached -> "rejected(daily limit)"
+        StudyWriteOutcome.RecordFull -> "rejected(record full)"
         StudyWriteOutcome.NewVisitorRateLimited -> "rejected(new visitor rate limited)"
         StudyWriteOutcome.StorageUnavailable -> "unavailable"
     }
@@ -458,6 +466,8 @@ class StudyProgressService(
             }
             val written = records.recordPrediction(visitor.id, prediction, isCurrent, dayStart, dayEnd, DAILY_PREDICTION_LIMIT)
             return outcomeOf(written, presentedToken!!).also { logStudyWrite(requestId, "prediction", subject, it, newVisitor = false) }    // Found 는 꼴이 맞는 제시된 토큰에서만
+        } catch (_: RecordFull) {
+            return StudyWriteOutcome.RecordFull.also { logStudyWrite(requestId, "prediction", subject, it, newVisitor = false) }
         } catch (error: DataAccessException) {
             logStorageFailure(requestId, "prediction($subject)", error)
             return StudyWriteOutcome.StorageUnavailable
@@ -484,6 +494,8 @@ class StudyProgressService(
             }
             val written = records.recordContrast(visitor.id, contrast, isCurrent, dayStart, dayEnd, DAILY_CONTRAST_LIMIT, onSaved)
             return outcomeOf(written, presentedToken!!).also { logStudyWrite(requestId, "contrast", subject, it, newVisitor = false) }
+        } catch (_: RecordFull) {
+            return StudyWriteOutcome.RecordFull.also { logStudyWrite(requestId, "contrast", subject, it, newVisitor = false) }
         } catch (error: DataAccessException) {
             logStorageFailure(requestId, "contrast($subject)", error)
             return StudyWriteOutcome.StorageUnavailable
@@ -549,7 +561,7 @@ class StudyProgressService(
     fun attemptsOfTopic(requestId: String, presentedToken: String?, topicPath: String): VisitorRead<List<AttemptSummary>> =
         readFor(requestId, presentedToken, "list topic attempts") { visitor -> records.attemptsOfTopic(visitor.id, topicPath) }
 
-    /** 그 질문 하나의 시도(답 본문 포함, 낸 시각 차례) — 다시 보기(명세 16 · 18.1) */
+    /** 그 질문 하나의 최근 시도 [QUESTION_ANSWERS]개(답 본문 포함, 낸 시각 차례) — 다시 보기(명세 16 · 18.1) */
     fun attemptsOfQuestion(requestId: String, presentedToken: String?, topicPath: String, questionNumber: Int): VisitorRead<List<StoredAttempt>> =
         readFor(requestId, presentedToken, "list question attempts") { visitor -> records.attemptsOfQuestion(visitor.id, topicPath, questionNumber) }
 
@@ -718,7 +730,7 @@ class StudyProgressService(
             val readingMarks = records.readingMarksOf(visitor.id).size
             val deleted = if (account == null) records.deleteVisitor(visitor.id) else records.deleteAccountRecords(account.accountId)
             requestLog.log(requestId, "progress visitor deleted attempts=$deleted readingMarks=$readingMarks")
-            DeleteOutcome.Deleted(deleted, readingMarks)
+            DeleteOutcome.Deleted(deleted, readingMarks, visitor.id)
         } catch (error: DataAccessException) {
             logStorageFailure(requestId, "delete", error)
             DeleteOutcome.StorageUnavailable

@@ -7,17 +7,19 @@ import xyz.junproject.backend.chat.usecase.EscalatePort
 import xyz.junproject.backend.chat.usecase.EscalateRefusal
 import xyz.junproject.backend.chat.usecase.EscalateResult
 import xyz.junproject.backend.progress.domain.ReviewSchedule
+import xyz.junproject.backend.progress.usecase.SessionAccount
 import xyz.junproject.backend.progress.usecase.StudyProgressService
 import xyz.junproject.backend.progress.usecase.TopicReport
 import xyz.junproject.backend.progress.usecase.VisitorLookup
 import xyz.junproject.backend.progress.usecase.VisitorRead
 import xyz.junproject.backend.quiz.usecase.ProgressLoad
 import xyz.junproject.backend.shared.infra.RequestLog
-import xyz.junproject.backend.study.usecase.GradingAccess
 import xyz.junproject.backend.study.usecase.GradingQuotaPort
+import xyz.junproject.backend.study.usecase.QuotaUse
 import xyz.junproject.backend.study.usecase.ReviewItemState
 import xyz.junproject.backend.study.usecase.StudyOutcome
 import xyz.junproject.backend.study.usecase.StudyService
+import xyz.junproject.backend.study.usecase.neverRan
 import java.text.Normalizer
 import java.time.Clock
 import java.time.Duration
@@ -28,12 +30,16 @@ import kotlin.math.abs
 /** 로드맵 에이전트가 답하지 못하는 까닭 — 컨트롤러가 응답의 상태와 code(이름의 소문자)로 옮긴다 */
 enum class RoadmapRejection {
     INVALID_REQUEST,
-    /** 아는 방문자가 아님(쿠키 없음 · 모르는 토큰) 또는 학습 기록이 하나도 없음 */
+    /** 지금 살아 있고 허용된 계정의 세션이 아님(쿠키 없음 · 익명의 방문자 · 만료 · 로그인 기능 꺼짐) */
+    LOGIN_REQUIRED,
+    /** 학습 기록이 하나도 없음 */
     NO_RECORD,
     /** 재료를 읽는 사이 방문자가 바뀜(로그인 · 기록 지우기) */
     VISITOR_CHANGED,
-    /** 방문자의 하루 한도 */
+    /** 그 사람의 하루 한도 */
     DAILY_LIMIT,
+    /** 주인 아닌 사람 모두의 하루 한도 */
+    DAILY_LIMIT_ALL,
     CLAUDE_LIMIT, CLAUDE_DISABLED, CLAUDE_BUSY, CLAUDE_TIMEOUT, CLAUDE_UNAVAILABLE,
     CONTENT_UNAVAILABLE, STORAGE_UNAVAILABLE,
 }
@@ -72,8 +78,6 @@ class RoadmapAgentService(
     private val requestLog: RequestLog,
 ) {
     companion object {
-        /** 방문자마다 한국 날짜 하루의 질문 수 — 주인도 같다 */
-        const val DAILY_LIMIT = 20
         /** 질문 · 답 본문의 상한(코드 포인트) */
         const val QUESTION_CODE_POINTS = 1_000
         const val ANSWER_CODE_POINTS = 4_000
@@ -130,14 +134,15 @@ class RoadmapAgentService(
     }
 
     /**
-     * 질문 하나 — 앞 단계에서 걸리면 뒤로 가지 않는다: 질문의 꼴 → 실행 자리 설정 → 방문자 확정 → 학습 기록이 있는가 → 재료 → 같은 방문자인가 → 방문자 한도 +1 → Claude →
-     * 답 확인 → 같은 방문자인가 → 대화 저장. 센 횟수는 되돌리지 않는다. 답을 받은 뒤의 저장 실패는 답을 버리지 않고 `saved = false`
+     * 질문 하나 — 앞 단계에서 걸리면 뒤로 가지 않는다: 질문의 꼴 → 실행 자리 설정 → 로그인 → 방문자 확정 → 학습 기록이 있는가 → 재료 → 같은 방문자인가 → 하루 한도 +1 → Claude →
+     * 답 확인 → 같은 방문자인가 → 대화 저장. 센 횟수는 실행 자리가 부르지 않고 거절했을 때만([neverRan]) 돌려준다. 답을 받은 뒤의 저장 실패는 답을 버리지 않고 `saved = false`
      */
     fun ask(requestId: String, visitorToken: String?, sessionId: String, questionValue: String?, deadline: Instant): RoadmapOutcome<RoadmapReply> =
         outcomeOf(requestId, "question") {
             val question = questionValue?.trim()?.takeIf { it.isNotEmpty() && ChatService.codePointsOf(it) <= QUESTION_CODE_POINTS }
                 ?: throw Stopped(RoadmapRejection.INVALID_REQUEST)
             if (!runner.available) throw Stopped(RoadmapRejection.CLAUDE_UNAVAILABLE)
+            val account = accountOf(requestId, visitorToken)
             val reports = reportsOf(requestId, visitorToken)
             val visitorId = reports.visitorId
             val paths = pathsOf(requestId, visitorToken)
@@ -164,10 +169,11 @@ class RoadmapAgentService(
             }
             // 재료를 읽는 데 기한을 거의 썼으면 부르지 않는다 — 횟수를 세기 전에 끝낸다
             if (Duration.between(clock.instant(), deadline) < MINIMUM_RUN_TIME) throw Stopped(RoadmapRejection.CLAUDE_TIMEOUT)
-            when (quota.use(visitorId)) {
-                GradingAccess.GRANTED -> Unit
-                GradingAccess.REFUSED -> throw Stopped(RoadmapRejection.DAILY_LIMIT)
-                GradingAccess.UNAVAILABLE -> throw Stopped(RoadmapRejection.STORAGE_UNAVAILABLE)
+            val used = when (val use = quota.use(account)) {
+                is QuotaUse.Granted -> use
+                QuotaUse.PersonLimit -> throw Stopped(RoadmapRejection.DAILY_LIMIT)
+                QuotaUse.EveryoneLimit -> throw Stopped(RoadmapRejection.DAILY_LIMIT_ALL)
+                QuotaUse.Unavailable -> throw Stopped(RoadmapRejection.STORAGE_UNAVAILABLE)
             }
             val startedAt = clock.instant()
             val result = askRunner(requestId, prompt, deadline)
@@ -176,9 +182,19 @@ class RoadmapAgentService(
                 is EscalateResult.Answered -> replyOf(requestId, result, run, topics, question) { stored ->
                     save(requestId, visitorToken, visitorId, sessionId, question, stored)
                 }
-                is EscalateResult.Refused -> throw Stopped(refused(requestId, result, run), logged = true)
+                is EscalateResult.Refused -> {
+                    if (result.reason.neverRan) quota.giveBack(used)
+                    throw Stopped(refused(requestId, result, run), logged = true)
+                }
             }
         }
+
+    /** 로그인한 계정 — 아니면 여기서 멈춘다 */
+    private fun accountOf(requestId: String, visitorToken: String?): SessionAccount = when (val lookup = progress.identify(requestId, visitorToken)) {
+        is VisitorLookup.Found -> lookup.account ?: throw Stopped(RoadmapRejection.LOGIN_REQUIRED)
+        VisitorLookup.Unknown -> throw Stopped(RoadmapRejection.LOGIN_REQUIRED)
+        VisitorLookup.Unavailable -> throw Stopped(RoadmapRejection.STORAGE_UNAVAILABLE)
+    }
 
     // ── 재료 ─────────────────────────────────────────────
 
@@ -206,7 +222,7 @@ class RoadmapAgentService(
         }
         return when (read) {
             is VisitorRead.Read -> read.value
-            VisitorRead.NoVisitor -> throw Stopped(RoadmapRejection.NO_RECORD)
+            VisitorRead.NoVisitor -> throw Stopped(RoadmapRejection.VISITOR_CHANGED)      // 방금 로그인을 확인한 방문자가 사라졌다
             VisitorRead.StorageUnavailable -> throw Stopped(RoadmapRejection.STORAGE_UNAVAILABLE)
         }
     }

@@ -16,7 +16,8 @@ import java.time.Instant
  * 차지한 저장 하나를 끝까지 한다 — 기록을 파일로 만들어 저장소의 `study-record/` 에 커밋 하나로 올린다. 같은 내용이면 쓰지 않는다.
  * 어떻게 끝나도 차지를 푼다(DB 에 닿지 못하면 차지의 기한이 푼다). GitHub 을 부르는 동안 DB 연결을 쥐지 않는다.
  * 로그에는 정해진 낱말과 수만 — 토큰 · 답 · 저장소와 브랜치의 이름 · 예외의 글은 싣지 않는다
- * 단순화: 바뀐 것이 없어도 그 사람의 기록을 모두 다시 만들어 메모리에 둔다, 저장 한 번이 1분을 넘기 시작하면 바뀐 주제만 고른다
+ * 주제를 하나씩 만들어 번호와 크기만 남기고, 저장소의 것과 다른 파일만 다시 만들어 쥔다 — 메모리에 있는 내용은 올릴 것(많아야 [MAX_UPLOAD_BYTES])과 주제 하나다
+ * 단순화: 바뀐 것이 없어도 그 사람의 기록을 모두 다시 만들어 본다, 저장 한 번이 1분을 넘기 시작하면 바뀐 주제만 고른다
  */
 class GitRecordSaver(
     private val records: GitRecords,
@@ -83,9 +84,16 @@ class GitRecordSaver(
 
     private class SaveFailed(val failure: SaveFailure, val status: Int? = null) : RuntimeException(null, null, false, false)
 
+    /** 올릴 파일의 번호와 크기 — 내용은 쥐지 않는다 */
+    private class BuiltFile(val topic: String, val path: String, val blobSha: String, val bytes: Long)
+
+    /** 저장소의 것과 다른 파일 — [storedSha] 는 지금 저장소에 있는 것의 번호(없으면 null) */
+    private class ChangedFile(val file: BuiltFile, val storedSha: String?)
+
     private inner class Attempt(private val claim: GitRecordClaim) {
         private val deadline: Instant = clock.instant().plus(TIME_LIMIT)
         private var wroteBefore = false
+        private lateinit var contentHead: String
         var stage = "content"
             private set
 
@@ -107,12 +115,14 @@ class GitRecordSaver(
 
         /** 저장한 결과 — 그만두었으면 null */
         fun save(): SavedRecord? {
-            val head = readingContent { notes.currentHead().trim() }
+            contentHead = readingContent { notes.currentHead().trim() }
             enter("records")
             val topics = claim.visitorId?.let(records::topicsOf).orEmpty()
             val paths = topics.associateWith(RecordFile::pathOf)
             val skipped = paths.values.count { it == null }
-            val files = paths.mapNotNull { (topic, path) -> path?.let { fileOf(head, topic, it) } }.sortedBy { it.path }
+            val files = paths.mapNotNull { (topic, path) ->
+                path?.let { fileOf(topic, it) }?.let { BuiltFile(topic, it.path, it.blobSha, it.content.size.toLong()) }
+            }.sortedBy { it.path }
             if (files.isEmpty()) return if (stillHeld()) SavedRecord(0, skipped, null, null) else null
             val token = issueToken()
             return upload(token, files, skipped)
@@ -124,13 +134,13 @@ class GitRecordSaver(
             throw SaveFailed(SaveFailure.CONTENT_UNAVAILABLE)
         }
 
-        private fun fileOf(head: String, topic: String, path: String): RecordFile? {
+        private fun fileOf(topic: String, path: String): RecordFile? {
             enter("records")
             val record = records.recordOf(claim.visitorId!!, topic)
             if (record.isEmpty) return null
             enter("content")
             val asked = if (record.attempts.isEmpty()) emptyList() else readingContent {
-                questions.questionsAt(head, topic, withNew = record.attempts.any { it.questionNumber < 0 })
+                questions.questionsAt(contentHead, topic, withNew = record.attempts.any { it.questionNumber < 0 })
             }
             return RecordFile(path, StudyRecordFile.render(record, asked) ?: throw SaveFailed(SaveFailure.TOO_LARGE))
         }
@@ -165,10 +175,11 @@ class GitRecordSaver(
             return repository
         }
 
-        private fun upload(token: InstallationToken, files: List<RecordFile>, skipped: Int): SavedRecord? {
+        private fun upload(token: InstallationToken, files: List<BuiltFile>, skipped: Int): SavedRecord? {
             var repository = linkedRepository(token)
             var movedOnce = false
             var firstFileMade = false
+            var changed = emptyList<RecordFile>()
             while (true) {
                 enter("branch")
                 val head = github.headOf(token, repository)
@@ -182,7 +193,7 @@ class GitRecordSaver(
                 } else {
                     enter("tree")
                     val rootTree = github.rootTreeOf(token, repository, head)
-                    val changed = changedFiles(token, repository, rootTree, files)
+                    changed = contentsOf(changedFiles(token, repository, rootTree, files), held = changed)
                     if (changed.isEmpty()) return if (stillHeld()) SavedRecord(0, skipped, repository, null) else null
                     val commit = commit(token, repository, rootTree, head, changed)
                     paceWrite()
@@ -204,7 +215,7 @@ class GitRecordSaver(
         }
 
         /** 지금 저장소의 것과 다른 파일 — 우리 폴더의 자리에 다른 것이 있으면 멈춘다 */
-        private fun changedFiles(token: InstallationToken, repository: GitHubRepository, rootTree: String, files: List<RecordFile>): List<RecordFile> {
+        private fun changedFiles(token: InstallationToken, repository: GitHubRepository, rootTree: String, files: List<BuiltFile>): List<ChangedFile> {
             val root = github.tree(token, repository, rootTree, recursive = false)
             if (root.truncated) throw SaveFailed(SaveFailure.TREE_TOO_LARGE)
             val folder = root.entries.firstOrNull { it.path == RecordFile.FOLDER }
@@ -215,10 +226,26 @@ class GitRecordSaver(
                 if (tree.truncated) throw SaveFailed(SaveFailure.TREE_TOO_LARGE)
                 tree.entries.associateBy { it.path }
             }
-            if (RecordFile.conflicts(files, existing)) throw SaveFailed(SaveFailure.PATH_CONFLICT)
-            val changed = files.filter { existing[it.path]?.sha != it.blobSha }
-            if (changed.sumOf { it.content.size.toLong() } > MAX_UPLOAD_BYTES) throw SaveFailed(SaveFailure.TOO_LARGE)
+            if (RecordFile.pathsConflict(files.map { it.path }, existing)) throw SaveFailed(SaveFailure.PATH_CONFLICT)
+            val changed = files.map { ChangedFile(it, existing[it.path]?.sha) }.filter { it.storedSha != it.file.blobSha }
+            if (changed.sumOf { it.file.bytes } > MAX_UPLOAD_BYTES) throw SaveFailed(SaveFailure.TOO_LARGE)
             return changed
+        }
+
+        /**
+         * 바뀐 파일의 내용을 다시 만든다 — 다시 할 때는 앞서 만든 [held] 를 쓴다. 그 사이 기록이 늘어 상한을 넘으면 그 순간 멈춘다.
+         * 그 사이 기록이 없어진 주제와, 올릴 내용이 저장소의 것과 다시 같아진 파일은 빠진다(앞서 만든 것도 견준다 — 빈 커밋을 올리지 않는다)
+         */
+        private fun contentsOf(changed: List<ChangedFile>, held: List<RecordFile>): List<RecordFile> {
+            val heldByPath = held.associateBy { it.path }
+            var bytes = 0L
+            return changed.mapNotNull { different ->
+                val file = different.file
+                (heldByPath[file.path] ?: fileOf(file.topic, file.path))?.takeIf { it.blobSha != different.storedSha }?.also {
+                    bytes += it.content.size
+                    if (bytes > MAX_UPLOAD_BYTES) throw SaveFailed(SaveFailure.TOO_LARGE)
+                }
+            }
         }
 
         private fun commit(token: InstallationToken, repository: GitHubRepository, rootTree: String, head: String, changed: List<RecordFile>): String {

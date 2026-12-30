@@ -80,8 +80,8 @@ data class AnswerRequest(
     val questionHash: String?,
 )
 
-/** 저장하지 못했지만 정답은 싣는 경우 셋(명세 19) */
-enum class NotSavedReason { STORAGE_UNAVAILABLE, NEW_VISITOR_RATE_LIMITED, DAILY_LIMIT_REACHED }
+/** 저장하지 못했지만 정답은 싣는 경우(명세 19) */
+enum class NotSavedReason { STORAGE_UNAVAILABLE, NEW_VISITOR_RATE_LIMITED, DAILY_LIMIT_REACHED, RECORD_FULL }
 
 /**
  * 답을 낸 결과 — 저장됐으면 [attempt] 와 쿠키에 놓을 [cookieToken], 아니면 [notSavedReason]. 정답은 두 경우 모두 싣는다.
@@ -442,6 +442,7 @@ class QuizService(
             SubmitOutcome.StorageUnavailable -> notSaved(NotSavedReason.STORAGE_UNAVAILABLE)
             SubmitOutcome.NewVisitorRateLimited -> notSaved(NotSavedReason.NEW_VISITOR_RATE_LIMITED)
             SubmitOutcome.DailyLimitReached -> notSaved(NotSavedReason.DAILY_LIMIT_REACHED)
+            SubmitOutcome.RecordFull -> notSaved(NotSavedReason.RECORD_FULL)
             SubmitOutcome.AttemptIdTaken -> QuizOutcome.Rejected(QuizRejection.ATTEMPT_ID_TAKEN)
             SubmitOutcome.InvalidInput -> QuizOutcome.Rejected(QuizRejection.INVALID_REQUEST)
             SubmitOutcome.AnswerTooLong -> QuizOutcome.Rejected(QuizRejection.ANSWER_TOO_LONG)
@@ -465,7 +466,10 @@ class QuizService(
 
     // ── 다시 보기 ──────────────────────────────────────────
 
-    /** 답을 낸 지금 질문의 정답과 내 답들 — 이 방문자의 지금 질문 시도가 없으면 정답을 내주지 않는다(명세 18.2 · 19) */
+    /**
+     * 답을 낸 지금 질문의 정답과 내 최근 답들 — 이 방문자의 지금 질문 시도가 없으면 정답을 내주지 않는다(명세 18.2 · 19).
+     * 답은 최근 것만 읽으므로 지금 질문에 답한 적이 있는지는 본문 없는 모든 시도로 본다 — 질문이 되돌아오면 지금 질문의 답이 더 오래된 쪽에 있을 수 있다
+     */
     fun revisit(requestId: String, presentedToken: String?, topicValue: String?, numberValue: String?): QuizOutcome<Revisit> {
         val action = "revisit"
         val topic = topicValue?.takeIf(::isTopicPath) ?: return rejected(requestId, action, QuizRejection.INVALID_REQUEST, "topic")
@@ -486,10 +490,15 @@ class QuizService(
             VisitorRead.StorageUnavailable -> return QuizOutcome.Rejected(QuizRejection.STORAGE_UNAVAILABLE)
         }
         if (attempts.isEmpty()) return QuizOutcome.Rejected(QuizRejection.NOT_ANSWERED)
+        val answeredCurrent = when (val read = progress.attemptsOfTopic(requestId, presentedToken, topic)) {
+            is VisitorRead.Read -> read.value.any { isCurrentAttempt(question, it.questionNumber, it.questionHash) }
+            VisitorRead.NoVisitor -> return QuizOutcome.Rejected(QuizRejection.NOT_ANSWERED)
+            VisitorRead.StorageUnavailable -> return QuizOutcome.Rejected(QuizRejection.STORAGE_UNAVAILABLE)
+        }
         // 두 목록의 시도 번호를 모아 한 번의 조회로 의견을 붙인다 — 이 방문자의 시도 번호만 넘긴다
         val opinions = progress.opinionsOf(requestId, attempts.map { it.attemptId }) ?: return QuizOutcome.Rejected(QuizRejection.STORAGE_UNAVAILABLE)
         val (current, outdated) = attempts.partition { it.questionHash == question.hash }
-        val correctAnswer = if (current.isNotEmpty()) split.answerOf(number) else null
+        val correctAnswer = if (answeredCurrent) split.answerOf(number) else null
         requestLog.log(requestId, "quiz revisit topic=$topic question=$number attempts=${current.size} outdated=${outdated.size} opinions=${opinions.size}")
         return QuizOutcome.Done(Revisit(topic, number, correctAnswer, current, outdated, opinions))
     }
@@ -563,7 +572,7 @@ class QuizService(
             PartDeletion.FAILED
         }
         val result = RecordDeletion(quiz, deletedAttempts, chat, readingMarks)
-        requestLog.log(requestId, "quiz my records deleted quiz=${quiz.name.lowercase()} attempts=$deletedAttempts readingMarks=$readingMarks chat=${chat.name.lowercase()}",
+        requestLog.log(requestId, "quiz my records deleted quiz=${quiz.name.lowercase()} attempts=$deletedAttempts readingMarks=$readingMarks chat=${chat.name.lowercase()} visitor_id=${(deleted as? DeleteOutcome.Deleted)?.visitorId ?: "-"}",
             if (result.complete) "info" else "error")
         return result
     }

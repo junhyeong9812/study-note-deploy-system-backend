@@ -12,6 +12,7 @@ import xyz.junproject.backend.learning.usecase.RoadmapAgentService
 import xyz.junproject.backend.progress.usecase.StudyProgressService
 import xyz.junproject.backend.shared.infra.ClaudeRunnerClient
 import xyz.junproject.backend.shared.infra.RequestLog
+import xyz.junproject.backend.study.usecase.QuotaLimits
 import xyz.junproject.backend.study.usecase.RedisGradingQuota
 import xyz.junproject.backend.study.usecase.StudyService
 import java.time.Clock
@@ -33,14 +34,14 @@ class RoadmapConfiguration {
         val chosenClock = clock.getIfAvailable { Clock.systemUTC() }
         return RoadmapAgentService(learningPathService, studyProgressService, studyService, chatService,
             runner = ClaudeRunnerClient(runnerUrl, runnerSecret, objectMapper, chosenClock, purpose = ROADMAP_PURPOSE),
-            quota = RedisGradingQuota(redis, chosenClock, RoadmapAgentService.DAILY_LIMIT, QUOTA_KEY_PREFIX),
+            quota = RedisGradingQuota(redis, chosenClock, QuotaLimits.ROADMAP, QUOTA_KEY_PREFIX),
             clock = chosenClock, requestLog = requestLog)
     }
 
     companion object {
         /** 실행 자리의 용도 — 실행 자리가 채팅 · 채점과 따로 센다 */
         const val ROADMAP_PURPOSE = "roadmap"
-        /** 방문자 한도의 키 앞부분 — 채점 제안 · 채팅 넘김과 따로 센다 */
+        /** 하루 한도의 키 앞부분 — 채점 제안 · 채팅 넘김과 따로 센다 */
         const val QUOTA_KEY_PREFIX = "study-roadmap:"
     }
 }

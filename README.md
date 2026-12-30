@@ -163,13 +163,21 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 | `GET /api/learning/roadmap/messages` | `{available, progress: "none" \| "loaded" \| "unavailable", messages: [{role: "user", content} \| {role: "assistant", content, recommendations: [{topic, name}]}]}` — `available` 은 실행 자리가 설정됐나. 모르는 방문자 · 학습 기록이 하나도 없는 방문자는 `none` 과 빈 목록 · 읽기 장애는 `unavailable` 과 빈 목록 |
 | `POST /api/learning/roadmap/questions` 본문 `{"question": "1 ~ 1000자"}` | `{answer, truncated, saved, recommendations: [{topic, name}]}` — `saved: false` 면 답은 주되 대화에 남기지 못했다(기다리는 사이 방문자가 바뀜 · Redis 장애) |
 
-- **거절**: 415 `unsupported_media_type` · 413 `body_too_large`(64KB) · 422 `invalid_request` · 409 `no_record`(아는 방문자가 아니거나 학습 기록이 하나도 없음 — 시도 · 단계 학습의 기록 · 지금 읽음인 주제 가운데 아무것도 없다) · `visitor_changed` · 429 `daily_limit` · `claude_limit` · `claude_disabled` · `claude_busy` · 504 `claude_timeout` · 503 `claude_unavailable` · `content_unavailable` · `storage_unavailable`.
-- **차례**: 몸의 꼴 → 실행 자리 설정 → 방문자 확정 → 재료 → 같은 방문자인가 → 방문자 한도 +1 → Claude → 답 확인 → 같은 방문자인가 → 저장. 한도를 세기 전에 거절된 요청은 횟수를 쓰지 않고, 센 횟수는 되돌리지 않는다. 기한은 요청을 받은 때부터 55초이고(앞단 서버의 읽기 한도가 60초다 — 같으면 앞단의 504 가 먼저 나간다), 부르기 직전에 25초보다 적게 남았으면 세지도 부르지도 않고 504 `claude_timeout`(실행 자리는 이쪽의 남은 시간을 모르고 60초를 쥔다).
+- **거절**: 415 `unsupported_media_type` · 413 `body_too_large`(64KB) · 422 `invalid_request` · 401 `login_required`(지금 살아 있고 허용된 계정의 세션이 아님 — 로그인 기능이 꺼져 있어도 같다. 대화를 읽는 GET 은 그대로) · 409 `no_record`(학습 기록이 하나도 없음 — 시도 · 단계 학습의 기록 · 지금 읽음인 주제 가운데 아무것도 없다) · `visitor_changed` · 429 `daily_limit` · `daily_limit_all` · `claude_limit` · `claude_disabled` · `claude_busy` · 504 `claude_timeout` · 503 `claude_unavailable` · `content_unavailable` · `storage_unavailable`.
+- **차례**: 몸의 꼴 → 실행 자리 설정 → 로그인 → 방문자 확정 → 재료 → 같은 방문자인가 → 하루 한도 +1 → Claude → 답 확인 → 같은 방문자인가 → 저장. 한도를 세기 전에 거절된 요청은 횟수를 쓰지 않고, 센 횟수는 실행 자리가 부르지 않고 거절했을 때(`claude_busy` · `claude_limit`)만 돌려준다. 기한은 요청을 받은 때부터 55초이고(앞단 서버의 읽기 한도가 60초다 — 같으면 앞단의 504 가 먼저 나간다), 부르기 직전에 25초보다 적게 남았으면 세지도 부르지도 않고 504 `claude_timeout`(실행 자리는 이쪽의 남은 시간을 모르고 60초를 쥔다).
 - **한 방문자의 재료**: 진행 · 14일 기록 · 복습 수를 읽는 메서드는 저마다 토큰을 다시 푼다. 처음 확정한 방문자 번호를 Claude 를 부르기 직전과 저장하기 직전에 다시 확인한다. 한 토큰이 다른 방문자로 바뀌지 않고, 모르는 방문자가 되면 돌아오지 않는다는 성질에 기댄다 — 세션의 방문자를 바꾸는 코드가 생기면 다시 봐야 한다.
 - **싣는 것**: 경로마다의 수 · 지금 경로의 주제와 상태 · 최근 보고 20 · 최근 14일의 수 · 오늘 복습할 수 · 이전 대화 6항목(항목마다 500자) · 질문. 학습자의 답 · 모델의 의견 · 글의 본문 · 방문자 번호 · 토큰은 싣지 않는다. 24,000자를 넘으면 이전 대화 → 오래된 보고 → 먼 주제(그래도 넘으면 뒤쪽 경로)의 차례로 빼고 뺐다고 적는다. 읽지 못한 기록은 0 이 아니라 "읽지 못함"으로 적는다.
 - **답 확인**: 추천은 답의 마지막 줄 `[추천: 주제, 주제]` 에서 읽는다(읽는 곳은 `RoadmapAnswer.fromModel` 하나). 경로에 없는 주제 · `no_quiz` 주제는 뺀다. 본문에 적힌 경로 꼴도 경로의 주제나 그 위의 폴더가 아니면 `(경로에 없는 주제)` 로 바꾼다(NFKC · 폭 없는 글자 · 대소문자 · `&#47;` 같은 문자 참조를 펴서 견준다 — 빗금이 하나뿐인 `CS/네트워크` 같은 글은 뿌리가 소문자일 때만 경로로 본다 · 주제 폴더의 글 `…/3-answer.md` 는 주제의 경로로 줄인다 · 있는 주제 뒤에 한글을 바로 붙인 이름은 조사와 가를 수 없어 그대로 둔다). 답이 추천 줄뿐이면 쓸 추천이 있을 때 정해진 한 문장을 본문으로 쓴다. 대화를 다시 읽을 때도 그때의 판으로 다시 거르고, 글 저장소를 읽지 못하면 거르지 않은 글을 내지 않고 503.
 - **저장**: Redis `chat:{chat_session}:roadmap/<방문자 번호>`(채팅 이력과 같은 꼴 · 7일 · 최근 40항목만 · "내 기록 지우기"가 함께 지운다). `chat_session` 이 없으면 아는 방문자의 `GET /messages` 와 답을 저장한 `POST /questions` 가 발급한다.
-- **방문자 한도**: 한국 날짜 하루 20번 — Redis `study-roadmap:<날짜>:<방문자 번호>`(이틀). 채점 제안 · 채팅 넘김과 따로 센다. 하루 전체의 상한은 실행 자리의 장부가 갖는다.
+- **하루 한도**(한국 날짜 — 채점 제안과 로드맵 질문이 같은 코드 `RedisGradingQuota` 를 쓰고 따로 센다 · 채팅 넘김과도 따로다):
+
+  | | 주인(설정의 허용 목록에 있는 계정) | 그 밖의 한 사람 | 주인 아닌 사람 모두 |
+  |---|---|---|---|
+  | 채점 제안(단계 학습 + 복습) | 60 | 15 | 240 |
+  | 로드맵 질문 | 20 | 3 | 20 |
+  | 넘으면 | 429 `daily_limit` | 429 `daily_limit` | 429 `daily_limit_all` |
+
+  모두의 수는 실행 자리의 하루 몫(`grading` 300 · `roadmap` 40)에서 주인의 몫을 뺀 것이라, 다른 사람이 얼마를 써도 주인의 몫이 남는다 — 실행 자리의 몫을 바꾸면 함께 바꾼다. Redis `study-grading:` · `study-roadmap:` 뒤에 `<날짜>:account:<계정 번호>` 와 `<날짜>:members`(이틀). 방문자 번호가 아니라 계정 번호라서 "내 기록 지우기" 뒤에도 그날의 수가 남는다. 두 수의 견줌과 올림은 한 스크립트라 요청이 겹쳐도 한도를 넘지 않고, 거절된 요청은 어느 수도 올리지 않는다. 돌려주기는 쓴 날의 수에 하고, 돌려주지 못하면 경고 한 줄만 남긴다.
 - **로그**: 부른 요청마다 `roadmap run: result=<갈래> duration_ms= prompt= …` 한 줄(답이면 `saved=` · `recommendation=ok|malformed` · `recommendations=` · `dropped=`). 질문 · 답의 글자 · 토큰 · 방문자 번호는 남기지 않는다. 실행 자리가 용도를 모르면 ERROR `result=rejected … code=unknown_purpose`.
 
 ## 단계 학습
@@ -182,13 +190,14 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 | `POST /api/study/predictions` `{prediction_id, topic, section_id, prediction}` · `POST /api/study/contrasts` `{contrast_id, topic, section_id, verdict, explanation}` | S3a |
 | `POST /api/study/hints` `{hint_id, topic, question, draft}` | ANSWER 에서만 한 칸씩(세 칸까지) · 초안은 공백을 뺀 10 ~ 4,000자이고 앞 초안과 달라야 한다(422) · 하루 300 칸(429 `daily_limit`) |
 | `POST /api/study/answers` `{attempt_id, topic, question, answer}` · `{…, give_up: true}` | 답은 공백을 뺀 1 ~ 4,000자 · ANSWER · RETRY 에서 → CONFIRM · 포기는 ANSWER 에서 `(포기)` 시도 + 틀림 · RETRY 에서 새 시도 없이 DONE · CONFIRM 이면 409(확정이 409 `content_changed` 인 CONFIRM 은 포기를 받는다) · 남의 번호 · 위키의 번호는 409 `id_taken` · 위키와 함께 하루 시도 1,000 |
-| `POST /api/study/suggestions` `{attempt_id}` | 차례: 잠금 아래의 상태가 그 시도의 CONFIRM(아니면 409) → 저장된 제안 → 실행 자리가 설정됨(아니면 503 `unavailable` manual) → 점유(Redis `SET NX` `study-grading-claim:<시도>` = 요청마다의 토큰 · 120초 — 남이 쥐면 409 `in_progress` · 풀기는 값이 같을 때만 지우는 스크립트) → 점유 뒤 잠금 아래에서 다시(이미 확정 · 저장이면 한도 · Claude 없이) → 방문자 하루 60(점유를 쥔 쪽만 · 걸리면 실패로 저장 — 요소 줄이 이미 있으면 표지 줄을 넣지 않고 화면은 요소 줄을 앞세운다) → Claude(용도 `grading` · 기한 60초). 한도 · 점유의 Redis 장애는 저장 없이 503 `unavailable` manual(점유 뒤 제안 줄을 남기지 못하고 끝나는 길 — 재확인의 저장소 장애 · 표지 줄 저장 실패 · 한도 장애 · Claude 의 자리가 참(`busy`) — 은 점유를 풀어 바로 다시 부를 수 있다 · 한도의 `EXPIRE` 실패는 장애가 아니다). 학습자 답의 대괄호는 전각으로 싣고, 근거 구절과 원문 모두 전각을 반각으로 맞춰 견준다 · 판이 바뀌어 요소를 모르면 409 `content_changed` · 실패는 429(방문자 하루 60 `daily_limit` · `busy` · `limit_reached`) 또는 503(`timeout` · `unavailable` · `rejected` · `malformed`)과 `error.manual: true` — 실패도 저장해 다시 부르면 `suggestion.manual`(`busy` 만 저장하지 않는다 — 다시 부르면 Claude 를 다시 부른다 · 쓴 방문자 한도는 되돌리지 않는다) |
+| `POST /api/study/suggestions` `{attempt_id}` | 차례: 잠금 아래의 상태가 그 시도의 CONFIRM(아니면 409) → 저장된 제안 → 로그인(지금 살아 있고 허용된 계정의 세션이 아니면 403 `login_required` manual — 로그인 기능이 꺼져 있어도 같다) → 실행 자리가 설정됨(아니면 503 `unavailable` manual) → 점유(Redis `SET NX` `study-grading-claim:<시도>` = 요청마다의 토큰 · 120초 — 남이 쥐면 409 `in_progress` · 풀기는 값이 같을 때만 지우는 스크립트) → 점유 뒤 잠금 아래에서 다시(이미 확정 · 저장이면 한도 · Claude 없이) → 로그인도 다시(기다리는 사이 정지 · 로그아웃했으면 403) → 하루 한도(위 "로드맵"의 표 · 점유를 쥔 쪽만 · 걸리면 저장 없이 429) → Claude(용도 `grading` · 기한 60초). 한도 · 점유의 Redis 장애는 저장 없이 503 `unavailable` manual(점유 뒤 제안 줄을 남기지 못하고 끝나는 길 — 재확인의 저장소 장애 · 표지 줄 저장 실패 · 한도에 걸림 · 한도 장애 · 실행 자리의 `busy` · `limit_reached` — 은 점유를 풀어 다시 부를 수 있다). 학습자 답의 대괄호는 전각으로 싣고, 근거 구절과 원문 모두 전각을 반각으로 맞춰 견준다 · 판이 바뀌어 요소를 모르면 409 `content_changed` · 실패는 429(`daily_limit` · `daily_limit_all` · `busy` · `limit_reached`) 또는 503(`timeout` · `unavailable` · `rejected` · `malformed`)과 `error.manual: true` — 503 의 실패는 저장해 다시 부르면 `suggestion.manual`(요소 줄이 이미 있으면 표지 줄을 넣지 않고 화면은 요소 줄을 앞세운다) · 429 는 저장하지 않아 다시 부를 수 있고, `busy` · `limit_reached` 는 센 수를 돌려준다 |
 | `POST /api/study/confirmations` `{attempt_id, elements:[bool…]}` | 그 시도의 판의 요소 수와 다르면 422 · CONFIRM 이 아니면 409 · 채점 = 모두 있음 맞음 · 하나 이상 부분 · 없음 틀림 · 하루 300 |
 | `POST /api/study/connections` `{connection_id, topic, texts:[…]}` | 통합이 CONNECT 일 때만 · 연결 쓰기의 수만큼 칸마다 공백을 뺀 10 ~ 4,000자 · 하루 300 줄 |
 
 - **표**(덧붙이기만 — `CREATE TABLE IF NOT EXISTS`): `study_attempt`(학습 시도 — `quiz_attempt` 의 줄에 붙는다 · kind · ordinal · hints_used · study_sha · element_count) · `study_hint` · `study_element_check`(Claude 의 제안 · 학습자의 확정 · 요소 0 은 표지 줄) · `study_connection`. 방문자 · 시도를 지우면 CASCADE 로 함께 지워진다.
 - **위키와의 경계**: 학습 흐름의 질문 상태는 학습 시도로만 센다. `POST /api/quiz/grades` 는 학습 · 복습 시도를 409 `study_attempt` 로 거절한다. 확정 전의 학습 시도는 질문 상태 · 복습 · 다시 보기 · 히스토리에서 빠지고, 확정 · 포기된 시도는 위키의 시도처럼 보인다 — 힌트를 쓴 · 포기한 · 둘째 시도의 맞음은 복습 단계를 올리지 않고 1일 단계로 돌린다.
 - **위키의 질문 상태** `GET /api/quiz/questions?topic=` 의 질문마다 `status: {answered, awaiting_grade, stage, next_review_on, due, has_outdated_attempts, last_grade} | null`(쿠키가 없거나 모르는 방문자 · 기록을 읽지 못하면 `null`). `last_grade` = `CORRECT` · `PARTIAL` · `WRONG` · 채점이 없으면 `null` — 지금 질문(같은 번호 · 같은 해시)의 채점된 시도 가운데 가장 나중에 낸 것의 채점(학습 경로의 마지막 채점과 같은 규칙). 뒤에 낸 답이 채점을 기다리면 `awaiting_grade: true` 와 함께 그 앞의 채점이 남는다. 글이 바뀌기 전의 옛 질문에 받은 채점은 세지 않는다(`has_outdated_attempts` 로만 알린다). 다른 칸과 함께 그 주제의 시도를 한 번 읽어 계산한다.
+- **쓴 글의 총량**: 한 사람(방문자 · 가입자 · 주인 모두)이 쓴 글 — 답 · 예측 · 대조의 글 · 힌트를 열 때 쓰던 글 · 연결해 쓴 글 — 의 UTF-8 바이트 합이 50MB(52,428,800)에 닿으면 새 글을 저장하지 않는다(넘게 만드는 마지막 하나는 들어간다). 퀴즈의 답은 200 + 정답 + `not_saved_reason: "record_full"` · 단계 학습과 복습의 쓰기는 409 `record_full`. 이미 저장된 번호의 재전송은 처음 결과다. 글이 없는 쓰기(읽음 표시 · 확정 · 포기 · 설명 없는 대조)와 읽기 · 지우기는 막지 않고, 지우면 다시 저장된다. 앱이 잰 합을 기억해, 줄 수가 그대로면 그 합으로 받는다. 막기 전에는 줄 수가 같아도 다시 잰다(`WrittenTotals`). 앱이 뜬 뒤 첫 저장은 합을 재느라 100ms 를 넘을 수 있고, 이것은 정해진 예외다(50MB 가까이 쓴 사람은 0.2 ~ 0.4초쯤). 막히는 쓰기는 그때마다 합을 재며 되풀이해도 늘지 않는다 — 5만 줄 · 50MB 인 사람에서 한 번에 20ms 쯤, 표가 DB 의 메모리에 없으면 첫 저장만큼 걸린다(로컬 PostgreSQL 17).
 - **로그**: 초안 · 답 · 연결 · 근거 구절 · Claude 의 원 출력 · 요소 · 정답 · 힌트의 글자를 남기지 않는다(주제 · 질문 번호 · 수 · 결과의 갈래만).
 - **새 절의 잠금(S4)**: 학습 콘텐츠가 있는 주제의 응답에 `review_gate: {pending: N}`(오늘의 복습에서 끝내지 않은 항목 수 · 쿠키 없음 0 · 계산 실패 `{pending: null, unavailable: true}` — 잠그지 않는다). N > 0 이면 예측하지 않은 새 절(PREDICT)이 `REVIEW_LOCKED`(`order` · `kind` · `state` · `id` 만)이고 그 예측은 409 `review_pending`(같은 `prediction_id` 의 재전송은 먼저 처음 결과). 이미 예측한 절은 그대로다.
 
@@ -200,7 +209,7 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 |---|---|
 | `GET /api/review/today` | `{progress, items, done_today, cap: 20, remaining, truncated, missing_topics, unsplittable_topics, missing_questions}` — 항목 `{topic, question(Q<n> · N<k>), question_hash, text, variant, mode(elements · self), stage, next_review_on, state(ANSWER · CONFIRM · GRADE · DONE)}` + 상태마다 `attempt_id` · `elements` · `suggestion` · `answer_text` · `grade` · `variant_answer` · CONFIRM · GRADE · DONE 은 `my_answer`(그 시도에 쓴 글 그대로 — 포기로 끝난 시도 · `give_up_only` 에는 없다) · 풀 수 없게 된 채점 대기(해시가 바뀜 · 확정할 판을 읽을 수 없음)는 `give_up_only: true`(요소 · 정답 글 없이 — 포기로만 끝낸다 · 잠금 수에 든다). 차례 = 끝내지 않은 것(다음 복습일 · 주제 · 번호) 뒤에 오늘 끝낸 것(다음 복습일 · 익힘은 맨 끝). 오늘의 자리 = 채점 대기(날짜와 상관없이) · 오늘 낸 것 · 오늘 채점된 것의 복습 시도이고, 상한 20 은 그 자리의 질문 수(지금 판의 해시와 상관없이 센다 — 보이는 것만 지금 판으로 거른다) + 시작하지 않은 복습일 질문을 남은 수까지(밀린 수 = `remaining`). 저장소 장애는 `progress: "unavailable"` · 글 저장소 장애는 503 |
 | `POST /api/review/answers` `{attempt_id, topic, question, question_hash, variant, answer}` · `POST /api/review/give-ups` `{attempt_id, topic, question, question_hash, variant}` | 차례: 같은 번호의 재전송(처음 결과 · `already: true` — 같은 종류의 요청일 때만: 답의 번호로 포기 · 포기의 번호로 답은 409 `id_taken`. 포기의 번호는 `review_attempt.give_up_id` 로 알아본다 — 답 전 포기는 그 시도 번호 자신) → 남의 · 다른 질문 · 위키 · 학습 흐름의 번호 409 `id_taken` → 422 → 409 `not_current` → 409 `question_changed`(채점 대기 시도의 포기는 보지 않는다) → 409 `not_in_today`(잠금 안에서 그 질문의 보이는 시도로 복습일인가를 다시 판정) → 409 `pending_attempt`(포기는 그 대기 시도에 틀림을 채점 — 새 줄 없이) → 409 `variant_changed` → 429 `daily_limit`(위키 · 학습과 함께 하루 1,000). 오늘 끝낸 질문은 409 `not_current` |
-| `POST /api/review/suggestions` `{attempt_id}` | elements 의 확정 대기 시도만(self 는 409 — Claude · 한도를 쓰지 않는다) · 학습 흐름의 제안과 같은 점유 · 한도 · 실패 꼴. 재료 = 보인 바꾼 질문 · 원래 질문 · 원래 질문의 요소 · 학습자 답 |
+| `POST /api/review/suggestions` `{attempt_id}` | elements 의 확정 대기 시도만(self 는 409 — Claude · 한도를 쓰지 않는다) · 학습 흐름의 제안과 같은 로그인 · 점유 · 한도 · 실패 꼴. 재료 = 보인 바꾼 질문 · 원래 질문 · 원래 질문의 요소 · 학습자 답 |
 | `POST /api/review/confirmations` `{attempt_id, elements}` · `POST /api/review/grades` `{attempt_id, grade}` | 확정(elements — 원래 질문의 요소 수와 다르면 422 · RETRY 없이 DONE · 판이 바뀌어 요소를 모르면 409 `content_changed` · 학습과 함께 하루 300) · 스스로 채점(self — CORRECT · PARTIAL · WRONG) |
 
 - **모드 · 바꾼 질문**: 학습 콘텐츠에 그 질문이 있고 정답 요소가 하나 이상이면 elements, 아니면 self(`study_attempt` 를 쓰지 않는다). 바꾼 질문 = 그 질문의 채점된 복습 시도 수 mod 바꾼 질문 수(0 부터 · self 는 null) — 바꾼 질문으로 답해도 시도는 원래 질문의 번호 · 해시로 남아 원래 질문의 일정이 움직인다.
@@ -318,7 +327,8 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 | `POST /unlink` 몸 `{"confirm":"unlink", "link_id": 글자}` | `{unlinked}` · 줄이 없었으면 `false` · 화면이 본 연결이 아니면 409 `link_changed` |
 
 - **설정**: 로그인이 켜져 있고 `GITHUB_APP_CLIENT_ID`(로그인의 `GITHUB_OAUTH_CLIENT_ID` 와 따로다) · `GITHUB_APP_PRIVATE_KEY`(PKCS#8 DER 의 한 줄 base64 · RSA 2048비트 이상) · `GITHUB_APP_SLUG` 가 맞을 때만 켜진다. 비거나 틀리면 깃 저장만 꺼지고 뜰 때 `git record: off(…)` 에 이름만 남는다.
-- **저장**: 연결마다 하나씩 차지해 뒤에서 돈다(기한 10분). 기록이 그대로면 쓰기 요청도 커밋도 없다. `study-record/` 밖은 바꾸지 않고 브랜치는 앞으로만 옮긴다. 올리기 직전에 연결 · 허용 · 기록 주인 · 공개 여부를 다시 본다.
+- **저장**: 연결마다 하나씩 차지해 뒤에서 돈다(기한 10분). 기록이 그대로면 쓰기 요청도 커밋도 없다(올릴 파일을 만드는 사이 저장소의 것과 다시 같아진 때도 같다). `study-record/` 밖은 바꾸지 않고 브랜치는 앞으로만 옮긴다. 올리기 직전에 연결 · 허용 · 기록 주인 · 공개 여부를 다시 본다.
+- **메모리**: 주제를 하나씩 만들어 파일의 번호와 크기만 남기고, 저장소의 것과 다른 파일만 다시 만들어 쥔다(합 20MB 까지). 주제 하나의 답은 최근 것부터 파일의 상한 1MB 를 채울 만큼만 본문을 읽는다.
 - **하루 한 번**: 5분마다의 살핌이 `next_save_at` 이 지난 연결(`linked` 이고 허용된 계정)을 하나씩 차지해 저장한다. 성공하면 이튿날 05:00 KST, 실패하면 한 시간 뒤(연달아 세 번째부터 이튿날)다. 저장하다 서버가 꺼져 끊긴 것도 이어받을 때 실패로 센다. `link` 의 `next_auto_save_at` 이 다음 때(멈췄거나 저장 중이면 null), `overdue` 는 마지막 성공이 48시간을 넘었는지다.
 - **표**: `git_record`(계정마다 한 줄) — "내 기록 지우기" 뒤에도 남고 탈퇴하면 함께 지워진다. 토큰은 두지 않는다.
 - **로그**: `git record saved account_id= topics= skipped=` · `git record save failed reason= stage= status=` · `git record daily pass: claimed=`(차지한 것이 있을 때만) · `git record daily pass failed: <예외의 이름>`. 토큰 · 답 · 저장소와 브랜치의 이름 · GitHub 의 글은 싣지 않는다.
@@ -374,7 +384,7 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 - **측정(12-07 · 운영 로컬 모델)**: 문맥 4,096 토큰 · 한글 산문은 글자당 약 0.73 토큰 · 넘치면 앞(지시 · 질문)이 잘린다 — 그래서 재료 6,000 을 3,400 으로 줄였다. 지금의 지시문과 끝의 한 줄로 마지막 줄이 정한 꼴인 것이 30 가운데 30(앞의 지시문은 10 가운데 3). **권하는 채점의 정확도는 낮다** — 저장하되 화면에는 보이지 않는다(front).
 - 권하는 채점: 마지막 줄(끝의 빈칸 · 줄바꿈은 걷는다) **전체가** `[권하는 채점: 맞음|부분|틀림]` 일 때만 `CORRECT` · `PARTIAL` · `WRONG`, 아니면 `null`. 저장되는 글은 모델의 출력 전체(채점 줄 포함). 빈 출력(로컬 · Claude 모두)은 저장하지 않고 error 다.
 - Claude 넘김: 채팅의 자동 넘김과 같은 판정(`ChatService.escalateElsewhere` — 첫 시도의 연결 단계 실패 · 실행 자리 · 요청을 받은 때부터 170초의 마감에 20초 이상 · 주인이거나 한도 안의 방문자, 주소(`X-Visitor-Address`)를 모르면 넘기지 않는다)과 **채팅과 같은 방문자 한도의 계수**(채팅이 다 쓰면 의견도, 의견이 다 쓰면 채팅도 넘기지 않는다). 프롬프트는 system · user 를 빈 줄로 이은 것 · 출처 `claude` 로 저장한다 · 채팅의 이력에는 쓰지 않는다. 실행 자리의 목적은 `chat` 그대로다.
-- 다시 보기 `GET /api/quiz/answers` 의 `attempts` · `outdated_attempts` 의 줄마다 `opinion: {text, suggested_grade, source, created_at} | null` 이 더해진다(칸은 늘 있다 · 두 목록의 시도 번호를 모아 한 번의 조회).
+- 다시 보기 `GET /api/quiz/answers` 의 `attempts` · `outdated_attempts` 의 줄마다 `opinion: {text, suggested_grade, source, created_at} | null` 이 더해진다(칸은 늘 있다 · 두 목록의 시도 번호를 모아 한 번의 조회). 두 목록은 합쳐 그 질문의 **최근 100개**까지다(`QUESTION_ANSWERS` · 순서는 오래된 것부터). 정답은 그 100개가 아니라 모든 시도 가운데 지금 질문의 것이 있으면 싣는다.
 - **표 `quiz_opinion`**(넣기만 — 고치는 SQL 이 없다): `attempt_id UUID PRIMARY KEY REFERENCES quiz_attempt(attempt_id) ON DELETE CASCADE` · `opinion TEXT NOT NULL` · `suggested_grade TEXT NULL CHECK (CORRECT|PARTIAL|WRONG)` · `source TEXT NOT NULL CHECK (local|claude)` · `created_at TIMESTAMPTZ NOT NULL`. 넣기는 `ON CONFLICT (attempt_id) DO NOTHING`(시도 하나에 의견 하나 — 처음 것이 남는다) · 읽기는 `attempt_id = ANY(?)` 한 번. 시도가 지워지면(내 기록 지우기 · 1년 보관 삭제 — 방문자 줄 → 시도 → 의견의 CASCADE) 함께 지워진다. 다른 표와 같은 길로 처음 닿을 때 만든다(`IF NOT EXISTS` · 이미 있는 표 · 색인은 건드리지 않는다).
 - 로그: `quiz opinion result=<done|코드> attempt=<시도 번호> source=<local|claude|-> length=<수> refunded=<참거짓> duration_ms=<수>` · 거절은 `quiz opinion rejected(<코드>) …` · 저장된 의견을 다시 내면 `quiz opinion stored …` — 답 · 의견 · 정답의 글자는 없다.
 
@@ -404,6 +414,92 @@ practice/  {api, usecase, domain, infra}  PracticeController · PracticeService 
 - **임베딩 컨테이너의 GPU**(#71): `docker-compose.yml` 의 `embedding` 은 GPU 요청(`deploy.resources.reservations.devices` — 드라이버의 라이브러리를 넣어 준다)에 더해 장치 파일 넷(`/dev/nvidia0` · `/dev/nvidiactl` · `/dev/nvidia-uvm` · `/dev/nvidia-uvm-tools`)을 `devices:` 로 이름으로 요청한다. GPU 요청만으로는 장치 허용이 컨테이너 설정 밖에서 더해져, 호스트의 `systemctl daemon-reload`(패키지 설치 · 자동 갱신) 때 지워지기 때문이다.
   - 증상: 이미 떠 있는 서버 프로세스는 GPU 로 계속 돌고(`/health/deep` 도 healthy) 컨테이너 안의 **새 프로세스**만 GPU 를 못 잡는다 — `docker exec backend-embedding nvidia-smi` 가 `Failed to initialize NVML: Unknown Error`. 서버 프로세스가 죽어 같은 컨테이너 안에서 다시 뜨면 임베딩이 죽는다. 허용 목록은 `systemctl show docker-<컨테이너 id>.scope -p DeviceAllow` 로 보고, 주 번호 195(`/dev/char/195:0` · `195:255`)와 234(`234:0` · `234:1`)가 있어야 한다.
   - 되살리기: `docker compose up -d --force-recreate embedding` — 컨테이너를 다시 만든다(다시 시작만으로는 되살아나지 않는다). 모델을 다시 올리는 몇 분 동안 검색은 글자 맞춤으로 물러난다.
+
+## 학습 DB 의 하루 백업
+
+`study-db-backup` 이 날마다 04:10(KST)에 학습 DB 를 떠 `./data/study-db-backup/study-<YYYYMMDD-HHMMSS>.dump`(뜨기 시작한 한국 시각)로 두고, `study-db-backup-watch` 가 한 시간마다 그것이 새것인지 로그 스트림에 알린다. 다른 서버가 하루 한 번 사본을 당겨 간다(켠 때만). 백업에는 가입한 사람의 답과 GitHub 이름이 들어 있다 — 파일은 주인만 읽는다(0600).
+
+- **성공한 것만 이름을 얻는다**: 임시 이름(`.study-….dump.tmp`)에 `pg_dump -Fc` 로 뜨고, 종료 코드가 0 이고 `pg_restore -f /dev/null` 이 내용을 끝까지 읽어야 이름을 바꾼다(`--list` 는 목차만 읽어 뒤가 잘린 파일도 지난다). 실패하면 `docker logs backend-study-db-backup` 에 `study-db-backup: FAILED <dump|empty|unreadable|rename> …` 한 줄이 남고 10분 뒤 다시, 그날 세 번까지 한다(컨테이너를 다시 띄우면 다시 센다).
+- **14일**: 새 백업이 성공했을 때만, 그보다 14일 넘게 앞선 자기 이름 꼴의 파일을 지운다. 백업이 실패하는 동안에는 옛 것을 지우지 않는다 — 그동안은 14일보다 오래 남는다.
+- 04:10 이 지났는데 오늘 몫이 없으면 뜨자마자 뜬다. 04:10 앞에 띄우면 그때까지 기다린다.
+- **배포**: 에이전트는 이 둘을 띄우지도 다시 만들지도 않는다. `scripts/study-db-backup*.sh` 나 compose 의 두 서비스를 바꾼 배포 뒤에는 손으로 `docker compose up -d --no-deps --force-recreate study-db-backup study-db-backup-watch`. 배포는 `git reset --hard` 만 하고 `git clean` 을 하지 않으므로 git 이 무시하는 `data/` 는 그대로 남는다.
+- 확인: `scripts/study-db-backup-check.sh`(임시 컨테이너로 · 1분 안쪽 · 운영에 닿지 않는다).
+
+### 알림
+
+감시의 줄은 `-:study-db-backup-watch:<글>` 이고 글은 셋이다.
+
+| 글 | 수준 | 뜻 |
+|---|---|---|
+| `study-db-backup: OK age=<시간>h size=<바이트> copy=<off \| none \| 시간h>` | info | 가장 새 백업이 26시간 안이다 |
+| `study-db-backup: STALE …` | error | 26시간을 넘었거나 백업이 없다(`age=none`) |
+| `study-db-backup: COPY-STALE …` | error | 사본을 켰는데(`STUDY_DB_BACKUP_COPY=on`) 다른 서버가 받은 지 50시간을 넘었다. 한 번도 받은 적이 없으면 감시가 뜬 때부터 잰다 |
+
+관측 서버의 `.env`(다시 띄워야 반영된다). `<노드>` 는 이 서버의 ci-cd agent 의 `SERVER_NAME` 이고 `METRICS_EXPECTED_SERVERS` 에 있는 이름이다. 감시를 띄운 뒤에 넣는다 — 줄이 한 번도 없었으면 곧바로 끊김으로 알린다.
+
+- `LOG_ALERT_PATTERNS` 의 끝에: `;study_backup_stale|study-db-backup-watch|critical|study-db-backup: STALE;study_backup_copy_stale|study-db-backup-watch|warning|study-db-backup: COPY-STALE`(규칙은 모두 20개까지)
+- `LOG_ALERT_SERVICES` 의 끝에: `,study-db-backup-watch@<노드>=180`
+
+### 처음 켜는 차례
+
+배포 디렉터리에서, 서버의 일반 사용자로(번호가 1000 이 아니면 먼저 `.env` 에 `STUDY_DB_BACKUP_UID` · `STUDY_DB_BACKUP_GID`).
+
+1. 폴더를 그 사용자의 것으로 만든다(`data/` 는 root 의 것일 수 있어 컨테이너로 만든다. 만들지 않고 띄우면 도커가 root 의 폴더를 만들어 `FAILED dump … Permission denied` 가 난다 — 그때도 이 명령으로 고친다):
+   `docker run --rm -v "$PWD/data:/data" postgres:17-alpine install -d -o "$(id -u)" -g "$(id -g)" -m 700 /data/study-db-backup`
+2. 백업: `docker compose up -d --no-deps study-db-backup` → 04:10 이 지난 때면 곧 `docker logs backend-study-db-backup` 에 `written study-….dump size=…`, 앞이면 04:10 을 기다린다. `ls -l data/study-db-backup`.
+3. 되살려 본다: `scripts/study-db-backup-drill.sh` — 표마다 줄 수가 나온다.
+4. 첫 백업이 있는 것을 본 뒤 감시: `docker compose up -d --no-deps study-db-backup-watch` → `docker logs backend-study-db-backup-watch` 에 `OK …`(백업보다 먼저 띄우면 `STALE age=none` 이 나간다).
+5. 관측 서버에 위의 두 설정을 넣고 다시 띄운다.
+
+**다른 서버의 사본**
+
+6. 당기는 서버에서: `mkdir -p ~/study-db-backup` 에 이 저장소의 `scripts/study-db-backup-pull.sh` · `scripts/study-db-backup-common.sh` 를 복사하고(둘을 고치면 다시 복사한다), 이 일에만 쓰는 키를 만든다: `ssh-keygen -t ed25519 -N '' -C study-db-backup -f ~/.ssh/study-db-backup`
+7. 뜨는 서버의 `~/.ssh/authorized_keys` 에 한 줄(그 공개 키로):
+   `restrict,command="<배포 디렉터리의 절대 경로>/scripts/study-db-backup-serve.sh" ssh-ed25519 AAAA… study-db-backup`
+   이 키로 되는 것은 가장 새 백업 내기(`fetch`)와 받은 것의 확인(`confirm <이름> <sha256>` — 실제 파일과 같을 때만 백업 폴더의 `last-pulled` 를 고친다) 둘뿐이다. 다른 말 · 터미널 · 포워딩 · sftp 는 거절된다.
+8. 당기는 서버에서 호스트 키를 한 번 확인해 받아 두고(`ssh -i ~/.ssh/study-db-backup -o IdentitiesOnly=yes <user@뜨는 서버>` → 지문을 견주고 yes → `거절` 이 나오면 맞다), 손으로 한 번 당긴다:
+   `~/study-db-backup/study-db-backup-pull.sh <user@뜨는 서버> ~/.ssh/study-db-backup ~/study-db-backup/copies` → `pulled study-….dump size=…`
+9. crontab(서버의 시간대로 적는다 — 아래는 KST. 04:10 의 세 번째 시도까지 끝난 뒤):
+   `30 5 * * * "$HOME/study-db-backup/study-db-backup-pull.sh" <user@뜨는 서버> "$HOME/.ssh/study-db-backup" "$HOME/study-db-backup/copies" >> "$HOME/study-db-backup/pull.log" 2>&1`
+10. 뜨는 서버의 `.env` 에 `STUDY_DB_BACKUP_COPY=on` → `docker compose up -d --no-deps study-db-backup-watch` → 줄에 `copy=0h`.
+
+### 끄는 법
+
+알림부터 끈다(관측 서버의 두 설정에서 뺀다 — 먼저 끄지 않으면 세 시간 뒤 끊김 알림이 온다). 그 뒤 `docker compose stop study-db-backup study-db-backup-watch` — 이름 없이 `docker compose up -d` 하면 다시 뜬다. 사본만 끄려면 `STUDY_DB_BACKUP_COPY=off` 로 감시를 다시 만들고, crontab 의 줄과 `authorized_keys` 의 줄을 지운다. 남은 백업과 사본은 저절로 지워지지 않는다 — 두 서버에서 손으로 지운다.
+
+### 되살리는 차례
+
+배포가 없는 때 한다. 백업 뒤에 쌓인 기록은 잃는다. 아래에서 `<파일>` 은 고른 백업이고, 옛 DB 는 확인이 끝날 때까지 이름만 바꿔 둔다.
+
+1. **연습**: `scripts/study-db-backup-drill.sh data/study-db-backup/<파일>` — 임시 컨테이너에 되살려 표마다 줄 수를 찍는다. 지금 DB 의 줄 수와 견준다:
+   `docker exec -i backend-postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -AtX -F " "' < scripts/study-db-table-counts.sql`
+2. **멈춘다**: 떠 있는 자리를 적어 두고(`docker ps --filter name=backend-app`) `docker compose stop app-blue app-green study-db-backup`.
+3. **새 DB 에 되살린다**(운영의 이름은 아직 그대로다. 지금 DB 는 지우지 않는다 — 누가 지웠는지는 DB 에 남지 않아, 다음 단계가 지금 DB 와 견줘 찾는다):
+   ```
+   docker exec backend-postgres sh -c 'createdb -U "$POSTGRES_USER" study_restored'
+   docker exec -i backend-postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d study_restored --no-owner --exit-on-error' < data/study-db-backup/<파일>
+   ```
+4. **백업 뒤에 탈퇴하거나 삭제된 사람 · 기록을 지운 사람을 다시 지운다**:
+   `scripts/study-db-forget-removed.sh current`
+   지금 DB 에 없는 계정과 방문자를 찾아 몇 개 가운데 몇 개인지 보이고, 그 두 수를 그대로 쳐야 한 트랜잭션으로 지운다(딸린 기록 · 깃 연결과 모든 로그인 세션도 — 끊은 세션이 되살아나지 않게 모두 다시 로그인한다). 지금 DB 를 읽지 못하거나 비었으면 아무것도 지우지 않고 멈춘다. 수가 뜻밖에 많으면 지금 DB 가 상한 것이니 그만두고 5 로 간다.
+   방문자에는 백업 뒤에 로그인해 계정에 합쳐진 익명 기록과 1년 정리로 지워진 것도 든다 — 가를 수 없어 함께 지운다(그 사람의 백업 앞 익명 기록을 잃는다).
+5. **지금 DB 를 읽을 수 없을 때만**: 관측 서버의 로그(30일 보관)에서 백업의 때부터 앱이 멈춘 때까지를 찾는다(`GET /logs?service=backend&q=<글자>&from=<백업의 때>&to=<멈춘 때>` — `next_before` 가 빌 때까지 이어 본다).
+   - `account deleted account_id=` → 탈퇴 · 어드민의 삭제한 계정 번호
+   - `quiz my records deleted` → 줄 끝의 `visitor_id=<번호>` 가 "내 기록 지우기"를 한 방문자(`-` 는 지운 방문자 줄이 없다). DB 의 번호이고 쿠키로 쓸 수 있는 값이 아니다.
+
+   그 번호로 `scripts/study-db-forget-removed.sh ids <계정 번호들|-> <방문자 번호들|->`.
+   **아래 가운데 하나라도 그렇다면 맞바꾸지 말고 멈추고, 사이트의 주인이 정한다**(지운 사람의 기록이 되살아날 수 있다 — 그래도 열지, 알릴지, 되살리지 않을지):
+   - 백업의 때가 로그의 보관(30일)보다 앞이거나, 그 사이에 backend 의 로그가 끊긴 때가 있다(`GET /logs/stats` 로 본다 — 찾은 줄이 없다는 것만으로는 지운 사람이 없다는 뜻이 아니다).
+   - `visitor_id=` 가 없는 `quiz my records deleted` 줄이 있다(번호를 싣기 전의 줄) 또는 `quiz=failed` 인 줄이 있다.
+   - 로그를 읽을 수 없다.
+
+   4 나 5 가 `다시 지웠다` 로 끝난 뒤에만 다음으로 간다. 정지 · 거절한 계정은 백업 때의 상태로 돌아오므로, `q=account status changed` 로 그 사이의 것을 찾아 연 뒤 어드민에서 다시 한다.
+6. **맞바꾼다**(옛 DB 는 `study_before_restore` 로 남는다):
+   `docker exec backend-postgres sh -c 'psql -U "$POSTGRES_USER" -d postgres -X -v ON_ERROR_STOP=1 -1 -c "ALTER DATABASE \"$POSTGRES_DB\" RENAME TO study_before_restore" -c "ALTER DATABASE study_restored RENAME TO \"$POSTGRES_DB\""'`
+7. 2 에서 멈춘 그 자리만 다시 시작한다(`docker compose start app-blue` 처럼 — `up -d` 는 `IMAGE_TAG` 없이 부르면 다른 이미지로 다시 만들 수 있다). `docker compose start study-db-backup`. 화면과 1 의 줄 수로 확인한다.
+8. 확인이 끝나면 옛 DB 를 지운다(지운 사람의 기록이 거기 남아 있지 않게): `docker exec backend-postgres sh -c 'dropdb -U "$POSTGRES_USER" study_before_restore'`.
+
+DB 의 폴더까지 잃었으면 빈 `postgres` 를 먼저 띄우고(`docker compose up -d --no-deps postgres`) 3 부터 하고 4 대신 5 로 간다. 이 서버를 잃었으면 당기는 서버의 `copies/` 에서 파일을 가져온다.
 
 ## 한계 — Redis 의 디스크 저장
 

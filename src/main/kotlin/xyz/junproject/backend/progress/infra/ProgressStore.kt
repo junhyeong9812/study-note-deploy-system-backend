@@ -23,6 +23,7 @@ import xyz.junproject.backend.progress.usecase.DroppedUnits
 import xyz.junproject.backend.progress.usecase.GradedQuestionAttempts
 import xyz.junproject.backend.progress.usecase.OpinionSource
 import xyz.junproject.backend.progress.usecase.ProgressRecords
+import xyz.junproject.backend.progress.usecase.QUESTION_ANSWERS
 import xyz.junproject.backend.progress.usecase.QuestionAttempts
 import xyz.junproject.backend.progress.usecase.QuizOpinion
 import xyz.junproject.backend.progress.usecase.ReadingMark
@@ -1017,6 +1018,13 @@ class ProgressStore(
             }
         }
 
+        /** 그 번호의 시도가 이미 있나 — 누구의 것이든 */
+        fun attemptExists(connection: Connection, attemptId: UUID): Boolean =
+            connection.prepareStatement("SELECT EXISTS (SELECT 1 FROM quiz_attempt WHERE attempt_id = ?)").use { statement ->
+                statement.setObject(1, attemptId)
+                statement.executeQuery().use { result -> result.next(); result.getBoolean(1) }
+            }
+
         /** 그 방문자의 그 시도(채점 포함) — 없거나 남의 것이면 null */
         fun readAttempt(connection: Connection, visitorId: Long, attemptId: UUID): StoredAttempt? =
             connection.prepareStatement("SELECT $ATTEMPT_COLUMNS WHERE a.attempt_id = ? AND a.visitor_id = ?").use { statement ->
@@ -1026,6 +1034,7 @@ class ProgressStore(
             }
     }
 
+    private val writtenTotals = WrittenTotals()
     @Volatile private var schemaReady = false
     /** DB 에 닿지 못한([couldNotConnect]) 때의 [nanoTime] — 그때부터 [unavailablePause] 동안은 DB 에 닿아 보지 않는다. null 이면 쉬지 않는다 */
     @Volatile private var pausedAtNanos: Long? = null
@@ -1092,6 +1101,7 @@ class ProgressStore(
                 SCHEMA.forEach { statement.execute(it.trimIndent()) }
             }
         }
+        writtenTotals.forgetAll()
         schemaReady = true
     }
 
@@ -1174,6 +1184,7 @@ class ProgressStore(
         val dropped = StudyUnit.entries.associate { unit -> unit.word to dropOlderUnits(connection, unit, source, target) }
         val moved = RECORD_TABLES.associateWith { table -> write(connection, "UPDATE $table SET visitor_id = ? WHERE visitor_id = ?", target, source) }
         write(connection, "DELETE FROM study_visitor WHERE id = ?", source)
+        writtenTotals.forget(target)
         return AccountMergeResult(target, adopted = false, moved, dropped)
     }
 
@@ -1287,16 +1298,20 @@ class ProgressStore(
     }
 
     /**
-     * 넣기와 그 결과 읽기는 연결 한 번에서(명세 16) — 넣은 뒤에 쉼이 걸려도 저장된 줄이 돌아온다.
-     * 두 문장이다: 한 문장(CTE)으로 묶으면 같은 문장의 SELECT 가 방금 넣은 줄을 보지 못한다.
-     * 새로 넣었든 이미 있었든 저장된 줄을 다시 읽는다 — 동시에 넣은 쪽들이 모두 같은 줄을 받는다. 남의 줄이면 null
+     * 넣기와 그 결과 읽기는 한 트랜잭션에서(명세 16) — 넣은 뒤에 쉼이 걸려도 저장된 줄이 돌아온다.
+     * 새로 넣었든 이미 있었든 저장된 줄을 다시 읽는다 — 동시에 넣은 쪽들이 모두 같은 줄을 받는다. 남의 줄이면 null.
+     * 총량은 새 번호일 때만 본다 — 이미 저장된 시도의 재전송은 상한에 닿은 뒤에도 처음 결과를 받는다
      */
     override fun recordAttempt(visitorId: Long, submission: AnswerSubmission, submittedAt: Instant): StoredAttempt? =
         reach { database ->
-            database.execute(ConnectionCallback { connection ->
-                insertAttempt(connection, visitorId, submission, submittedAt)
+            inTransaction(database) { connection ->
+                lockVisitor(connection, visitorId, "quiz attempt")
+                if (!attemptExists(connection, submission.attemptId)) {
+                    writtenTotals.admit(connection, visitorId, listOf(submission.answer))
+                    insertAttempt(connection, visitorId, submission, submittedAt)
+                }
                 readAttempt(connection, visitorId, submission.attemptId)
-            })
+            }
         }
 
     override fun findAttempt(visitorId: Long, attemptId: UUID): StoredAttempt? =
@@ -1332,11 +1347,12 @@ class ProgressStore(
             "SELECT $SUMMARY_COLUMNS WHERE a.visitor_id = ? AND a.topic_path = ? AND $VISIBLE ORDER BY a.submitted_at, a.attempt_id",
             summaryRow, visitorId, topicPath) }
 
-    /** 답 본문은 질문 하나 단위(이것) · 시도 하나 · 고른 시도([answersOf])로만 읽는다(명세 16) */
+    /** 답 본문은 질문 하나 단위(이것) · 시도 하나 · 고른 시도([answersOf])로만 읽는다(명세 16). 한 질문에 수없이 낸 답을 한 번에 메모리에 올리지 않게 최근 것만 */
     override fun attemptsOfQuestion(visitorId: Long, topicPath: String, questionNumber: Int): List<StoredAttempt> =
         reach { database -> database.query(
-            "SELECT $ATTEMPT_COLUMNS WHERE a.visitor_id = ? AND a.topic_path = ? AND a.question_number = ? AND $VISIBLE ORDER BY a.submitted_at, a.attempt_id",
-            attemptRow, visitorId, topicPath, questionNumber) }
+            "SELECT $ATTEMPT_COLUMNS WHERE a.visitor_id = ? AND a.topic_path = ? AND a.question_number = ? AND $VISIBLE " +
+                "ORDER BY a.submitted_at DESC, a.attempt_id DESC LIMIT ?",
+            attemptRow, visitorId, topicPath, questionNumber, QUESTION_ANSWERS).asReversed() }
 
     /** 시도 번호의 배열 하나로 한 번에 — 방문자 조건을 함께 건다(남의 시도는 빠진다) */
     override fun answersOf(visitorId: Long, attemptIds: Collection<UUID>): List<StoredAttempt> {
@@ -1479,25 +1495,25 @@ class ProgressStore(
                                   dayStart: Instant, dayEnd: Instant, dailyLimit: Int): StudyWrite =
         recordStudy(visitorId, StudyTable.PREDICTION, prediction.predictionId, prediction.topicPath, prediction.sectionId, isCurrent, dayStart, dayEnd, dailyLimit,
             alreadyIn = { records -> records.predictions.any { it.sectionId == prediction.sectionId } },
-            insert = { connection -> insertPrediction(connection, visitorId, prediction) })
+            text = prediction.text, insert = { connection -> insertPrediction(connection, visitorId, prediction) })
 
     override fun recordContrast(visitorId: Long, contrast: StudyContrast, isCurrent: (StudyTopicRecords) -> Boolean,
                                 dayStart: Instant, dayEnd: Instant, dailyLimit: Int,
                                 onSaved: (StudyTopicRecords, StudyTopicRecords, (TopicReport) -> TopicReportWrite) -> Unit): StudyWrite =
         recordStudy(visitorId, StudyTable.CONTRAST, contrast.contrastId, contrast.topicPath, contrast.sectionId, isCurrent, dayStart, dayEnd, dailyLimit,
             alreadyIn = { records -> records.contrasts.any { it.sectionId == contrast.sectionId } },
-            insert = { connection -> insertContrast(connection, visitorId, contrast) }, onSaved = onSaved)
+            text = contrast.explanation, insert = { connection -> insertContrast(connection, visitorId, contrast) }, onSaved = onSaved)
 
     /**
      * 예측 · 대조의 묶음 — 방문자 줄의 잠금(FOR UPDATE) → 같은 번호(내 것이고 같은 주제 · 절이면 처음 결과 = 지금의 기록 · 남의 것이거나
      * 다른 주제 · 절이면 거절 — 고침 2 의 2) → 이미 낸 절 → 지금 상태의 판정 →
-     * 그날(한국 날짜 — 부르는 쪽이 [dayStart, dayEnd) 로 준다)의 수 → 넣기. 고치거나 지우는 SQL 이 없다.
+     * 그날(한국 날짜 — 부르는 쪽이 [dayStart, dayEnd) 로 준다)의 수 → 쓴 글의 총량 → 넣기. 고치거나 지우는 SQL 이 없다.
      * 넣기가 아무것도 넣지 못하면(다른 방문자가 같은 번호를 동시에 넣어 그 끝을 기다린 뒤) 번호의 주인으로 다시 가른다 — UNIQUE 위반이 500 이 되지 않는다.
      * 새로 넣었으면 [onSaved] 를 같은 묶음 안에서 부른다(넣기 전 · 뒤의 기록과 savepoint 의 보고 넣기 — T6a ①)
      */
     private fun recordStudy(
         visitorId: Long, table: StudyTable, id: UUID, topicPath: String, sectionId: String, isCurrent: (StudyTopicRecords) -> Boolean,
-        dayStart: Instant, dayEnd: Instant, dailyLimit: Int, alreadyIn: (StudyTopicRecords) -> Boolean, insert: (Connection) -> Int,
+        dayStart: Instant, dayEnd: Instant, dailyLimit: Int, alreadyIn: (StudyTopicRecords) -> Boolean, text: String?, insert: (Connection) -> Int,
         onSaved: (StudyTopicRecords, StudyTopicRecords, (TopicReport) -> TopicReportWrite) -> Unit = { _, _, _ -> },
     ): StudyWrite =
         reach { database ->
@@ -1521,6 +1537,7 @@ class ProgressStore(
                     statement.executeQuery().use { result -> result.next(); result.getInt(1) }
                 }
                 if (today >= dailyLimit) return@inTransaction StudyWrite.DailyLimitReached
+                writtenTotals.admit(connection, visitorId, listOf(text))
                 if (insert(connection) == 1) {
                     val after = readStudyRecords(connection, visitorId, topicPath)
                     onSaved(records, after) { report -> insertReportUnderSavepoint(connection, visitorId, report) }
@@ -1618,12 +1635,14 @@ class ProgressStore(
         reach { database ->
             inTransaction(database) { connection ->
                 lockVisitor(connection, visitorId, "study retrieve")
-                work(SqlStudyRetrieveSession(connection, visitorId, topicPath))
+                work(SqlStudyRetrieveSession(connection, visitorId, topicPath, writtenTotals))
             }
         }
 
     /** [inStudyLock] 의 연결 하나 위의 읽기 · 넣기 */
-    private class SqlStudyRetrieveSession(private val connection: Connection, private val visitorId: Long, private val topicPath: String) : StudyRetrieveSession {
+    private class SqlStudyRetrieveSession(
+        private val connection: Connection, private val visitorId: Long, private val topicPath: String, private val writtenTotals: WrittenTotals,
+    ) : StudyRetrieveSession {
         override fun records(): StudyTopicRecords = readStudyRecords(connection, visitorId, topicPath)
 
         override fun attemptOwner(attemptId: UUID): StudyRowOwner? = ownerOf(connection,
@@ -1645,12 +1664,14 @@ class ProgressStore(
             }
 
         override fun insertHint(hint: StudyHint) {
+            writtenTotals.admit(connection, visitorId, listOf(hint.draft))
             insert(connection, "INSERT INTO study_hint (hint_id, visitor_id, topic_path, question_number, slot, draft, opened_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 hint.hintId, visitorId, hint.topicPath, hint.questionNumber, hint.slot, hint.draft, hint.openedAt)
         }
 
         override fun insertAttempt(attempt: NewStudyAttempt) {
             val submission = attempt.submission
+            writtenTotals.admit(connection, visitorId, listOf(submission.answer), byLearner = attempt.kind == StudyAttemptKind.ANSWER)
             insert(connection, "INSERT INTO quiz_attempt (attempt_id, visitor_id, topic_path, question_number, answer, content_sha, question_hash, submitted_at) " +
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", submission.attemptId, visitorId, submission.topicPath, submission.questionNumber, submission.answer,
                 submission.contentSha, submission.questionHash, attempt.submittedAt)
@@ -1668,9 +1689,12 @@ class ProgressStore(
             insert(connection, "INSERT INTO quiz_grade (attempt_id, grade, graded_at) VALUES (?, ?, ?)", attemptId, grade.name, gradedAt)
         }
 
-        override fun insertConnections(connections: List<StudyConnection>) = connections.forEach { row ->
-            insert(connection, "INSERT INTO study_connection (connection_id, visitor_id, topic_path, slot, text, submitted_at) VALUES (?, ?, ?, ?, ?, ?)",
-                row.connectionId, visitorId, row.topicPath, row.slot, row.text, row.submittedAt)
+        override fun insertConnections(connections: List<StudyConnection>) {
+            writtenTotals.admit(connection, visitorId, connections.map { it.text })
+            connections.forEach { row ->
+                insert(connection, "INSERT INTO study_connection (connection_id, visitor_id, topic_path, slot, text, submitted_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    row.connectionId, visitorId, row.topicPath, row.slot, row.text, row.submittedAt)
+            }
         }
 
         override fun reviewRecords(dayStart: Instant, dayEnd: Instant): ReviewRecords = readReviewRecords(connection, visitorId, dayStart, dayEnd)
@@ -1699,6 +1723,7 @@ class ProgressStore(
 
         override fun insertReviewAttempt(attempt: NewReviewAttempt) {
             val submission = attempt.submission
+            writtenTotals.admit(connection, visitorId, listOf(submission.answer), byLearner = attempt.giveUpId == null)
             insert(connection, "INSERT INTO quiz_attempt (attempt_id, visitor_id, topic_path, question_number, answer, content_sha, question_hash, submitted_at) " +
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", submission.attemptId, visitorId, submission.topicPath, submission.questionNumber, submission.answer,
                 submission.contentSha, submission.questionHash, attempt.submittedAt)

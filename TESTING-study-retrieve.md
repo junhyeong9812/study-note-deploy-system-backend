@@ -10,10 +10,10 @@
 | `src/test/kotlin/.../study/RetrieveTestSupport.kt` | 표본(`RetrieveFixture` — 주제 `cs/os/95-retrieve-sample` · ALPHA = Q1 · BRAVO = 퀴즈 없음 · CHARLIE = Q2 · 통합 = 연결 쓰기 하나 + Q3 · 새 질문 주제 `cs/os/96-new-question`) · 가짜 Claude(`FakeGrader`) · 가짜 한도(`FakeGradingQuota`) · 시험대의 부르기 |
 | `.../study/api/StudyRetrieveFlowTest.kt` | 상태 기계 · 열린 범위의 식 · 상태마다의 칸 · 시도 전의 가림 · 힌트 · 확정 · 포기 · 판의 변화 · 인출 중의 글 가림 · 통합 · 새 질문 N |
 | `.../study/api/StudyRetrieveBoundaryTest.kt` | 위키와 학습의 경계(1 · 2 · 3) · 멱등 · 남의 id · 쿠키 없음 · no-store · 복습의 assisted(HTTP) · 로그 |
-| `.../study/api/StudySuggestionTest.kt` | 채점 제안 — 호출 수 · 실패의 저장 · 진행 중 · 확정 뒤 · 두 탭 · 근거 구절의 검사 · 꼴 실패 · 재료와 무력화 · 한도 · 로그 |
+| `.../study/api/StudySuggestionTest.kt` | 채점 제안 — 호출 수 · 실패의 저장 · 진행 중 · 확정 뒤 · 두 탭 · 근거 구절의 검사 · 꼴 실패 · 재료와 무력화 · 로그인 · 한도 · 로그 |
 | `.../chat/StudyChatRetrieveTest.kt` | 학습 채팅 — 인출 중인 절의 글이 빠진다 · 요소 · 정답 · 힌트는 늘 없다 |
 | `.../progress/domain/ReviewScheduleAssistedTest.kt` | `ReviewedAttempt.assisted` 의 맞음은 1일 단계 |
-| `.../study/usecase/RedisGradingQuotaTest.kt` | 채점 제안의 방문자 한도(하루 60 · 한국 날짜 · 닫힘) |
+| `.../study/usecase/GradingQuotaContract.kt` → `RedisGradingQuotaTest.kt` · `.../study/engine/GradingQuotaEngineTest.kt`(`@Tag("engine")`) | 채점 제안 · 로드맵의 하루 한도(주인 · 가입자 · 모두 · 돌려주기 · 한국 날짜) — 같은 규칙을 흉내 낸 Redis 와 실제 Redis 에 · 두 자리에서 겹친 요청은 실제 Redis 에만 |
 | `.../shared/infra/ClaudeRunnerGradingPurposeTest.kt` | 러너에 보내는 몸의 `purpose` = `grading` |
 | `.../progress/engine/StudyRetrieveEngineTest.kt`(`@Tag("engine")`) | 새 표 · CASCADE · 제약 · 포기와 확정의 줄 · 제안 실패의 표지 줄 · 두 탭의 답 · 확정 전 시도의 건너뜀 · 하루 상한(힌트 300 · 연결 300 · 답 1,000) |
 
@@ -49,7 +49,7 @@
   - RETRY 에서 → DONE(새 줄 없음).
   - CONFIRM 에서 → 409 `not_current`.
 - `POST /api/study/suggestions {attempt_id}` — CONFIRM 의 자기 시도만 받는다. 아니면 Claude 를 부르지 않고 409(없는 시도 · 남의 시도 포함 · 남의 시도는 404 도 받는다). 진행 중이면 409 `in_progress`. 다시 부르면 저장된 결과를 200 으로 돌려준다(실패였으면 `suggestion.manual = true`). 실패하면:
-  - 상태: 429(방문자 한도 · busy · 러너 한도) 또는 503(시간 초과 · 못 씀 · 거절 · 꼴 실패). busy 는 저장하지 않고 점유를 푼다(다시 부르면 Claude 를 다시 부른다).
+  - 상태: 403(로그인하지 않음) · 429(하루 한도 · busy · 러너 한도) · 503(시간 초과 · 못 씀 · 거절 · 꼴 실패). 503 만 저장한다. 403 은 점유도 한도도 쓰지 않고, 429 는 점유를 푼다(다시 부르면 Claude 를 다시 부른다).
   - 몸: `error.code`(구현이 정한다) · `error.manual: true`.
   - 꼴 실패(요소 수 · 줄의 꼴)는 200 + `suggestion.manual` 이어도 받는다.
 - `POST /api/study/confirmations {attempt_id, elements: [bool…]}` — 요소 수가 다르면 422 · CONFIRM 이 아니면 409 `not_current` · 같은 시도의 두 번째 확정은 처음 채점에 `already: true` 를 붙인다. 판: 그 시도의 `study_sha` 판의 요소를 쓴다. 그 판을 못 읽으면 지금 판의 요소 수가 같을 때만 쓰고, 아니면 409 `content_changed`. 채점 = 모두 있음 → CORRECT · 하나 이상 → PARTIAL · 없음 → WRONG. 첫 시도가 CORRECT 가 아니면 RETRY, 둘째 시도면 DONE.
@@ -84,21 +84,20 @@
 - 제안의 마감 = 부른 때 + 60초(`EscalatePort.ask` 의 deadline).
 - DONE 은 지금 판의 요소 · 정답 글이다. CONFIRM · RETRY 의 시도 판을 못 읽으면 topic 은 200 이고 지금 판으로 물러선다.
 - 같은 id 의 재전송(힌트 · 답 · 포기 · 연결 쓰기) = 처음 결과에 `already: false`. 이미 낸 연결 쓰기를 다른 id 로 다시 내면 200 · `already: true` 이고 처음 글이 남는다.
-- 제안의 차례: CONFIRM 이 아니면 Claude · 방문자 한도 모두 쓰지 않는다 → 러너가 없으면(`grader.available = false`) 한도를 쓰지 않고 manual → 방문자 한도 → 점유(`GradingClaimPort.tryClaim(attemptId)` — 거짓이면 409 `in_progress` 이고 Claude 를 부르지 않는다) → Claude. 한도에 걸린 것도 실패로 저장해 다음 날에도 manual 이다.
 - 표지 무력화: 학습자 답의 `[` · `]` 를 모두 전각 `［` · `］` 로 바꿔 싣는다. 근거 구절은 전각을 반각으로 되돌려 견준다. 견줌은 유니코드 공백을 지운 **뒤** NFC 다. 표지 낱말(`[질문]` · `[요소]` · `[학습자 답]`)만인 구절은 받지 않는다(표지 낱말에 다른 글이 붙은 구절은 받는다).
 - 껍데기: `study/usecase/GradingQuota.kt` 의 `GradingClaimPort`(`tryClaim(attemptId: UUID): Boolean` · 기본 `NONE` = 늘 쥔다)와 `StudyService` 생성자의 마지막 `gradingClaim`. Redis 판(`SET NX` · 기한 120초)과 조립은 구현이 쓴다.
 
 ## 고침 3(구현 리뷰 루프 2 의 판정)
 - 인출 국면의 기록 키는 가린 범위마다 다르다 — 키에 `retrieve:<가린 절 id 를 정렬해 이은 것의 짧은 해시>`. 절 C 인출 중의 대화는 통합 인출 때 기록 GET · 모델 문맥에 없다(테스트는 `retrieve:` 가 든 키가 범위마다 하나씩인지만 본다 — 해시의 꼴은 보지 않는다).
-- 제안의 차례: CONFIRM → 저장된 제안 → 러너 → **점유** → 점유 뒤 다시 잠금 아래에서 아직 CONFIRM 이고 저장된 제안이 없는지 → **방문자 한도**(점유를 쥔 쪽만) → Claude. 점유를 못 쥔 탭은 한도를 쓰지 않는다. 다른 탭이 한도에 걸려도 성공한 제안이 manual 로 가려지지 않는다(claude 요소 줄이 있으면 표지 줄을 넣지 않고, 화면은 요소 줄을 앞세운다). 점유 뒤 이미 확정된 시도는 한도 · Claude 를 쓰지 않는다.
-- 포트의 장애: `GradingAccess { GRANTED, REFUSED, UNAVAILABLE }` · `GradingQuotaPort.use(visitorId)` · `GradingClaimPort.claim(attemptId)`. UNAVAILABLE 이면 표지 줄 없이 503 `unavailable` · `error.manual: true` 이고, 풀리면 다시 부를 수 있다. 점유의 장애에서는 한도를 쓰지 않는다. 껍데기: 두 함수의 기본은 옛 `tryUse` · `tryClaim` 을 GRANTED · REFUSED 로 옮길 뿐이다 — 구현이 Redis 판에서 장애를 가르고 이 함수들을 부른다.
+- 제안의 차례: CONFIRM(아니면 Claude · 한도를 쓰지 않는다) → 저장된 제안 → 로그인 → 러너(없으면 한도를 쓰지 않고 manual) → **점유** → 점유 뒤 다시 잠금 아래에서 아직 CONFIRM 이고 저장된 제안이 없는지 → **하루 한도**(점유를 쥔 쪽만 · 걸리면 저장하지 않는다) → Claude. 점유를 못 쥔 탭은 한도를 쓰지 않는다. 다른 탭이 한도에 걸려도 성공한 제안이 manual 로 가려지지 않는다(claude 요소 줄이 있으면 표지 줄을 넣지 않고, 화면은 요소 줄을 앞세운다). 점유 뒤 이미 확정된 시도는 한도 · Claude 를 쓰지 않는다.
+- 포트의 장애: `GradingQuotaPort.use(account)` 의 `QuotaUse.Unavailable` · `GradingClaimPort` 의 `GradingAccess.UNAVAILABLE`. 이때는 표지 줄 없이 503 `unavailable` · `error.manual: true` 이고, 풀리면 다시 부를 수 있다. 점유의 장애에서는 한도를 쓰지 않는다.
 - 확정이 409 `content_changed` 인 CONFIRM 은 포기를 받는다(DONE · WRONG · `gave_up`). 그 밖의 CONFIRM 의 포기는 지금처럼 409.
 - 괄호: 근거 구절과 원문 모두 전각 괄호를 반각으로 맞춘 뒤 견준다(원문의 `［메모］` 를 `［메모］` 로도 `[메모]` 로도 인용할 수 있다).
 - 가리는 범위의 DONE 에는 `hint_texts` 도 없다(`elements` · `answer_text` 와 함께). 표본 JSON 도 그렇게 고쳤다.
 
 ## 고침 4(구현 리뷰 루프 3 의 판정)
 - 점유는 주인만 푼다: `GradingClaimPort.acquire(attemptId): GradingClaim(access, token)`(GRANTED 면 이 요청의 토큰) · `release(attemptId, token)`(값이 같을 때만 지운다 — Redis 스크립트). 껍데기: 두 함수의 기본은 옛 `claim` · `release(attemptId)` 를 옮길 뿐이다 — 구현이 Redis 판을 쓰고 서비스가 이 판을 부른다. 테스트의 가짜는 옛 `release(attemptId)` 를 값을 보지 않는 지움으로 흉내 내므로, 옛 판으로 풀면 빨강이다.
-- 점유 뒤 일찍 끝나는 길(재확인의 저장소 장애 · 한도 거절 뒤 표지 줄의 쓰기 실패 · 한도 장애 · Claude 의 자리가 참 `busy`)은 점유를 풀어 바로 다시 부를 수 있다.
+- 점유 뒤 일찍 끝나는 길(재확인의 저장소 장애 · 한도에 걸림 · 한도 장애 · 실행 자리의 `busy` · `limit_reached`)은 점유를 풀어 바로 다시 부를 수 있다.
 - `RedisGradingQuota.use`: INCR 이 성공하면 EXPIRE 가 실패해도 센 값으로 GRANTED · REFUSED(장애가 아니다) · INCR 이 실패하면 UNAVAILABLE.
 
 ## 계약에서 정해지지 않아 테스트가 정한 것
@@ -113,4 +112,3 @@
 - 쿠키 없는 첫 예측을 여러 탭에서 동시에 내면 방문자가 탭마다 생긴다(3a 고침 2 의 5) — 3b 의 POST 는 방문자를 만들지 않으므로 해당 없다.
 - 러너의 한도(용도 `grading` 하루 300 · 시간당 60 · 합계 360 · 80 — 고침 2 의 7)와 front 중계 70초 · 러너 grading 120초는 러너 · front 의 테스트가 맡는다.
 - 학습 경로(`/api/learning/path`)의 끝냄 — 시험대에 없다. 퀴즈의 질문 상태 · 복습으로만 본다.
-- 주인의 제안(방문자 한도를 쓰지 않는다) — 학습 API 에는 주인 판정이 없어 테스트하지 않았다.

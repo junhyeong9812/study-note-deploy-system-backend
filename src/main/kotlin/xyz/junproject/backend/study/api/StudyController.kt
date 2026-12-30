@@ -64,8 +64,7 @@ class StudyController(
     private fun respond(outcome: StudyOutcome<StudyTopicState>): ResponseEntity<Map<String, Any?>> = when (outcome) {
         is StudyOutcome.Rejected -> fail(statusOf(outcome.reason), outcome.reason.name.lowercase())
         // 채점 제안의 실패 — 학습자가 직접 확정한다
-        is StudyOutcome.Manual -> ResponseEntity.status(if (outcome.tooMany) HttpStatus.TOO_MANY_REQUESTS else HttpStatus.SERVICE_UNAVAILABLE)
-            .body(mapOf("success" to false, "error" to mapOf("code" to outcome.code, "manual" to true)))
+        is StudyOutcome.Manual -> manualResponse(outcome)
         is StudyOutcome.Done -> {
             val builder = ResponseEntity.ok()
             outcome.value.cookieToken?.let { token -> builder.header(HttpHeaders.SET_COOKIE, VisitorCookie.issue(token).toString()) }
@@ -247,13 +246,20 @@ internal fun suggestionJson(suggestion: SuggestionView): Map<String, Any?> = whe
     is SuggestionView.Elements -> mapOf("elements" to suggestion.elements.map { mapOf("present" to it.present, "quote" to it.quote) })
 }
 
+/** 채점 제안을 받지 못한 응답 — 학습자가 직접 확정한다. 오늘의 복습도 같은 꼴 */
+internal fun manualResponse(outcome: StudyOutcome.Manual): ResponseEntity<Map<String, Any?>> = ResponseEntity.status(when {
+    outcome == StudyOutcome.LOGIN_REQUIRED -> HttpStatus.FORBIDDEN
+    outcome.tooMany -> HttpStatus.TOO_MANY_REQUESTS
+    else -> HttpStatus.SERVICE_UNAVAILABLE
+}).body(mapOf("success" to false, "error" to mapOf("code" to outcome.code, "manual" to true)))
+
 /** 거절의 응답 상태 — 오늘의 복습(`ReviewController`)도 같은 표를 쓴다 */
 internal fun statusOf(reason: StudyRejection): HttpStatus = when (reason) {
     StudyRejection.INVALID_REQUEST -> HttpStatus.UNPROCESSABLE_ENTITY
     StudyRejection.NOT_FOUND -> HttpStatus.NOT_FOUND
     StudyRejection.NOT_CURRENT, StudyRejection.ID_TAKEN, StudyRejection.CONTENT_CHANGED, StudyRejection.IN_PROGRESS,
     StudyRejection.REVIEW_PENDING, StudyRejection.QUESTION_CHANGED, StudyRejection.NOT_IN_TODAY, StudyRejection.PENDING_ATTEMPT,
-    StudyRejection.VARIANT_CHANGED -> HttpStatus.CONFLICT
+    StudyRejection.VARIANT_CHANGED, StudyRejection.RECORD_FULL -> HttpStatus.CONFLICT
     StudyRejection.DAILY_LIMIT, StudyRejection.NEW_VISITOR_RATE_LIMITED -> HttpStatus.TOO_MANY_REQUESTS
     StudyRejection.STORAGE_UNAVAILABLE, StudyRejection.CONTENT_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE
 }

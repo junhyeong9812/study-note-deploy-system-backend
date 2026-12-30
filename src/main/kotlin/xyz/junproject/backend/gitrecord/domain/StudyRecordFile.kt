@@ -13,9 +13,12 @@ import kotlin.math.abs
 /** 어디서 낸 시도인가 */
 enum class AttemptSource(val word: String) { REVIEW("복습"), STUDY("학습"), QUIZ("퀴즈") }
 
-/** 파일에 싣는 시도 하나 — [assisted] 는 다음 복습의 계산에만 쓴다 */
+/**
+ * 파일에 싣는 시도 하나 — [assisted] 는 다음 복습의 계산에만 쓴다.
+ * [answer] 가 null 이면 더 최근의 답만으로 파일의 상한을 넘어 본문을 읽지 않은 것이다(그래도 요약에는 센다)
+ */
 data class RecordedAttempt(
-    val attemptId: UUID, val questionNumber: Int, val questionHash: String, val answer: String, val submittedAt: Instant,
+    val attemptId: UUID, val questionNumber: Int, val questionHash: String, val answer: String?, val submittedAt: Instant,
     val source: AttemptSource, val grade: Grade?, val gaveUp: Boolean, val variant: Boolean, val assisted: Boolean,
 )
 
@@ -53,11 +56,14 @@ object StudyRecordFile {
 
     /** 파일의 바이트 — 시도를 다 빼도 [MAX_BYTES] 를 넘으면 null */
     fun render(record: TopicRecord, questions: List<QuizQuestion>): ByteArray? {
-        val whole = bytesOf(record, questions, dropped = 0)
-        if (whole.size <= MAX_BYTES) return whole
+        val unread = record.attempts.count { it.answer == null }
+        if (unread == 0) {
+            val whole = bytesOf(record, questions, dropped = 0)
+            if (whole.size <= MAX_BYTES) return whole
+        }
         var smallest: ByteArray? = null
         // 하나를 뺄 때마다 줄어드는 바이트가 수의 자릿수가 느는 것보다 크므로 반씩 좁혀도 하나씩 뺀 것과 같다
-        var low = 1
+        var low = maxOf(1, unread)
         var high = record.attempts.size
         while (low <= high) {
             val dropped = (low + high) / 2
@@ -88,7 +94,8 @@ object StudyRecordFile {
             blocks += current[number]?.let { quote(it.text) } ?: "지금 글에는 없는 질문입니다."
             kept[number].orEmpty().forEach { attempt ->
                 blocks += headingOf(attempt, current[number])
-                blocks += if (cleaned(attempt.answer).isEmpty()) "(쓴 답 없음)" else quote(attempt.answer)
+                val answer = checkNotNull(attempt.answer) { "읽지 않은 답은 가장 오래된 것들이라 빠져 있어야 한다" }
+                blocks += if (cleaned(answer).isEmpty()) "(쓴 답 없음)" else quote(answer)
             }
         }
         blocks += sectionsOf(record)

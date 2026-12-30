@@ -7,6 +7,7 @@ import xyz.junproject.backend.gitrecord.domain.RecordedAttempt
 import xyz.junproject.backend.gitrecord.domain.RecordedConnection
 import xyz.junproject.backend.gitrecord.domain.RecordedContrast
 import xyz.junproject.backend.gitrecord.domain.RecordedPrediction
+import xyz.junproject.backend.gitrecord.domain.StudyRecordFile
 import xyz.junproject.backend.gitrecord.domain.TopicRecord
 import xyz.junproject.backend.gitrecord.usecase.DueGitRecord
 import xyz.junproject.backend.gitrecord.usecase.DueGitRecordClaim
@@ -162,6 +163,10 @@ class GitRecordStore(private val jdbc: JdbcTemplate) : GitRecords {
             String::class.java, visitorId, visitorId, visitorId, visitorId, visitorId).filterNotNull()
     }
 
+    /**
+     * 답의 본문은 최근 것부터 파일의 상한을 채울 만큼만 읽는다 — 더 최근의 답만으로 상한을 넘으면 그 답은 어차피 파일에서 빠진다.
+     * 크기는 파일에 실릴 때 지워지는 제어 문자를 뺀 것으로 잰다(원래의 크기로 재면 실릴 답을 빠뜨린다)
+     */
     override fun recordOf(visitorId: Long, topic: String): TopicRecord = reach { database ->
         TopicRecord(
             topic = topic,
@@ -169,13 +174,16 @@ class GitRecordStore(private val jdbc: JdbcTemplate) : GitRecords {
                 RowMapper { row, _ -> instantOf(row, "marked_at").takeIf { row.getBoolean("is_read") } }, visitorId, topic).firstOrNull(),
             attempts = database.query(
                 """
-                SELECT a.attempt_id, a.question_number, a.question_hash, a.answer, a.submitted_at, g.grade, ${ProgressStore.ASSISTED} AS assisted,
+                SELECT a.attempt_id, a.question_number, a.question_hash, a.submitted_at,
+                    CASE WHEN COALESCE(sum(octet_length(regexp_replace(a.answer, '[\u0001-\u001f\u007f-\u009f]', '', 'g'))) OVER (
+                        ORDER BY a.submitted_at DESC, a.attempt_id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) <= ? THEN a.answer END AS answer,
+                    g.grade, ${ProgressStore.ASSISTED} AS assisted,
                     r.attempt_id IS NOT NULL AS reviewed, r.variant IS NOT NULL AS has_variant, s.attempt_id IS NOT NULL AS studied,
                     s.kind IS NOT DISTINCT FROM 'GIVE_UP' OR r.give_up_id IS NOT NULL AS gave_up
                 FROM quiz_attempt a LEFT JOIN quiz_grade g ON g.attempt_id = a.attempt_id ${ProgressStore.VISIBILITY_JOIN}
                 WHERE a.visitor_id = ? AND a.topic_path = ? AND ${ProgressStore.VISIBLE}
                 """.trimIndent(),
-                RowMapper { row, _ -> attemptOf(row) }, visitorId, topic),
+                RowMapper { row, _ -> attemptOf(row) }, StudyRecordFile.MAX_BYTES, visitorId, topic),
             predictions = database.query("SELECT section_id, prediction, submitted_at FROM study_prediction WHERE visitor_id = ? AND topic_path = ?",
                 RowMapper { row, _ -> RecordedPrediction(row.getString("section_id"), row.getString("prediction"), instantOf(row, "submitted_at")!!) }, visitorId, topic),
             contrasts = database.query("SELECT section_id, verdict, explanation, submitted_at FROM study_contrast WHERE visitor_id = ? AND topic_path = ?",

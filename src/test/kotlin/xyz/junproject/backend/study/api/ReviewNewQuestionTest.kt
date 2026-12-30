@@ -183,7 +183,7 @@ class ReviewNewQuestionTest {
 
     @Test
     fun `새 질문의 복습 제안은 새 질문의 요소와 보인 바꾼 질문으로 Claude 를 한 번 부른다`() {
-        val cookie = bed.knownVisitor()
+        val cookie = bed.loggedIn(bed.knownVisitor())
         seedNew(cookie, 1, december(7), Grade.CORRECT)
         val attemptId = UUID.randomUUID()
         assertEquals(200, bed.answerItem(item(cookie, "N1"), cookie, attemptId = attemptId).status, "준비: N1 의 복습 답")

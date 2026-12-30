@@ -327,7 +327,7 @@ class StudyProgressServiceTest {
         val (otherToken, other) = knownVisitor(token = "B".repeat(43))
         repeat(3) { records.put(mine.id, submission(), now) }
         repeat(2) { records.put(other.id, submission(), now) }
-        assertEquals(DeleteOutcome.Deleted(3), service().deleteMine("req-1", mineToken))
+        assertEquals(DeleteOutcome.Deleted(3, visitorId = mine.id), service().deleteMine("req-1", mineToken))
         assertFalse(records.visitorsByHash.containsKey(VisitorToken.hash(mineToken)))
         assertTrue(records.visitorsByHash.containsKey(VisitorToken.hash(otherToken)))
         assertEquals(2, records.attemptOwners.values.count { it == other.id })
