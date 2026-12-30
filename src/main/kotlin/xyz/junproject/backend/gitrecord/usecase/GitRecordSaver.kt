@@ -87,6 +87,9 @@ class GitRecordSaver(
     /** 올릴 파일의 번호와 크기 — 내용은 쥐지 않는다 */
     private class BuiltFile(val topic: String, val path: String, val blobSha: String, val bytes: Long)
 
+    /** 저장소의 것과 다른 파일 — [storedSha] 는 지금 저장소에 있는 것의 번호(없으면 null) */
+    private class ChangedFile(val file: BuiltFile, val storedSha: String?)
+
     private inner class Attempt(private val claim: GitRecordClaim) {
         private val deadline: Instant = clock.instant().plus(TIME_LIMIT)
         private var wroteBefore = false
@@ -212,7 +215,7 @@ class GitRecordSaver(
         }
 
         /** 지금 저장소의 것과 다른 파일 — 우리 폴더의 자리에 다른 것이 있으면 멈춘다 */
-        private fun changedFiles(token: InstallationToken, repository: GitHubRepository, rootTree: String, files: List<BuiltFile>): List<BuiltFile> {
+        private fun changedFiles(token: InstallationToken, repository: GitHubRepository, rootTree: String, files: List<BuiltFile>): List<ChangedFile> {
             val root = github.tree(token, repository, rootTree, recursive = false)
             if (root.truncated) throw SaveFailed(SaveFailure.TREE_TOO_LARGE)
             val folder = root.entries.firstOrNull { it.path == RecordFile.FOLDER }
@@ -224,20 +227,21 @@ class GitRecordSaver(
                 tree.entries.associateBy { it.path }
             }
             if (RecordFile.pathsConflict(files.map { it.path }, existing)) throw SaveFailed(SaveFailure.PATH_CONFLICT)
-            val changed = files.filter { existing[it.path]?.sha != it.blobSha }
-            if (changed.sumOf { it.bytes } > MAX_UPLOAD_BYTES) throw SaveFailed(SaveFailure.TOO_LARGE)
+            val changed = files.map { ChangedFile(it, existing[it.path]?.sha) }.filter { it.storedSha != it.file.blobSha }
+            if (changed.sumOf { it.file.bytes } > MAX_UPLOAD_BYTES) throw SaveFailed(SaveFailure.TOO_LARGE)
             return changed
         }
 
         /**
          * 바뀐 파일의 내용을 다시 만든다 — 다시 할 때는 앞서 만든 [held] 를 쓴다. 그 사이 기록이 늘어 상한을 넘으면 그 순간 멈춘다.
-         * 그 사이 기록이 없어진 주제는 빠진다
+         * 그 사이 기록이 없어진 주제와, 올릴 내용이 저장소의 것과 다시 같아진 파일은 빠진다(앞서 만든 것도 견준다 — 빈 커밋을 올리지 않는다)
          */
-        private fun contentsOf(changed: List<BuiltFile>, held: List<RecordFile>): List<RecordFile> {
+        private fun contentsOf(changed: List<ChangedFile>, held: List<RecordFile>): List<RecordFile> {
             val heldByPath = held.associateBy { it.path }
             var bytes = 0L
-            return changed.mapNotNull { file ->
-                (heldByPath[file.path] ?: fileOf(file.topic, file.path))?.also {
+            return changed.mapNotNull { different ->
+                val file = different.file
+                (heldByPath[file.path] ?: fileOf(file.topic, file.path))?.takeIf { it.blobSha != different.storedSha }?.also {
                     bytes += it.content.size
                     if (bytes > MAX_UPLOAD_BYTES) throw SaveFailed(SaveFailure.TOO_LARGE)
                 }

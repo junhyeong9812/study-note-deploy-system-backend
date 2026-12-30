@@ -51,10 +51,17 @@ class GitRecordSaverTest {
         var topics = listOf("cs/os/process")
         var readAt: Instant = Instant.parse("2026-12-20T00:00:00Z")
         var held = true
+        /** 주제의 기록을 읽을 때마다 읽기 전에 부른다 — 몇 번째 읽기인지(1부터) */
+        var onRead: (topic: String, reading: Int) -> Unit = { _, _ -> }
+        private val readings = mutableMapOf<String, Int>()
         var onHolds: () -> Unit = {}
         val ends = mutableListOf<Any>()
         override fun topicsOf(visitorId: Long) = topics
-        override fun recordOf(visitorId: Long, topic: String) = TopicRecord(topic, readAt, emptyList(), emptyList(), emptyList(), emptyList())
+        override fun recordOf(visitorId: Long, topic: String): TopicRecord {
+            onRead(topic, readings.merge(topic, 1, Int::plus)!!)
+            return TopicRecord(topic, readAt, emptyList(), emptyList(), emptyList(), emptyList())
+        }
+        fun forgetReadings() = readings.clear()
         override fun holds(claim: GitRecordClaim, permitted: List<AccountStatus>, now: Instant): Boolean { onHolds(); return held }
         override fun succeed(claim: GitRecordClaim, saved: SavedRecord, now: Instant, nextSaveAt: Instant) { ends += saved }
         override fun fail(claim: GitRecordClaim, failure: SaveFailure, soon: Instant, later: Instant) { ends += failure }
@@ -115,6 +122,57 @@ class GitRecordSaverTest {
         github.push(file to "사용자가 고친 것")
         assertEquals(1, (save() as SavedRecord).topics)
         assertTrue(github.textAt(github.head!!, file)!!.contains("읽음"))
+    }
+
+    /** 저장된 기록을 만든 뒤, 다음 저장의 두 번째 읽기에서 [topic] 의 기록이 처음 저장한 것으로 돌아오게 한다 */
+    private fun changeThenRestore(topic: String) {
+        val saved = records.readAt
+        val changed = saved.plus(Duration.ofDays(1))
+        records.forgetReadings()
+        records.onRead = { read, reading -> records.readAt = if (read == topic && reading == 2) saved else changed }
+    }
+
+    @Test
+    fun `다시 만드는 사이 저장소의 것과 같아진 파일은 올리지 않는다`() {
+        github.push("README.md" to "내 글")
+        save()
+        val head = github.head
+        val writes = github.writes.size
+        changeThenRestore("cs/os/process")
+        val saved = save() as SavedRecord
+        assertEquals(listOf(0, 0, null), listOf(saved.topics, saved.skipped, saved.commitSha))
+        assertEquals(writes to head, github.writes.size to github.head, "빈 커밋을 올렸다")
+    }
+
+    @Test
+    fun `같아진 파일만 빠지고 바뀐 파일은 올라간다`() {
+        records.topics = listOf("cs/os/process", "cs/os/thread")
+        github.push("README.md" to "내 글")
+        save()
+        val before = github.filesOf(github.head!!)
+        changeThenRestore("cs/os/process")
+        assertEquals(1, (save() as SavedRecord).topics)
+        val after = github.filesOf(github.head!!)
+        assertEquals("study record: 주제 1개", github.commits.getValue(github.head!!).message)
+        assertEquals(setOf("study-record/cs/os/thread.md"), after.keys.filterTo(mutableSetOf()) { after[it] != before[it] })
+    }
+
+    @Test
+    fun `브랜치가 움직여 다시 할 때 앞서 만든 파일이 새 끝의 것과 같으면 올리지 않는다`() {
+        github.push("README.md" to "내 글")
+        records.onRead = { _, reading -> records.readAt = Instant.parse("2026-12-2${reading}T00:00:00Z") }
+        var pushed: String? = null
+        github.interfere = { request ->
+            if (request.method == "PATCH" && pushed == null) {
+                val ours = Regex("[0-9a-f]{40}").find(request.body)!!.value
+                pushed = github.push(file to github.textAt(ours, file)!!)
+            }
+            null
+        }
+        val saved = save() as SavedRecord
+        assertNotNull(pushed)
+        assertEquals(0 to null, saved.topics to saved.commitSha)
+        assertEquals(pushed, github.head, "빈 커밋을 올렸다")
     }
 
     @Test
