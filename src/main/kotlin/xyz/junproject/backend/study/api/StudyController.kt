@@ -259,7 +259,7 @@ internal fun statusOf(reason: StudyRejection): HttpStatus = when (reason) {
     StudyRejection.NOT_FOUND -> HttpStatus.NOT_FOUND
     StudyRejection.NOT_CURRENT, StudyRejection.ID_TAKEN, StudyRejection.CONTENT_CHANGED, StudyRejection.IN_PROGRESS,
     StudyRejection.REVIEW_PENDING, StudyRejection.QUESTION_CHANGED, StudyRejection.NOT_IN_TODAY, StudyRejection.PENDING_ATTEMPT,
-    StudyRejection.VARIANT_CHANGED -> HttpStatus.CONFLICT
+    StudyRejection.VARIANT_CHANGED, StudyRejection.RECORD_FULL -> HttpStatus.CONFLICT
     StudyRejection.DAILY_LIMIT, StudyRejection.NEW_VISITOR_RATE_LIMITED -> HttpStatus.TOO_MANY_REQUESTS
     StudyRejection.STORAGE_UNAVAILABLE, StudyRejection.CONTENT_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE
 }

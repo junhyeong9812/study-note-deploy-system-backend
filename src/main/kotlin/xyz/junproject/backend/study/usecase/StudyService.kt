@@ -65,6 +65,7 @@ import xyz.junproject.backend.progress.domain.QuestionProgress
 import xyz.junproject.backend.progress.domain.ReviewSchedule
 import xyz.junproject.backend.progress.usecase.AttemptSummary
 import xyz.junproject.backend.progress.usecase.NewReviewAttempt
+import xyz.junproject.backend.progress.usecase.RecordFull
 import xyz.junproject.backend.progress.usecase.ReviewAttemptRecord
 import xyz.junproject.backend.progress.usecase.ReviewQuestionKey
 import xyz.junproject.backend.progress.usecase.ReviewReading
@@ -97,6 +98,8 @@ enum class StudyRejection {
     PENDING_ATTEMPT,
     /** S4: 답의 바꾼 질문이 서버가 고른 것과 다르다 */
     VARIANT_CHANGED,
+    /** 쓴 글의 총량이 상한에 닿음 — 지우기 전에는 새 글을 저장하지 않는다 */
+    RECORD_FULL,
 }
 
 sealed interface StudyOutcome<out T> {
@@ -623,6 +626,7 @@ class StudyService(
         StudyWriteOutcome.IdTaken -> StudyOutcome.Rejected(StudyRejection.ID_TAKEN)
         StudyWriteOutcome.NotCurrent -> StudyOutcome.Rejected(if (blockedByReview) StudyRejection.REVIEW_PENDING else StudyRejection.NOT_CURRENT)
         StudyWriteOutcome.DailyLimitReached -> StudyOutcome.Rejected(StudyRejection.DAILY_LIMIT)
+        StudyWriteOutcome.RecordFull -> StudyOutcome.Rejected(StudyRejection.RECORD_FULL)
         StudyWriteOutcome.NewVisitorRateLimited -> StudyOutcome.Rejected(StudyRejection.NEW_VISITOR_RATE_LIMITED)
         StudyWriteOutcome.StorageUnavailable -> StudyOutcome.Rejected(StudyRejection.STORAGE_UNAVAILABLE)
     }
@@ -752,6 +756,8 @@ class StudyService(
             }
         } catch (_: DuplicateKeyException) {
             return rejected(requestId, action, StudyRejection.ID_TAKEN, "$subject key taken")
+        } catch (_: RecordFull) {
+            return rejected(requestId, action, StudyRejection.RECORD_FULL, subject)
         } catch (error: DataAccessException) {
             requestLog.log(requestId, "study $action storage failed $subject: ${error.javaClass.simpleName}", "error")
             return StudyOutcome.Rejected(StudyRejection.STORAGE_UNAVAILABLE)
@@ -1622,6 +1628,8 @@ class StudyService(
             }
         } catch (_: DuplicateKeyException) {
             return rejected(requestId, action, StudyRejection.ID_TAKEN, "$subject key taken")
+        } catch (_: RecordFull) {
+            return rejected(requestId, action, StudyRejection.RECORD_FULL, subject)
         } catch (error: DataAccessException) {
             return storageFailed(requestId, action, error)
         }

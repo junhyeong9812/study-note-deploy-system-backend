@@ -34,10 +34,13 @@ class RecordFile(val path: String, val content: ByteArray) {
         }
 
         /** 쓸 자리나 그 앞 조각에 다른 종류의 것이 있는가 — [existing] 은 [FOLDER] 안의 지금 항목 */
-        fun conflicts(files: List<RecordFile>, existing: Map<String, GitEntry>): Boolean {
-            val targets = files.mapTo(HashSet()) { it.path }
-            return files.any { file ->
-                existing[file.path]?.isPlainFile == false || parentsOf(file.path).any { it in targets || existing[it]?.isFolder == false }
+        fun conflicts(files: List<RecordFile>, existing: Map<String, GitEntry>): Boolean = pathsConflict(files.map { it.path }, existing)
+
+        /** [conflicts] 를 내용 없이 경로만으로 */
+        fun pathsConflict(paths: List<String>, existing: Map<String, GitEntry>): Boolean {
+            val targets = paths.toHashSet()
+            return paths.any { path ->
+                existing[path]?.isPlainFile == false || parentsOf(path).any { it in targets || existing[it]?.isFolder == false }
             }
         }
 

@@ -52,6 +52,8 @@ sealed interface SubmitOutcome {
     data object InvalidInput : SubmitOutcome
     data object AnswerTooLong : SubmitOutcome
     data object DailyLimitReached : SubmitOutcome
+    /** 쓴 글의 총량이 상한에 닿음 — 지우기 전에는 새 글을 저장하지 않는다 */
+    data object RecordFull : SubmitOutcome
     /** 같은 시도 번호를 다른 방문자가 이미 씀 */
     data object AttemptIdTaken : SubmitOutcome
     /** 모르는 방문자(쿠키 없음 · 모르는 토큰)의 첫 답인데 새 방문자 발급의 상한에 닿음 — 저장하지 않고 토큰도 만들지 않는다(명세 18.2) */
@@ -99,6 +101,8 @@ sealed interface StudyWriteOutcome {
     data object IdTaken : StudyWriteOutcome
     data object NotCurrent : StudyWriteOutcome
     data object DailyLimitReached : StudyWriteOutcome
+    /** 쓴 글의 총량이 상한에 닿음 */
+    data object RecordFull : StudyWriteOutcome
     /** 모르는 방문자의 첫 예측인데 새 방문자 발급의 상한에 닿음 — 저장하지 않고 토큰도 만들지 않는다 */
     data object NewVisitorRateLimited : StudyWriteOutcome
     data object StorageUnavailable : StudyWriteOutcome
@@ -312,6 +316,9 @@ class StudyProgressService(
             }
             requestLog.log(requestId, "progress answer saved $subject length=$length newVisitor=false")
             return SubmitOutcome.Saved(stored, cookieToken, newVisitor = false)
+        } catch (_: RecordFull) {
+            requestLog.log(requestId, "progress answer rejected(record full) $subject length=$length", "warning")
+            return SubmitOutcome.RecordFull
         } catch (error: DataAccessException) {
             logStorageFailure(requestId, "submit answer($subject)", error)
             return SubmitOutcome.StorageUnavailable
@@ -411,6 +418,7 @@ class StudyProgressService(
         StudyWriteOutcome.IdTaken -> "rejected(id taken)"
         StudyWriteOutcome.NotCurrent -> "rejected(not current)"
         StudyWriteOutcome.DailyLimitReached -> "rejected(daily limit)"
+        StudyWriteOutcome.RecordFull -> "rejected(record full)"
         StudyWriteOutcome.NewVisitorRateLimited -> "rejected(new visitor rate limited)"
         StudyWriteOutcome.StorageUnavailable -> "unavailable"
     }
@@ -458,6 +466,8 @@ class StudyProgressService(
             }
             val written = records.recordPrediction(visitor.id, prediction, isCurrent, dayStart, dayEnd, DAILY_PREDICTION_LIMIT)
             return outcomeOf(written, presentedToken!!).also { logStudyWrite(requestId, "prediction", subject, it, newVisitor = false) }    // Found 는 꼴이 맞는 제시된 토큰에서만
+        } catch (_: RecordFull) {
+            return StudyWriteOutcome.RecordFull.also { logStudyWrite(requestId, "prediction", subject, it, newVisitor = false) }
         } catch (error: DataAccessException) {
             logStorageFailure(requestId, "prediction($subject)", error)
             return StudyWriteOutcome.StorageUnavailable
@@ -484,6 +494,8 @@ class StudyProgressService(
             }
             val written = records.recordContrast(visitor.id, contrast, isCurrent, dayStart, dayEnd, DAILY_CONTRAST_LIMIT, onSaved)
             return outcomeOf(written, presentedToken!!).also { logStudyWrite(requestId, "contrast", subject, it, newVisitor = false) }
+        } catch (_: RecordFull) {
+            return StudyWriteOutcome.RecordFull.also { logStudyWrite(requestId, "contrast", subject, it, newVisitor = false) }
         } catch (error: DataAccessException) {
             logStorageFailure(requestId, "contrast($subject)", error)
             return StudyWriteOutcome.StorageUnavailable
@@ -549,7 +561,7 @@ class StudyProgressService(
     fun attemptsOfTopic(requestId: String, presentedToken: String?, topicPath: String): VisitorRead<List<AttemptSummary>> =
         readFor(requestId, presentedToken, "list topic attempts") { visitor -> records.attemptsOfTopic(visitor.id, topicPath) }
 
-    /** 그 질문 하나의 시도(답 본문 포함, 낸 시각 차례) — 다시 보기(명세 16 · 18.1) */
+    /** 그 질문 하나의 최근 시도 [QUESTION_ANSWERS]개(답 본문 포함, 낸 시각 차례) — 다시 보기(명세 16 · 18.1) */
     fun attemptsOfQuestion(requestId: String, presentedToken: String?, topicPath: String, questionNumber: Int): VisitorRead<List<StoredAttempt>> =
         readFor(requestId, presentedToken, "list question attempts") { visitor -> records.attemptsOfQuestion(visitor.id, topicPath, questionNumber) }
 

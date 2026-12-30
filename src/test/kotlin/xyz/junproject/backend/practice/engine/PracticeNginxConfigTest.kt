@@ -78,4 +78,12 @@ class PracticeNginxConfigTest {
         assertNotNull(body, "location ^~ /api/practice/submissions 가 없다")
         assertTrue(directive(body!!, """proxy_hide_header\s+Cache-Control"""), "proxy_hide_header Cache-Control 이 없다: $body")
     }
+
+    @Test
+    fun `몸의 상한은 256k 이고 그보다 크게 여는 길은 실습 제출 하나다`() {
+        val limits = Regex("""client_max_body_size\s+(\S+)\s*;""")
+        val text = config()
+        assertEquals(listOf("256k", "4m"), limits.findAll(text).map { it.groupValues[1] }.toList())
+        assertEquals(listOf("4m"), limits.findAll(locationBody(text, prefixHead)!!).map { it.groupValues[1] }.toList())
+    }
 }

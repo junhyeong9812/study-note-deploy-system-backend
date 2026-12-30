@@ -8,6 +8,7 @@ import xyz.junproject.backend.quiz.QuizContent
 import xyz.junproject.backend.quiz.QuizContent.TOPIC
 import xyz.junproject.backend.quiz.QuizTestBed
 import java.time.Instant
+import kotlin.random.Random
 
 /**
  * 명세 18.1 · 18.2 · 2.3 — 답을 낸 질문의 정답 · 내 답 다시 보기 `GET /api/quiz/answers?topic=&number=`.
@@ -128,10 +129,51 @@ class QuizRevisitTest {
     }
 
     @Test
+    fun `답은 바뀌기 전 질문의 것까지 합쳐 최근 100개만 오래된 것부터 나온다`() {
+        val (token, visitor) = bed.knownVisitor()
+        // 홀수 번째는 바뀌기 전 질문의 답 — 넣는 차례를 섞어도 낸 시각으로 고른다
+        (1..103).shuffled(Random(7)).forEach { order ->
+            bed.putAttempt(visitor, TOPIC, 2, QuizTestBed.NOW.plusSeconds(order.toLong()), answer = "답 $order",
+                questionHash = if (order % 2 == 1) QuizContent.oldQuestionTwoHash else QuizContent.hashOf(TOPIC, 2))
+        }
+
+        val data = bed.data(bed.revisit(TOPIC, "2", bed.visitorCookie(token)))
+
+        assertEquals((4..103).filter { it % 2 == 0 }.map { "답 $it" }, entries(data, "attempts").map { it["answer"] })
+        assertEquals((4..103).filter { it % 2 == 1 }.map { "답 $it" }, entries(data, "outdated_attempts").map { it["answer"] })
+    }
+
+    @Test
+    fun `지금 질문의 답이 최근 100개보다 오래됐어도 정답은 나온다`() {
+        val (token, visitor) = bed.knownVisitor()
+        bed.putAttempt(visitor, TOPIC, 2, QuizTestBed.NOW, answer = "지금 질문의 오래된 답")
+        (1..100).forEach { order ->
+            bed.putAttempt(visitor, TOPIC, 2, QuizTestBed.NOW.plusSeconds(order.toLong()), answer = "답 $order", questionHash = QuizContent.oldQuestionTwoHash)
+        }
+
+        val data = bed.data(bed.revisit(TOPIC, "2", bed.visitorCookie(token)))
+
+        assertEquals(emptyList<Any>(), data["attempts"])
+        assertEquals(100, entries(data, "outdated_attempts").size)
+        assertEquals(2, (data["correct_answer"] as Map<*, *>?)?.get("number"))
+    }
+
+    @Test
+    fun `같은 주제의 다른 질문에 답한 것으로는 정답이 나오지 않는다`() {
+        val (token, visitor) = bed.knownVisitor()
+        bed.putAttempt(visitor, TOPIC, 1, QuizTestBed.NOW)
+        bed.putAttempt(visitor, TOPIC, 2, QuizTestBed.NOW, questionHash = QuizContent.oldQuestionTwoHash)
+        val response = bed.revisit(TOPIC, "2", bed.visitorCookie(token))
+        assertEquals(200, response.status, response.contentAsString)
+        assertEquals(null, bed.data(response)["correct_answer"])
+        assertNoAnswerText(response.contentAsString)
+    }
+
+    @Test
     fun `저장소가 죽으면 503 storage_unavailable 이고 정답 글이 없으며 쿠키를 건드리지 않는다`() {
         val (token, visitor) = bed.knownVisitor()
         bed.putAttempt(visitor, TOPIC, 2, QuizTestBed.NOW)
-        listOf("findVisitor", "attemptsOfQuestion").forEach { failing ->
+        listOf("findVisitor", "attemptsOfQuestion", "attemptsOfTopic").forEach { failing ->
             bed.fake.failing.clear()
             bed.fake.failing += failing
             val response = bed.revisit(TOPIC, "2", bed.visitorCookie(token))
